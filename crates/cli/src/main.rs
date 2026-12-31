@@ -148,19 +148,24 @@ pub fn dispatch(scope: &Scope<'_>, arguments: &[&str]) -> Result<()> {
             };
             scope.with_model(isa, question_limit, |model, _| {
                 // Outside of `explain`, which would hide that a file is protected.
-                let text = scope.read(file)?;
+                let mut text = scope.read(file)?;
+                let mut lock = None;
+                if scope.is_public() {
+                    // Before anybody reads the proofs, and until this program ends.
+                    lock = Some(Lock::of(Path::new(file)).map_err(Error::msg)?);
+                    // Again, because the lock can be on a newer file than the text above.
+                    text = scope.read(file)?;
+                }
                 let explain = |error| anyhow!("{file}: {error:#}");
                 let set = RuleSet::parse(model, &text).map_err(Error::msg);
                 let set = set.map_err(explain)?;
-                if scope.is_public() {
+                if let Some(lock) = &lock {
                     let file = Path::new(file);
-                    // Before anybody reads the proofs, and until this program ends.
-                    let _lock = Lock::of(file).map_err(Error::msg)?;
                     let old = read_proofs(scope, file).context(
                         "if the file with the proofs is damaged, remove it. All rules then count \
                          as hand-written",
                     )?;
-                    prove(model, &set, file, old.as_ref(), limit, again).map_err(explain)
+                    prove(model, &set, file, lock, old.as_ref(), limit, again).map_err(explain)
                 } else {
                     prove_without_file(model, &set, limit).map_err(explain)
                 }
@@ -482,6 +487,7 @@ fn prove(
     model: &TargetModel,
     set: &RuleSet,
     rules: &Path,
+    lock: &Lock,
     old: Option<&ProofFile>,
     limit: Duration,
     again: bool,
@@ -514,10 +520,17 @@ fn prove(
     };
     let versions = versions(model)?;
     let path = proofs_of(rules);
-    let save = |proofs: &ProofFile| {
-        let saved = proofs.save(&path);
-        saved.map_err(|error| format!("cannot write {}: {error}", path.display()))
-    };
+    let save = |proofs: &ProofFile| lock.save(proofs, &path);
+    // Before the proofs, which can stop with an error.
+    for (entry, steps) in old.iter().flat_map(|old| old.lost_steps(set)) {
+        println!(
+            "{}: the rule file has no rule with this name any more, so its proof in steps will not \
+             be in {}. If the rule has another name now, it is proved without them. The steps \
+             were:\n{steps}",
+            entry.name,
+            path.display()
+        );
+    }
     let proofs = proofs::prove(model, versions, task, save, report);
     save(&proofs.map_err(Error::msg)?).map_err(Error::msg)?;
     // Only now: scripts/prove-all.sh takes the summary as a sign that everything is stored.

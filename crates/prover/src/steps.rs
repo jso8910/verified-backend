@@ -19,12 +19,12 @@ use model::{
 use rules::{
     Node,
     operation::Meaning,
-    steps::{Case, Fact, Method, Proof, Step, Use},
+    steps::{Case, Fact, Proof, Step, Use},
     tree::{Access, Side, Source, describe},
 };
 
 use crate::{
-    Open,
+    Open, division,
     method::{Budget, Times},
     question::{Failure, implies, open},
 };
@@ -120,16 +120,8 @@ impl Proved<'_> {
             Verdict::Contradiction => "its conditions are never all true".into(),
             Verdict::Refuted(example) => wrong(fact, &variables, &example),
             Verdict::Unknown { reason, .. } => {
-                let mut open = budget.explain(open(reason, budget.limit, ""));
-                // The agent has chosen the method, so it may know what that cannot do.
-                if fact.method == Some(Method::WholeNumbers) {
-                    if budget.has_refused() {
-                        open.for_agents.clone_from(&open.reason);
-                    } else if let Some(left_out) = budget.left_out() {
-                        open.for_agents = format!("{}. {left_out}", open.for_agents);
-                    }
-                }
-                return Err(Failure::Unknown(open));
+                let open = open(reason, budget.limit, "");
+                return Err(Failure::Unknown(budget.explain_choice(fact.method, open)));
             }
             Verdict::Broken { .. } => {
                 return Err("a fact has no instructions".to_owned().into());
@@ -146,12 +138,16 @@ impl Proved<'_> {
         known: &[(Node, Expr)],
         sequence: &mut Sequence,
     ) -> Result<Expr, Failure> {
-        // The reader has refused all others.
-        let fact = self.0.iter().find(|fact| fact.name == used.fact);
-        let fact = fact.ok_or_else(|| format!("the fact `{}` is not proved", used.fact))?;
         let values = used.values.iter();
         let values = values.map(|node| value(node, known, sequence));
         let values: Vec<_> = values.collect::<Result<_, _>>()?;
+        let have_32_bits = values.iter().all(|value| value.expr_width() == Some(32));
+        if have_32_bits && let Some(fact) = division::named(&used.fact, &values) {
+            return Ok(fact.always());
+        }
+        // The reader has refused all others.
+        let fact = self.0.iter().find(|fact| fact.name == used.fact);
+        let fact = fact.ok_or_else(|| format!("the fact `{}` is not proved", used.fact))?;
         let known = named(fact, &values)?;
         let conditions = truths(&fact.conditions, &known, sequence)?;
         let statement = truth(&fact.statement, &known, sequence)?;
@@ -262,14 +258,22 @@ fn wrong(fact: &Fact, variables: &[Expr], example: &Example) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
     use isa_spec::{
+        claim::{Answer, Claim},
         evaluator::evaluate_with_endianness,
         instruction_semantics::{extract, zero_extend},
         semantic_matching::{BitWord, MachineState},
     };
-    use rules::{RuleSet, steps::proofs, test::About};
+    use rules::{
+        RuleSet,
+        steps::{Method, proofs},
+        test::About,
+    };
 
     use super::*;
+    use crate::whole::Refusal;
 
     const LIMIT: Duration = Duration::from_secs(20);
 
@@ -363,6 +367,73 @@ mod tests {
                         );
                     }
                 }
+            }
+        });
+    }
+
+    thread_local! {
+        static ASKED: RefCell<Vec<String>> = const { RefCell::new(vec![]) };
+    }
+
+    /// Keeps the question for whole numbers, and answers it. New names get their numbers in
+    /// the order in which they come, because one question goes on where the last one stopped.
+    /// For toymin, they have 89 bits, as in no other value. If that changes, the test fails.
+    fn keep(claim: &Claim, limit: Duration) -> Result<Answer, Refusal> {
+        let text = format!(
+            "{:?} {:?} {:?}",
+            claim.definitions, claim.assumptions, claim.conclusion
+        );
+        let mut parts = text.split("{ value: ");
+        let mut plain = parts.next().unwrap().to_owned();
+        let mut names = vec![];
+        for part in parts {
+            match part.split_once(", width: 89 }") {
+                Some((name, rest)) if !name.contains(' ') => {
+                    let index = names.iter().position(|other| *other == name);
+                    let index = index.unwrap_or_else(|| {
+                        names.push(name);
+                        names.len() - 1
+                    });
+                    plain += &format!("{{ name {index} }}{rest}");
+                }
+                _ => plain += part,
+            }
+        }
+        ASKED.with_borrow_mut(|asked| asked.push(plain));
+        crate::whole::check(claim, limit)
+    }
+
+    /// A file only says that whole numbers proved a fact. So a repetition must ask them the
+    /// same as after bits.
+    #[test]
+    fn whole_numbers_get_the_same_question_after_bits() {
+        let facts = "  fact small $x $y
+    if (ltu $x 65536)
+    if (ltu $y 65536)
+    (leu (mul $x $y) 0xfffe0001)
+  fact division $x $y
+    if (ne $y 0)
+    (eq $x (add (mul (divu $x $y) $y) (remu $x $y)))
+  fact both $x $y
+    use small $y $x
+    use division (mul $x $y) $y
+    if (ne $y 0)
+    (and (eq $x (add (mul (divu $x $y) $y) (remu $x $y))) (eq (mul $x $y) (mul $y $x)))
+";
+        on_toymin(|model| {
+            let proof = read(model, facts);
+            for (index, fact) in proof.facts.iter().enumerate() {
+                let ask = |method| {
+                    let proved = Proved(proof.facts[..index].iter().collect());
+                    ASKED.with_borrow_mut(Vec::clear);
+                    let budget = Budget::with_second(method, keep, Duration::from_millis(1));
+                    // Only the question counts here.
+                    let _ = proved.show(model, fact, &budget);
+                    ASKED.with_borrow(Vec::clone)
+                };
+                let after_bits = ask(None);
+                assert_eq!(after_bits.len(), 1, "{}", fact.name);
+                assert_eq!(after_bits, ask(Some(Method::WholeNumbers)), "{}", fact.name);
             }
         });
     }

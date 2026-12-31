@@ -37,8 +37,8 @@ use crate::{
     },
     review::{endless, missing, objections, review},
     shared::{
-        COMPILER, Harness, Settings, Shared, State, Step, current, files_of, fitting, folder_of,
-        log_of, no_longer_than, not_again, proofs_in, reason_of,
+        AllSteps, COMPILER, Harness, Settings, Shared, State, Step, current, files_of, fitting,
+        folder_of, log_of, no_longer_than, not_again, proofs_in, reason_of,
     },
     texts::{answer as text, fill},
     tools::{
@@ -425,7 +425,11 @@ fn start_from<'m>(
     if ended.is_none() || ended < last(|event| matches!(event, Event::Changed(_))) {
         return Err(format!("the run {run} is not finished"));
     }
-    let rules = rules_after(model, &lines)?.into_iter();
+    let rules = rules_after(model, &lines)?;
+    let steps = rules
+        .iter()
+        .filter_map(|rule| Some((rule.name.clone(), rule.steps_text(model)?)));
+    let steps = steps.collect();
     let mut first = Optimizes {
         isa: isa.clone(),
         run: run.into(),
@@ -435,11 +439,13 @@ fn start_from<'m>(
         versions: options.versions.clone(),
         has_areas: options.has_areas,
         rules: rules
+            .into_iter()
             .map(|rule| StartRule {
                 text: rule.text,
                 line: rule.call,
             })
             .collect(),
+        steps,
         programs: options.measuring.as_ref().map(Measuring::names),
         not_checked: match options.measuring {
             Some(_) => vec![],
@@ -1707,7 +1713,7 @@ impl<'m> Optimization<'m> {
                 if !problems.is_empty() {
                     return Ok(self.not_proved(new, "wrong", problems, questions));
                 }
-                match self.mark_all(new, questions)? {
+                match self.mark_all(new, &AllSteps::new(), questions)? {
                     Ok(rules) => marked.insert(rules),
                     Err(problems) => {
                         return Ok(self.not_proved(new, "stack pointer", problems, questions));
@@ -1800,7 +1806,7 @@ impl<'m> Optimization<'m> {
                 let rules = proofs.shown.clone();
                 (Progress::Proved { rules }, Some(proofs))
             }
-            None => match self.mark_all(new, questions)? {
+            None => match self.mark_all(new, &AllSteps::new(), questions)? {
                 Err(problems) => (
                     self.not_proved(new, "stack pointer", problems, questions),
                     None,
@@ -2891,6 +2897,7 @@ mod tests {
             versions: BTreeMap::new(),
             has_areas: true,
             rules,
+            steps: BTreeMap::new(),
             programs: None,
             not_checked: vec![],
             questions: Questions::default(),

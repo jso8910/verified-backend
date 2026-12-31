@@ -188,6 +188,9 @@ pub struct Optimizes {
     pub has_areas: bool,
     /// The rules of the run. All of them have the number of this line, which no call has.
     pub rules: Vec<StartRule>,
+    /// The steps that must prove some of them again, as in [`Change`].
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub steps: BTreeMap<String, String>,
     /// The programs that every submission is measured with, by group and name. All of them
     /// passed with these rules. `None` if this optimization measures nothing.
     #[serde(default)]
@@ -1068,6 +1071,10 @@ pub struct Proof {
     /// Older logs do not have it.
     #[serde(default)]
     pub solver: Solver,
+    /// Each helper fact of the agent that the solver was asked about, in this order. The rule
+    /// itself is only asked if all of them are proved.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub facts: Vec<FactTimes>,
     /// What the random inputs showed.
     pub tested: String,
     /// If the rule passed only near its own numbers, a sentence about that. The agent
@@ -1081,6 +1088,15 @@ pub struct Proof {
 }
 
 impl Proof {
+    /// The names of the facts that are proved for sure. The rule is only asked if all of them
+    /// are. Otherwise, the last one that was tried may have failed.
+    pub fn proved_facts(&self) -> impl Iterator<Item = &str> {
+        let is_sure = self.solver.bits_milliseconds.is_some()
+            || self.solver.whole_numbers_milliseconds.is_some();
+        let count = self.facts.len() - usize::from(!is_sure && !self.facts.is_empty());
+        self.facts[..count].iter().map(|fact| &*fact.name)
+    }
+
     /// For an attempt that began at `start`, without the solver.
     pub fn since(start: Instant, rule: &Rule, text: &str, tested: String) -> Self {
         Self {
@@ -1184,6 +1200,26 @@ impl Solver {
                 prover::Answer::Unknown(open) => Some(open.reason.clone()),
                 _ => None,
             },
+        }
+    }
+}
+
+/// How long the proof of a helper fact took.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FactTimes {
+    pub name: String,
+    pub method: Option<Method>,
+    pub bits_milliseconds: Option<u64>,
+    pub whole_numbers_milliseconds: Option<u64>,
+}
+
+impl FactTimes {
+    pub fn new((name, times): &(String, Times)) -> Self {
+        Self {
+            name: name.clone(),
+            method: times.method(),
+            bits_milliseconds: times.bits.map(milliseconds),
+            whole_numbers_milliseconds: times.whole_numbers.map(milliseconds),
         }
     }
 }

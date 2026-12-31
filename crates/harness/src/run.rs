@@ -9,7 +9,7 @@ use std::{
 use model::TargetModel;
 use proofs::Origin;
 use rules::{
-    Rule, RuleSet,
+    Rule, RuleSet, steps,
     work_list::{Section, State as EntryState, WorkList},
 };
 use serde_json::Value;
@@ -22,13 +22,14 @@ use search::{Progress, Usable};
 pub use crate::shared::{LargerRules, Settings};
 
 use crate::{
-    log::{Event, Notes, Reason},
+    log::{self, Event, Notes, Reason},
     proved::{Marked, NotChanged, NotProved, ProvedRule, Rules, preview, prove, set_of},
     review::{differences, endless, missing, objections, review},
-    shared::{Harness, Shared, Step, current, fitting},
+    shared::{AllSteps, Harness, Shared, Step, current, fitting},
     tools::{
-        self, Answer, Attempt, Call, Changed, EntryDetails, ForOthers, Overview, ProblemKind,
-        ReportProblemArguments, Reported, RuleId, RuleWarning, Tool, WorkListArguments,
+        self, Answer, Attempt, BuiltInFact, Call, Changed, EntryDetails, FactList, ForOthers,
+        Overview, ProblemKind, ProvedFact, ReportProblemArguments, Reported, RuleId, RuleWarning,
+        Tool, WorkListArguments,
     },
 };
 
@@ -50,6 +51,8 @@ pub struct Entries {
     list: Arc<WorkList>,
     /// The entries of each agent.
     agents: BTreeMap<String, BTreeSet<String>>,
+    /// Since which line an agent has each of its entries without a break.
+    since: BTreeMap<String, BTreeMap<String, u64>>,
     /// By the line of the call.
     submissions: BTreeMap<u64, Submission>,
     /// The lines of all searches.
@@ -60,7 +63,15 @@ pub struct Entries {
 }
 
 struct Submission {
+    agent: String,
+    /// The line of the call.
+    number: u64,
     rules: String,
+    proofs: Option<String>,
+    /// The rules that have steps. Empty if nobody can read them.
+    in_steps: BTreeSet<String>,
+    /// The facts in them that were proved, whatever happened to the rules.
+    facts: Vec<ProvedFact>,
     replaces: Vec<RuleId>,
     /// The entries that the submitted rules are for. Empty if nobody can read them.
     entries: BTreeSet<String>,
@@ -82,6 +93,7 @@ impl<'m> Harness<'m> for Selection {
         Ok(Entries {
             list: Arc::new(list),
             agents: BTreeMap::new(),
+            since: BTreeMap::new(),
             submissions: BTreeMap::new(),
             searched: BTreeSet::new(),
             given_up: BTreeMap::new(),
@@ -123,19 +135,21 @@ impl<'m> Harness<'m> for Selection {
             Call::SubmitRule(arguments) => {
                 let rules = run.read(&arguments.rules, notes).and_then(|rules| {
                     let none = "there is no rule in the submission";
-                    match rules.is_empty() {
-                        true => Err((Reason::Format, none.into())),
-                        false => Ok(rules),
+                    if rules.is_empty() {
+                        return Err((Reason::Format, none.into()));
                     }
+                    let proofs = arguments.proofs.as_deref().unwrap_or_default();
+                    let steps = run.read_steps(proofs, &rules)?;
+                    Ok((rules, steps))
                 });
-                let rules = rules.map_err(|(reason, text)| {
+                let added = rules.map_err(|(reason, text)| {
                     notes.refused.insert(reason);
                     text
                 })?;
-                run.change(number, agent, &arguments.replaces, rules, notes)
+                run.change(number, agent, &arguments.replaces, added, notes)
             }
             Call::RemoveRule(arguments) => {
-                run.change(number, agent, &[arguments.rule], vec![], notes)
+                run.change(number, agent, &[arguments.rule], Default::default(), notes)
             }
             Call::ReportProblem(arguments) => run.report(number, agent, &arguments),
             other => Err(tools::unknown(tools::SELECTION, other.tool())),
@@ -200,13 +214,17 @@ impl<'m> Run<'m> {
 
     fn show(&self, agent: &str, arguments: WorkListArguments) -> Result<Answer, String> {
         let state = self.state()?;
+        if arguments.facts {
+            return Ok(Answer::Facts(self.facts(agent, &state.own)));
+        }
         let entries = state.own.list.entries.iter();
         if let Some(name) = arguments.entry {
             let entry = state.own.entry(&name)?;
             let rules = state.rules.views().filter(|view| entry.is_for(view.rule));
             let submissions = state.own.submissions.values();
             let attempts = submissions.filter(|submission| submission.entries.contains(&name));
-            let all: Vec<_> = attempts.map(Submission::show).collect();
+            let shown = attempts.map(|one| one.show(state.own.sees_steps(agent, &name, one)));
+            let all: Vec<_> = shown.collect();
             let count = all.len();
             let mut attempts = fitting(all.into_iter().rev(), self.settings.shown_characters);
             attempts.reverse();
@@ -232,6 +250,30 @@ impl<'m> Run<'m> {
         }))
     }
 
+    /// The built-in facts, and those that this agent may see, without the same text twice.
+    fn facts(&self, agent: &str, own: &Entries) -> FactList {
+        let submissions = own.submissions.values().rev();
+        let seen = submissions.filter(|one| {
+            let mut entries = one.entries.iter();
+            one.agent == agent || entries.any(|entry| own.sees_steps(agent, entry, one))
+        });
+        let mut texts = BTreeSet::new();
+        let all = seen.flat_map(|one| &one.facts);
+        let all: Vec<_> = all.filter(|fact| texts.insert(&fact.text)).collect();
+        let count = all.len();
+        let proved = fitting(all.into_iter().cloned(), self.settings.shown_characters);
+        let built_in = steps::BUILT_IN.map(|fact| BuiltInFact {
+            name: fact.name,
+            purpose: fact.purpose,
+            text: fact.block(),
+        });
+        FactList {
+            built_in: built_in.into(),
+            left_out: count - proved.len(),
+            proved,
+        }
+    }
+
     /// Makes a change of the rules, if everything about it is right. Nobody waits for
     /// the proofs of others: they do not depend on the other rules. Everything that does
     /// is checked again if the rules have changed in the meantime.
@@ -240,7 +282,7 @@ impl<'m> Run<'m> {
         call: u64,
         agent: &str,
         replaced: &[RuleId],
-        added: Vec<(String, Rule)>,
+        added: (Vec<(String, Rule)>, AllSteps),
         notes: &mut Notes,
     ) -> Result<Answer, String> {
         let mut answer = self.try_change(call, agent, replaced, added, notes)?;
@@ -258,7 +300,7 @@ impl<'m> Run<'m> {
         call: u64,
         agent: &str,
         replaced: &[RuleId],
-        added: Vec<(String, Rule)>,
+        (added, steps): (Vec<(String, Rule)>, AllSteps),
         notes: &mut Notes,
     ) -> Result<Answer, String> {
         let refuse = |notes: &mut Notes, reasons: Vec<(Reason, String)>| {
@@ -371,7 +413,7 @@ impl<'m> Run<'m> {
                         ));
                     }
                     // The work list needs the answers. "No answer in time" is one, too.
-                    let results = self.mark_all(&added, &mut notes.questions);
+                    let results = self.mark_all(&added, &steps, &mut notes.questions);
                     let results = results.inspect_err(|_| {
                         notes.refused.insert(Reason::ProofError);
                     })?;
@@ -682,6 +724,14 @@ impl Entries {
         }
     }
 
+    /// Whether an agent may see the steps of a submission for this entry: its own, and those
+    /// from before it took the entry over ("Facts and the proof helper" in
+    /// docs/decisions.md). Only this decides it.
+    fn sees_steps(&self, agent: &str, entry: &str, submission: &Submission) -> bool {
+        let since = self.since.get(agent).and_then(|all| all.get(entry));
+        submission.agent == agent || since.is_some_and(|since| submission.number < *since)
+    }
+
     /// Remembers what follows from a line of the log. The breakdown of a run also follows
     /// submissions and entries that were given up, in `Reading::add` of the runner. Both must
     /// understand them in the same way.
@@ -689,18 +739,30 @@ impl Entries {
         self.search.add(number, event);
         match event {
             Event::Assigned { agent, entries } => {
+                let since = self.since.entry(agent.clone()).or_default();
+                since.retain(|entry, _| entries.contains(entry));
+                for entry in entries {
+                    since.entry(entry.clone()).or_insert(number);
+                }
                 let entries = entries.iter().cloned().collect();
                 self.agents.insert(agent.clone(), entries);
             }
-            Event::Called { call, .. } => match call {
+            Event::Called { agent, call } => match call {
                 Call::SubmitRule(arguments) => {
                     // The answer says what is wrong with rules that nobody can read.
                     let rules = RuleSet::split(model, &arguments.rules).unwrap_or_default();
                     let entries = self.list.entries.iter();
                     let entries =
                         entries.filter(|entry| rules.iter().any(|(_, rule)| entry.is_for(rule)));
+                    let proofs = arguments.proofs.as_deref().unwrap_or_default();
+                    let proofs = steps::proofs(model, proofs).unwrap_or_default();
                     let submission = Submission {
+                        agent: agent.clone(),
+                        number,
                         rules: arguments.rules.clone(),
+                        proofs: arguments.proofs.clone(),
+                        in_steps: proofs.into_iter().map(|proof| proof.rule).collect(),
+                        facts: vec![],
                         replaces: arguments.replaces.clone(),
                         entries: entries.map(|entry| entry.name.clone()).collect(),
                         answer: None,
@@ -722,10 +784,16 @@ impl Entries {
             },
             Event::Searched(_) => _ = self.searched.insert(number),
             // What only the log says about proofs is not remembered, so that no tool can
-            // show it by accident.
-            Event::Answered { call, answer, .. } => {
+            // show it by accident. Only which facts are proved is.
+            Event::Answered {
+                call,
+                answer,
+                questions,
+                ..
+            } => {
                 if let Some(submission) = self.submissions.get_mut(call) {
                     submission.answer = Some(answer.clone());
+                    submission.facts = submission.proved_facts(model, &questions.proofs);
                 }
                 if answer.is_err() {
                     self.given_up.remove(call);
@@ -736,18 +804,74 @@ impl Entries {
     }
 }
 
+/// In place of steps that an agent must not see, and of what an answer says about them.
+const HIDDEN_STEPS: &str =
+    "not shown, because it can be about steps of another agent, which you cannot see";
+
 impl Submission {
-    fn show(&self) -> Attempt {
-        let (answer, error) = match self.answer.clone() {
+    /// `sees_steps` is the answer of [`Entries::sees_steps`].
+    fn show(&self, sees_steps: bool) -> Attempt {
+        let (mut answer, mut error) = match self.answer.clone() {
             Some(Ok(answer)) => (Some(answer), None),
             Some(Err(error)) => (None, Some(error)),
             None => (None, None),
         };
+        let mut proofs = self.proofs.clone();
+        if !sees_steps && proofs.is_some() {
+            proofs = Some(HIDDEN_STEPS.into());
+            error = error.map(|_| HIDDEN_STEPS.into());
+            if let Some(answer) = &mut answer {
+                self.hide_steps(answer);
+            }
+        }
         Attempt {
             rules: self.rules.clone(),
             replaces: self.replaces.clone(),
+            proofs,
             answer,
             error,
+        }
+    }
+
+    /// Those facts that these proofs of its rules have shown.
+    fn proved_facts(&self, model: &TargetModel, proofs: &[log::Proof]) -> Vec<ProvedFact> {
+        let steps = self.proofs.as_deref().unwrap_or_default();
+        let steps = steps::proofs(model, steps).unwrap_or_default();
+        let mut proved = vec![];
+        for steps in steps {
+            let proofs = proofs.iter().filter(|proof| proof.rule == steps.rule);
+            let names: BTreeSet<_> = proofs.flat_map(log::Proof::proved_facts).collect();
+            let facts = steps.facts.iter();
+            let facts = facts.filter(|fact| names.contains(&*fact.name));
+            proved.extend(facts.map(|fact| ProvedFact {
+                rule: steps.rule.clone(),
+                text: fact.text(model),
+            }));
+        }
+        proved
+    }
+
+    /// Takes everything out of an answer that can name a step. What stays about a rule with
+    /// steps are the parts that come from the rule alone. An example against a rule is one
+    /// of them, because the evaluator has replayed it on the rule.
+    fn hide_steps(&self, answer: &mut Value) {
+        let rules = answer.get_mut("rules").and_then(Value::as_array_mut);
+        for result in rules.into_iter().flatten().filter_map(Value::as_object_mut) {
+            let name = result.get("name").and_then(Value::as_str);
+            if name.is_some_and(|name| !self.in_steps.contains(name)) {
+                continue;
+            }
+            let problem = result.get_mut("problem").and_then(Value::as_object_mut);
+            for (kind, text) in problem.into_iter().flatten() {
+                if kind != "wrong" {
+                    *text = HIDDEN_STEPS.into();
+                }
+            }
+            if let Some(text) = result.get_mut("stack_pointer")
+                && !text.is_null()
+            {
+                *text = HIDDEN_STEPS.into();
+            }
         }
     }
 }

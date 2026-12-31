@@ -1,7 +1,12 @@
 //! Proofs in steps, and what must never happen with them.
+mod built_in;
 #[path = "../common/mod.rs"]
 mod common;
+mod decide;
+mod examples;
 mod facts;
+mod text;
+mod then;
 mod unknown;
 
 use std::time::{Duration, Instant};
@@ -14,6 +19,7 @@ use rules::{
 };
 
 use common::{LIMIT, Target, Toy};
+use examples::{MULHU, MULHU_PROOF, REMU, REMU_PROOF};
 
 fn or1k() -> Toy {
     (isa_or1k::machine(), isa_or1k::abi::abi())
@@ -73,36 +79,3 @@ fn is_wrong(answer: &Answer, expected: &str) {
     };
     assert!(example.contains(expected), "{example} has no {expected}");
 }
-
-const REMU: &str = "rewrite remu
-  (remu $a $b)
-  (sub $a (mul (divu $a $b) $b))
-";
-
-const REMU_PROOF: &str = "proof remu
-  fact division $x $y
-    if (ne $y 0)
-    (eq $x (add (mul (divu $x $y) $y) (remu $x $y)))
-    with whole-numbers
-  use division $a $b
-";
-
-const MULHU: &str = "select mulhu
-  (mulhu $a $b)
-  SRLI rd=$ah ra=$a shamt=16
-  ANDI rd=$al ra=$a imm=0xffff
-  SRLI rd=$bh ra=$b shamt=16
-  ANDI rd=$bl ra=$b imm=0xffff
-  MUL rd=$hh ra=$ah rb=$bh
-  MUL rd=$hl ra=$ah rb=$bl
-  MUL rd=$lh ra=$al rb=$bh
-  MUL rd=$ll ra=$al rb=$bl
-  SRLI rd=$c ra=$ll shamt=16
-  ADD rd=$m ra=$hl rb=$c
-  ANDI rd=$ml ra=$m imm=0xffff
-  ADD rd=$n ra=$lh rb=$ml
-  SRLI rd=$mh ra=$m shamt=16
-  SRLI rd=$nh ra=$n shamt=16
-  ADD rd=$s ra=$hh rb=$mh
-  ADD rd=$dst ra=$s rb=$nh
-";

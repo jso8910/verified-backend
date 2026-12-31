@@ -55,6 +55,9 @@ const RARE: &str = "select rare\n  (add $a (eq (xor $b 0x1234567) 0x7654321))\n 
 /// Stands in the finished run inside of an accepted rule.
 const COMMENT: &str = "; a comment of its author";
 
+/// The proof of the same rule does not need them, but every repetition must use them.
+const STEPS: &str = "  fact same $x\n    (eq $x $x)\n  use same $a\n";
+
 type Target = &'static TargetModel<'static>;
 
 fn settings() -> Settings {
@@ -103,7 +106,10 @@ fn finished_run() -> &'static Path {
         let rules = rules.join("\n\n");
         let rules = rules.replacen(pattern, &format!("{pattern}  {COMMENT}\n"), 1);
         assert!(rules.contains(COMMENT));
-        let arguments = json!({ "rules": rules });
+        let split = RuleSet::split(model, &rules).unwrap();
+        let commented = split.iter().find(|(text, _)| text.contains(COMMENT));
+        let proofs = format!("proof {}\n{STEPS}", commented.unwrap().1.name);
+        let arguments = json!({ "rules": rules, "proofs": proofs });
         let answer = run.call_json("a", "submit_rule", &arguments).unwrap();
         let answer = serde_json::to_value(answer).unwrap();
         assert_eq!(answer["is_done"], true, "{answer}");
@@ -1071,6 +1077,26 @@ fn starts_only_from_a_finished_run_and_continues_only_the_same() {
 }
 
 /// Without areas, everybody may change everything, and nobody asks the orchestrator.
+/// A rule with steps may have no proof without them.
+#[test]
+fn the_first_rules_are_proved_with_their_steps() {
+    let model = model("toymin");
+    let folder = base("steps");
+    let run = start(model, &folder);
+    run.begin("o", None).unwrap();
+    run.change_areas(areas()).unwrap();
+    run.begin("a", Some("sums")).unwrap();
+    let rules = call(&run, "a", "list_rules", json!({ "others": true })).unwrap();
+    assert!(rules.to_string().contains(COMMENT) && !rules.to_string().contains("same"));
+    drop(run);
+    drop(resume(model, &folder, options()).unwrap());
+    let text = fs::read_to_string(log(&folder)).unwrap();
+    let fact = "(eq $x $x)";
+    assert_eq!(text.matches(fact).count(), 1);
+    fs::write(log(&folder), text.replace(fact, "(eq $x 0)")).unwrap();
+    assert!(resume(model, &folder, options()).is_err());
+}
+
 #[test]
 fn works_without_areas() {
     let model = model("toymin");

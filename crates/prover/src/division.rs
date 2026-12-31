@@ -38,6 +38,18 @@ pub fn fact(operation: Operation, operands: &[Expr]) -> Option<Fact> {
     }
 }
 
+/// The fact with this name in [`rules::steps::BUILT_IN`], for two values with 32 bits.
+pub fn named(name: &str, values: &[Expr]) -> Option<Fact> {
+    let [a, b] = values else {
+        return None;
+    };
+    match name {
+        "divide-unsigned" => Some(unsigned(a.clone(), b.clone())),
+        "divide-signed" => Some(signed(a.clone(), b.clone())),
+        _ => None,
+    }
+}
+
 fn unsigned(a: Expr, b: Expr) -> Fact {
     let quotient = unsigned_divide(a.clone(), b.clone());
     let remainder = unsigned_remainder(a.clone(), b.clone());
