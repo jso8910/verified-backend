@@ -2,7 +2,7 @@
 
 **State: built for single rules, in `crates/prover`.** `vb prove ISA FILE --seconds LIMIT` decides about every rule of a file, and [stores the answers](#stored-proofs). The limit is for the solver and one rule. If [bits](#bits-first-then-whole-numbers) use it up for a `rewrite` or `combine` rule, whole numbers get it again, so such a rule can take twice the limit. It has no default yet.
 
-A proved [`combine` rule](rules.md#combine-rules) has no effect yet, because `vb generate` refuses it.
+`vb generate` puts proved [`combine` rules](rules.md#combine-rules) into the compiler too. In a real compilation, it applies one only where the function gets cheaper.
 
 Not built: the [steps for proofs that time out](decisions.md#proof-timeouts-) after whole numbers. Of the [proofs in steps](#helper-facts-of-an-agent) that an agent writes, all kinds are built, but no `then` below a case.
 
