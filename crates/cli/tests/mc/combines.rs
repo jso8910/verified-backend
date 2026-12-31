@@ -122,6 +122,9 @@ fn check_limits(model: &TargetModel, tools: &Tools) {
                 has_expression,
                 "{errors}"
             );
+            // The harness turns on only the error of our pass, and never with a limit of 0,
+            // where no rule can have undone another one.
+            check_harness(&errors, has_expression);
         }
 
         // The error names the last 8 steps, so one more step replaces the oldest one.
@@ -144,6 +147,16 @@ fn last_steps(errors: &str) -> Vec<String> {
     let (_, steps) = errors.split_once("The last rules were: ").expect(errors);
     let (steps, _) = steps.split_once(".\n").expect(errors);
     steps.split(", ").map(str::to_owned).collect()
+}
+
+/// The harness must know the error, or it takes a limit that a submission reaches for a
+/// mistake of the tool.
+fn check_harness(errors: &str, is_known: bool) {
+    let shown = harness::step_limit(errors);
+    assert_eq!(shown.is_some(), is_known, "{errors}");
+    if let (Some(shown), Some(expression)) = (shown, last_expression(errors)) {
+        assert!(shown.contains(&format!("`{expression}`")), "{shown}");
+    }
 }
 
 /// The expression on the line after them.
@@ -199,6 +212,7 @@ fn check_expression(model: &TargetModel, tools: &Tools) {
             panic!("{name} ends")
         };
         assert_eq!(last_expression(&error), Some(expected), "{name}: {error}");
+        check_harness(&error, true);
     }
 }
 

@@ -26,16 +26,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
-    accepting::{Case, No, decide, slower},
+    accepting::{Case, No, decide, is_unnoticed, slower},
     answers::Answers,
     areas::{self, Area, Areas, Decision, Edit, Heard, Owner, Part, Refused},
     compiler::{self, Failed, Trials, WAIT},
+    costs::{NOT_YET, UNKNOWN},
     in_steps::{
         AllSteps, HIDDEN_STEPS, blocks, fact_list, hide_steps, proved_facts, with_settings,
     },
     log::{
-        self, Asked, BrokenFunction, ComparedRules, Contradiction, DecidedAbout, Event, Held,
-        Limit, Line, Log, Measurement, Notes, OptimizationEvent as Happened, Optimizes,
+        self, Asked, BrokenFunction, ComparedRules, Contradiction, DecidedAbout, Event, Heir, Held,
+        Limit, Line, Log, Measurement, Needed, Notes, OptimizationEvent as Happened, Optimizes,
         ProgramFailure, ProgramProblem, Progress, Questions, Reason, RoundEndedBy, StartRule,
         Version,
     },
@@ -59,13 +60,21 @@ use crate::{
         SubmissionDetails, SubmissionLine, SubmissionState, SubmissionsArguments,
         SubmitChangeArguments, Tool, WholeSubmission, WithNews, WriteNotesArguments,
     },
-    worthwhile::{ComparedSides, Costs, compare, is_rewrite},
+    unnoticed::{Unnoticed, cost_objections},
+    worthwhile::{
+        ComparedSides, Costs, KnownCosts, ShownCosts, compare, costs_of_sides, is_combine,
+        is_rewrite, lost_costs,
+    },
 };
 
 pub use leading::{Job, Leading, Wanted, Worker};
 
 /// How long to wait before the next look whether LLVM is built.
 const MEASURE_AGAIN: Duration = Duration::from_millis(500);
+
+/// How long one answer of `list_rules` calculates the costs of `combine` rules. One comparison
+/// that has started is not stopped.
+const COSTS_IN_A_LIST: Duration = Duration::from_secs(10);
 
 /// An optimization of the rules of one run.
 pub type Optimization<'m> = Shared<'m, Improvement<'m>>;
@@ -104,6 +113,8 @@ pub struct Improvement<'m> {
     /// The same, if it measures.
     measurer: Option<Measurer<'m>>,
     outside: Mutex<leading::Outside>,
+    /// The costs of the accepted `combine` rules, for `list_rules`.
+    sides: ShownCosts,
 }
 
 /// Everything here follows from the lines of the log, except what says otherwise.
@@ -252,6 +263,8 @@ struct Submission {
     /// Q494), or has asked for its measurement with `accept` (Q511). Then `accept` is refused
     /// once if the agent has not seen the current numbers.
     must_see: bool,
+    /// Why it may have rules outside of the area, from its last check.
+    needed: Vec<Needed>,
     /// Whether any measurement had a wrong result of a program, also an outdated one.
     had_wrong_result: bool,
     /// It has waited because of its costs. If it is proved afterwards, nobody measures it until
@@ -273,6 +286,36 @@ struct Submission {
     was_asking: bool,
     /// If its agent has it from an earlier round: who had it first.
     first_agent: Option<String>,
+}
+
+/// What comparing the costs of a submission took.
+#[derive(Default)]
+struct Spent {
+    comparisons: usize,
+    time: Duration,
+}
+
+impl Spent {
+    /// Compares these rules with these selection rules.
+    fn compare(
+        &mut self,
+        model: &TargetModel,
+        selection: &RuleSet,
+        rules: &[&Rule],
+    ) -> Result<Vec<ComparedSides>, (Reason, String)> {
+        let start = Instant::now();
+        let compared = compare(model, selection, rules);
+        self.time += start.elapsed();
+        self.comparisons += rules.iter().filter(|rule| !is_rewrite(rule)).count();
+        compared
+    }
+}
+
+#[derive(Default)]
+struct Needs {
+    needed: Vec<Needed>,
+    /// Where nobody knows it, for the agent.
+    unknown: Vec<String>,
 }
 
 /// What the answer to a call will tell the agent about this submission. If the program stops
@@ -310,6 +353,8 @@ enum Item {
     Ended(u64),
     /// It waits because of its costs, and the call that submitted it did not say so.
     Waits(u64),
+    /// It is from an agent of an earlier round, has just become worthwhile, and is its own now.
+    Handed(u64),
     Decided {
         submission: u64,
         rules: Vec<String>,
@@ -1169,7 +1214,7 @@ fn measure_in<'m>(
 ) -> Result<(Trials<'m>, Measurer<'m>), String> {
     let compiler = measuring.compiler.clone();
     Ok((
-        Trials::new(model, folder.join(COMPILER), compiler),
+        Trials::new(model, folder.join(COMPILER), compiler, true),
         Measurer::new(model, folder, measuring)?,
     ))
 }
@@ -1465,7 +1510,7 @@ impl<'m> Optimization<'m> {
     }
 
     /// Ends the work of all agents except the orchestrator. What is not proved by then is
-    /// refused.
+    /// refused, except submissions that wait because of their costs.
     pub fn end_round(&self) -> Result<(), String> {
         let mut state = self.going_on()?;
         let by = RoundEndedBy::Runner;
@@ -1867,12 +1912,19 @@ impl<'m> Optimization<'m> {
             Measurement::ToolFailed { .. } => Some(text("not measured")),
             Measurement::Compared(_) => None,
         });
-        // The author hears of a wrong result also if another program has none.
+        // The author hears of a wrong result also if another program has none, and of the limit
+        // of combining steps, because that is about the rules.
         let failed = match result {
             Some(Measurement::ToolFailed { failures }) => {
                 let failures = failures.iter();
-                let wrong = failures.filter(|f| f.problem == ProgramProblem::WrongResult);
-                wrong.map(measuring::shown_failure).collect()
+                let is_shown = |problem| {
+                    matches!(
+                        problem,
+                        ProgramProblem::WrongResult | ProgramProblem::StepLimit
+                    )
+                };
+                let shown = failures.filter(|failure| is_shown(failure.problem));
+                shown.map(measuring::shown_failure).collect()
             }
             _ => vec![],
         };
@@ -1909,6 +1961,27 @@ impl<'m> Optimization<'m> {
         }))
     }
 
+    /// What both sides of the accepted `combine` rules cost with the accepted rules, as far as
+    /// it is known.
+    fn costs_of_combining(&self) -> Result<KnownCosts, String> {
+        let rules = || {
+            let rules = Arc::new(self.state()?.rules.clone());
+            let combining = rules.views().filter(|view| is_combine(view.rule));
+            let combining = combining.map(|View { rule, number, .. }| {
+                let id = (number, rule.name.clone());
+                (id, (Arc::clone(&rules), rule.clone()))
+            });
+            Ok((rules.version(), combining.collect()))
+        };
+        self.harness
+            .sides
+            .look(COSTS_IN_A_LIST, rules, |(rules, rule)| {
+                let selection = set_of(&selection(&rules.marked()));
+                let costs = costs_of_sides(self.model, &selection, rule);
+                costs.unwrap_or_else(|| UNKNOWN.into())
+            })
+    }
+
     /// For the orchestrator or for this agent, which can also want those of others.
     fn list_rules(
         &self,
@@ -1917,6 +1990,8 @@ impl<'m> Optimization<'m> {
     ) -> Result<Answer, String> {
         let pattern = pattern.map(|text| Outline::parse(self.model, text));
         let pattern = pattern.transpose()?;
+        // Before the state is locked, because this can ask the solver.
+        let sides = self.costs_of_combining()?;
         let state = self.state()?;
         let own = &state.own;
         let wanted = state.rules.views().filter_map(|view| {
@@ -1940,6 +2015,12 @@ impl<'m> Optimization<'m> {
             let is_author = agent.is_some_and(|(agent, _)| own.has_written(agent, view.text));
             let plain = without_comments(self.model, view.rule);
             let cost = self.catalog.costs.of_rule(view.rule);
+            let cost = cost.or_else(|| {
+                // Another rule can have been accepted a moment ago.
+                let known = sides.of(state.rules.version(), view.number, &view.rule.name);
+                let known = known.cloned();
+                is_combine(view.rule).then(|| known.unwrap_or_else(|| NOT_YET.into()))
+            });
             let mut rule = current(view);
             if !is_author {
                 rule.text = plain;
@@ -2259,12 +2340,13 @@ impl<'m> Optimization<'m> {
                 let why = text(what).to_owned();
                 return accepted(Some(why), Accepted::default());
             };
-            let (call, version, after) = match next.map_err(&mut refuse)? {
+            let (call, version, after, unnoticed) = match next.map_err(&mut refuse)? {
                 Next::Accept {
                     call,
                     version,
                     after,
-                } => (call, version, after),
+                    unnoticed,
+                } => (call, version, after, unnoticed),
                 Next::Refuse(call, why) => {
                     let mut state = self
                         .working(agent)
@@ -2294,6 +2376,10 @@ impl<'m> Optimization<'m> {
             // This can take a moment, so nothing is locked.
             let (list, _) =
                 review(self.model, &after).map_err(|(_, why)| refuse((Reason::ToolFailed, why)))?;
+            let objections = unnoticed.map(|change| cost_objections(self.model, &change));
+            let objections = objections
+                .transpose()
+                .map_err(|(_, why)| refuse((Reason::ToolFailed, why)))?;
             self.reach(Step::Described);
             let mut state = self
                 .working(agent)
@@ -2309,6 +2395,12 @@ impl<'m> Optimization<'m> {
                 let why = fill("no result", &[("number", &number)]);
                 return Err(refuse((Reason::NotMeasured, why)));
             };
+            let is_unnoticed = is_unnoticed(&compared.programs);
+            if is_unnoticed && objections.is_none() {
+                // It was measured again in the meantime, and nobody has looked at the costs.
+                continue;
+            }
+            let objections = objections.unwrap_or_default();
             let is_unseen = submission.must_see && submission.seen != submission.measured;
             let seen = match &submission.seen {
                 _ if is_unseen => None,
@@ -2321,10 +2413,12 @@ impl<'m> Optimization<'m> {
                 has_new: !submission.new.is_empty(),
                 missing: &missing,
                 lost_functions: &compared.broken_functions,
+                limited_functions: &compared.limited_functions,
                 seen,
+                is_right_by_costs: objections.is_empty(),
             });
             let decided = match decided {
-                Err(why) => Err(not_accepted(why, &missing, &compared.broken_functions)),
+                Err(why) => Err(not_accepted(why, &missing, &compared, &objections)),
                 Ok(()) if is_unseen => Err((Reason::NotSeen, text("accept not seen").into())),
                 Ok(()) => Ok(()),
             };
@@ -2358,7 +2452,8 @@ impl<'m> Optimization<'m> {
                 not_checked: Some(text("no costs")),
                 ..Accepted::default()
             };
-            return accepted(None, rest);
+            let why = is_unnoticed.then(|| text("accepted unnoticed").into());
+            return accepted(why, rest);
         }
     }
 
@@ -2470,13 +2565,21 @@ impl<'m> Optimization<'m> {
         };
         if own.is_current(call, version) {
             let new = own.proofs[&call].rules.iter();
-            let new = new.map(|rule| rule.marked().clone()).collect();
-            let after = preview(state.rules.marked(), &submission.removed(), new);
+            let new: Vec<_> = new.map(|rule| rule.marked().clone()).collect();
+            let (before, removed) = (state.rules.marked(), submission.removed());
+            let after = preview(before.clone(), &removed, new.clone());
             let after = after.map_err(|why| (Reason::Names, why))?;
+            let unnoticed = is_unnoticed(&compared.programs).then(|| Unnoticed {
+                before,
+                after: after.clone(),
+                removed,
+                new,
+            });
             return Ok(Some(Next::Accept {
                 call,
                 version,
                 after,
+                unnoticed,
             }));
         }
         let (count, most) = (own.unfinished(agent), self.harness.options().unfinished);
@@ -2611,9 +2714,22 @@ impl<'m> Optimization<'m> {
         to: Progress,
         questions: &mut Questions,
     ) -> Result<(), String> {
+        self.moved_with(state, submission, to, None, questions)
+    }
+
+    fn moved_with(
+        &self,
+        state: &mut State<'m, Improvement<'m>>,
+        submission: u64,
+        to: Progress,
+        needed: Option<Vec<Needed>>,
+        questions: &mut Questions,
+    ) -> Result<(), String> {
         let happened = Happened::Moved {
             submission,
+            heir: state.own.heir_of(self.model, submission, &to),
             to,
+            needed,
             questions: mem::take(questions),
         };
         self.log(state, happened).map(|_| ())
@@ -2623,27 +2739,28 @@ impl<'m> Optimization<'m> {
     fn check_submission(&self, call: u64, questions: &mut Questions) -> Result<(), String> {
         // The answers do not depend on the other rules, so they are asked for only once.
         let mut marked = self.locked()?.own.marked.get(&call).cloned();
+        let mut spent = Spent::default();
         loop {
-            let (submission, rules, list, decisions, checked_for) = {
+            let (submission, rules, list, areas, checked_for) = {
                 let state = self.locked()?;
                 let own = &state.own;
                 let Some(submission) = own.going_on(call) else {
                     return Ok(());
                 };
                 let checked_for = (own.generation, state.rules.version());
-                let decisions = own.decisions(self.model, call);
                 (
                     submission.clone(),
                     state.rules.clone(),
                     Arc::clone(&own.list),
-                    decisions,
+                    own.areas.clone(),
                     checked_for,
                 )
             };
+            let mut needed = submission.needed.clone();
             let to = self.check_with(
                 &submission,
                 (&rules, &list),
-                &decisions,
+                (&areas, &mut needed, &mut spent),
                 &mut marked,
                 questions,
             )?;
@@ -2668,9 +2785,19 @@ impl<'m> Optimization<'m> {
                     state.own.marked.remove(&call);
                 }
             }
+            if spent.comparisons > 0 {
+                let happened = Happened::Compared {
+                    submission: call,
+                    comparisons: spent.comparisons,
+                    milliseconds: spent.time.as_millis() as u64,
+                };
+                self.log(&mut state, happened)?;
+            }
+            let own = &state.own.submissions[&call];
+            let needed = (own.needed != needed).then_some(needed);
             // If it still waits for the same reason, there is nothing to say.
-            if state.own.submissions[&call].state != to {
-                self.moved(&mut state, call, to, questions)?;
+            if own.state != to || needed.is_some() {
+                self.moved_with(&mut state, call, to, needed, questions)?;
             }
             if let Some(submission) = state.own.submissions.get_mut(&call) {
                 submission.checked_for = Some(checked_for);
@@ -2737,24 +2864,21 @@ impl<'m> Optimization<'m> {
     }
 
     /// What the state of a submission would be with these rules and areas. The order is in
-    /// "Costs before the proof" in docs/decisions.md.
+    /// "Costs before the proof" in docs/decisions.md. This also finds which rules are needed.
     fn check_with(
         &self,
         submission: &Submission,
         (rules, list): (&Rules<'m>, &WorkList),
-        decisions: &[Decision],
+        (areas, needed, spent): (&Areas, &mut Vec<Needed>, &mut Spent),
         marked: &mut Option<Vec<Marked<'m>>>,
         questions: &mut Questions,
     ) -> Result<Progress, String> {
-        let outside = submission.outside(decisions);
-        if !outside.is_empty() {
-            let why = fill("outside", &[("rules", &quoted(&outside))]);
-            return Ok(Progress::Refused {
-                refused: [Reason::OutsideArea].into(),
-                why: vec![why],
-                rules: Value::Array(vec![]),
-                areas: Some(decisions.to_vec()),
-            });
+        // Only a rule that passes the checks is compared. So a submission that no comparison
+        // can allow is refused before them.
+        let possible = submission.decided(self.model, areas, None);
+        if !submission.outside(&possible).is_empty() {
+            needed.clear();
+            return Ok(self.is_outside(submission, areas, needed, vec![]));
         }
         if let Some(why) = submission.outdated(self.model, rules) {
             return Ok(refusal([why]));
@@ -2798,15 +2922,36 @@ impl<'m> Optimization<'m> {
         let all = preview(rules.marked(), &removed, marked.clone());
         let all = all.expect("the same worked before");
         let own: Vec<_> = new.iter().map(|(_, rule)| rule).collect();
-        let costs = match compare(self.model, &set_of(&selection(&all)), &own) {
+        let costs = match spent.compare(self.model, &set_of(&selection(&all)), &own) {
             Ok(costs) => costs,
             Err(why) => return Ok(refusal([why])),
         };
+        let found = match self.needs(submission, areas, (&all, &costs), spent) {
+            Ok(found) => found,
+            Err(why) => return Ok(refusal([why])),
+        };
+        let decisions = submission.decided(self.model, areas, Some(&found.needed));
+        let outside = submission.outside(&decisions);
+        // What was allowed before waits with the rule that needed it.
+        let waits = |need: &&Needed| costs.iter().any(|one| one.rule == need.by && one.waits());
+        let before: Vec<_> = needed.iter().filter(waits).collect();
+        let was_allowed = |rule: &String| before.iter().any(|need| need.rule == *rule);
+        if !outside.iter().all(was_allowed) {
+            *needed = found.needed;
+            return Ok(self.is_outside(submission, areas, needed, found.unknown));
+        }
+        if outside.is_empty() {
+            *needed = found.needed;
+        }
         // Q514: a `select` rule goes on if nobody knows whether it costs more.
         let is_known = |compared: &ComparedSides| !matches!(compared.costs, Costs::Unknown);
         let are_costs_compared =
             new.iter().all(|(_, rule)| !is_rewrite(rule)) && costs.iter().all(is_known);
-        let costs: Vec<_> = costs.into_iter().filter(ComparedSides::waits).collect();
+        let mut costs: Vec<_> = costs.into_iter().filter(ComparedSides::waits).collect();
+        match self.hidden_costs((&rules.marked(), &all), &removed, &own, &mut *spent) {
+            Ok(hidden) => costs.extend(hidden),
+            Err(why) => return Ok(refusal([why])),
+        }
         if !costs.is_empty() {
             return Ok(Progress::Waiting { costs, held: None });
         }
@@ -2825,6 +2970,101 @@ impl<'m> Optimization<'m> {
                 areas: decisions.to_vec(),
             },
         })
+    }
+
+    fn is_outside(
+        &self,
+        submission: &Submission,
+        areas: &Areas,
+        needed: &[Needed],
+        unknown: Vec<String>,
+    ) -> Progress {
+        let decisions = submission.decided(self.model, areas, Some(needed));
+        let outside = quoted(&submission.outside(&decisions));
+        let why = fill("outside", &[("rules", &outside)]);
+        Progress::Refused {
+            refused: [Reason::OutsideArea].into(),
+            why: [vec![why], unknown].concat(),
+            rules: Value::Array(vec![]),
+            areas: Some(decisions),
+        }
+    }
+
+    /// Which new rules outside of the area a `combine` rule needs: with the whole submission it
+    /// is worthwhile, and without this one it is not. `all` has the rules after the change, and
+    /// `costs` compares the new ones with them. No other kind of rule needs one (Q549).
+    fn needs(
+        &self,
+        submission: &Submission,
+        areas: &Areas,
+        (all, costs): (&[Marked<'m>], &[ComparedSides]),
+        spent: &mut Spent,
+    ) -> Result<Needs, (Reason, String)> {
+        let mut needs = Needs::default();
+        if submission.is_over {
+            return Ok(needs);
+        }
+        let is_worthwhile = |name: &str| costs.iter().any(|one| one.rule == name && !one.waits());
+        let new = submission.new.iter().map(|(_, rule)| rule);
+        let combining = new.filter(|rule| is_combine(rule) && is_worthwhile(&rule.name));
+        let combining: Vec<_> = combining.collect();
+        let decisions = submission.judged(|submission| areas.check(self.model, submission));
+        let is_wanted = |decision: &Decision| matches!(decision, Decision::IfNeeded(_));
+        for rule in submission.named(&decisions, is_wanted) {
+            let is_other = |marked: &&Marked<'m>| marked.rule().name != rule;
+            let without: Vec<_> = all.iter().filter(is_other).cloned().collect();
+            let without = set_of(&selection(&without));
+            let others = combining.iter().filter(|other| other.name != rule);
+            let others: Vec<_> = others.copied().collect();
+            for ComparedSides {
+                rule: by, costs, ..
+            } in spent.compare(self.model, &without, &others)?
+            {
+                match costs {
+                    Costs::Worthwhile => {}
+                    // This does not show that it is needed (Q549).
+                    Costs::Unknown => {}
+                    Costs::Undecided { why, .. } => {
+                        let (by, rule) = (format!("`{by}`"), format!("`{rule}`"));
+                        let values: [(&str, &dyn std::fmt::Display); 3] =
+                            [("by", &by), ("rule", &rule), ("why", &why)];
+                        needs.unknown.push(fill("unknown need", &values));
+                    }
+                    Costs::Dearer { .. }
+                    | Costs::NotCheaper { .. }
+                    | Costs::PartlyCheaper { .. }
+                    | Costs::NoCost { .. }
+                    | Costs::NoRule { .. } => needs.needed.push(Needed {
+                        rule: rule.clone(),
+                        by,
+                    }),
+                }
+            }
+        }
+        Ok(needs)
+    }
+
+    /// The accepted `combine` rules whose costs a submission would hide (Q512).
+    fn hidden_costs(
+        &self,
+        (before, after): (&[Marked], &[Marked]),
+        removed: &[String],
+        new: &[&Rule],
+        spent: &mut Spent,
+    ) -> Result<Vec<ComparedSides>, (Reason, String)> {
+        let is_removed = |rule: &Rule| removed.contains(&rule.name);
+        let accepted = || before.iter().map(Marked::rule);
+        let mut changed = accepted().filter(|rule| is_removed(rule));
+        // Only selection rules change what other rules cost.
+        if changed.all(is_combine) && new.iter().all(|rule| is_combine(rule)) {
+            return Ok(vec![]);
+        }
+        let left = accepted().filter(|rule| is_combine(rule) && !is_removed(rule));
+        let left: Vec<_> = left.collect();
+        let sets = [before, after].map(|rules| set_of(&selection(rules)));
+        let compare =
+            |rules: &RuleSet, combines: &[&Rule]| spent.compare(self.model, rules, combines);
+        lost_costs(compare, [&sets[0], &sets[1]], &left)
     }
 
     /// What each question to the prover about the rules of this submission has to use.
@@ -3042,6 +3282,8 @@ enum Next<'m> {
         version: u64,
         /// All rules as they would be then.
         after: Vec<Marked<'m>>,
+        /// If no program notices it, so that the costs have to say whether it is right.
+        unnoticed: Option<Unnoticed<'m>>,
     },
     /// It can never be accepted.
     Refuse(u64, (Reason, String)),
@@ -3119,7 +3361,8 @@ impl<'m> Work<'m> {
         let submission = self.submissions.get(&call)?;
         let is_refused = matches!(submission.state, Progress::Refused { .. });
         let is_ready = is_refused || submission.is_accepted;
-        (!is_ready && !submission.is_over).then_some(submission)
+        let is_left = submission.is_over && !submission.goes_on_alone();
+        (!is_ready && !is_left).then_some(submission)
     }
 
     /// Whether the last checks and the result of a submission belong to these accepted rules,
@@ -3360,15 +3603,10 @@ impl<'m> Work<'m> {
         }
     }
 
-    /// What the areas say now. A rule that is worthwhile only together with a new one outside of
-    /// the area does not count as needing it, because nobody compares that yet.
+    /// What the areas say now, with the rules that its last check found to be needed.
     fn decisions(&self, model: &TargetModel, call: u64) -> Vec<Decision> {
-        self.submissions[&call].judged(|submission| {
-            let checked = self.areas.check(model, submission);
-            let is_worthwhile = |_: &Rule, _: &[&Rule]| Ok::<_, std::convert::Infallible>(true);
-            let Ok(decisions) = self.areas.complete(submission, checked, is_worthwhile);
-            decisions
-        })
+        let submission = &self.submissions[&call];
+        submission.decided(model, &self.areas, Some(&submission.needed))
     }
 
     /// The news that the agent did not get from this program. If one says that something is
@@ -3381,7 +3619,7 @@ impl<'m> Work<'m> {
             .into_iter()
             .flat_map(|agent| agent.news.iter().filter(|new| place(new) > agent.given));
         let news = news.take_while(|(_, item)| match item {
-            Item::Ended(call) => !self.is_proved_before(*call),
+            Item::Ended(call) | Item::Handed(call) => !self.is_proved_before(*call),
             _ => true,
         });
         // An answer says it already.
@@ -3418,6 +3656,14 @@ impl<'m> Work<'m> {
                     "news waits",
                     &[("number", &number(submission)), ("why", &why)],
                 )
+            }
+            Item::Handed(submission) => {
+                let own = &self.submissions[submission];
+                let is_new = own.end(self.measures) == Some(SubmissionState::Proved);
+                if !is_new {
+                    return None;
+                }
+                fill("news handed", &[("number", &number(submission))])
             }
             Item::Decided {
                 submission,
@@ -3899,13 +4145,13 @@ impl<'m> Work<'m> {
                             || matches!(submission.state, Progress::Asking { .. });
                     }
                     submission.is_over = true;
-                    // One that waits because of its costs is kept too.
-                    if !matches!(
-                        submission.state,
-                        Progress::Proved { .. }
-                            | Progress::Waiting { .. }
-                            | Progress::Refused { .. }
-                    ) {
+                    // One that waits because of its costs, or did a moment ago, goes on.
+                    if !submission.goes_on_alone()
+                        && !matches!(
+                            submission.state,
+                            Progress::Proved { .. } | Progress::Refused { .. }
+                        )
+                    {
                         let why = text("round ended");
                         submission.state = refusal([(Reason::Ended, why.into())]);
                     }
@@ -3960,6 +4206,7 @@ impl<'m> Work<'m> {
                     measured: None,
                     seen: None,
                     must_see: false,
+                    needed: vec![],
                     had_wrong_result: false,
                     has_waited: false,
                     is_waking: false,
@@ -3976,12 +4223,20 @@ impl<'m> Work<'m> {
             Happened::Moved {
                 submission: call,
                 to,
+                heir,
+                needed,
                 questions,
             } => {
                 if let Some(submission) = self.submissions.get_mut(call) {
+                    if let Some(needed) = needed {
+                        submission.needed.clone_from(needed);
+                    }
                     submission.add_facts(model, &questions.proofs);
                 }
                 self.moved(model, line, *call, to);
+                if let Some(heir) = heir {
+                    self.inherit(line, *call, heir);
+                }
                 // Now, because an answer can come before a thread looks for work again.
                 self.leave_queue();
             }
@@ -3998,6 +4253,7 @@ impl<'m> Work<'m> {
                 }
                 self.leave_queue();
             }
+            Happened::Compared { .. } => {}
             Happened::Renewed {
                 submission,
                 has_new_rules,
@@ -4165,26 +4421,63 @@ impl<'m> Work<'m> {
     }
 
     /// What agents of earlier rounds left that belongs to this area now: submissions with a
-    /// result, and those that still waited for the orchestrator. Not if another version of the
-    /// idea is accepted, or if a program had a wrong result (Q467).
+    /// result, those that still waited for the orchestrator (Q467), and those that waited
+    /// because of their costs and are proved now.
     fn ideas_for(&self, model: &TargetModel, agent: &str, area: &str) -> Vec<u64> {
-        let accepted = self.submissions.values().filter(|idea| idea.is_accepted);
-        let accepted: BTreeSet<_> = accepted.map(|idea| &idea.idea).collect();
-        let is_for = |(_, left): &(&u64, &Submission)| {
-            let has_result = matches!(left.state, Progress::Proved { .. })
-                && matches!(left.measured, Some(Measurement::Compared(_)));
-            let is_left = left.is_over && (has_result || left.was_asking);
-            if !is_left || left.had_wrong_result || accepted.contains(&left.idea) {
-                return false;
-            }
-            let mut mine = (*left).clone();
-            mine.hand_over(agent, area, 0);
-            let decisions = mine.judged(|submission| self.areas.check(model, submission));
-            let is_in = |decision: &Decision| decision.heard() == Some(Heard::InScope);
-            decisions.iter().all(is_in)
-        };
-        let ideas = self.submissions.iter().filter(is_for);
+        let ideas = self.submissions.iter().filter(|(_, left)| {
+            let is_proved = matches!(left.state, Progress::Proved { .. });
+            let has_result = is_proved && matches!(left.measured, Some(Measurement::Compared(_)));
+            // Either nobody had its area when that ended, or its author never got a measurement,
+            // also if it asked for one with `accept` (Q546).
+            let has_waited = left.has_waited || left.is_wanted;
+            let has_waited = is_proved && has_waited && left.measured.is_none();
+            (has_result || has_waited || left.was_asking)
+                && self.can_inherit(model, left, agent, area)
+        });
         ideas.map(|(call, _)| *call).collect()
+    }
+
+    /// Whether an agent of a later round can get what is left of a submission. Not if another
+    /// version of the idea is accepted, or if a program had a wrong result (Q467).
+    fn can_inherit(&self, model: &TargetModel, left: &Submission, agent: &str, area: &str) -> bool {
+        let mut accepted = self.submissions.values().filter(|idea| idea.is_accepted);
+        if !left.is_over || left.had_wrong_result || accepted.any(|idea| idea.idea == left.idea) {
+            return false;
+        }
+        let mut mine = left.clone();
+        mine.hand_over(agent, area, 0);
+        let decisions = mine.judged(|submission| self.areas.check(model, submission));
+        let is_in = |decision: &Decision| decision.heard() == Some(Heard::InScope);
+        decisions.iter().all(is_in)
+    }
+
+    /// Who gets a submission of an earlier round that has waited because of its costs and is
+    /// proved now: the agent that works on its area. If there is none, a later one gets it from
+    /// [`Self::ideas_for`]. Without areas, it is the first one by its name (Q551).
+    fn heir_of(&self, model: &TargetModel, call: u64, to: &Progress) -> Option<Heir> {
+        let left = &self.submissions[&call];
+        if !matches!(to, Progress::Proved { .. }) || !left.goes_on_alone() {
+            return None;
+        }
+        self.agents.iter().find_map(|(name, agent)| {
+            let area = agent.area.as_deref().filter(|_| agent.gone.is_none())?;
+            let is_heir = self.can_inherit(model, left, name, area);
+            is_heir.then(|| Heir {
+                agent: name.clone(),
+                number: agent.submissions + 1,
+            })
+        })
+    }
+
+    fn inherit(&mut self, line: u64, call: u64, heir: &Heir) {
+        let agent = self.agents.get_mut(&heir.agent);
+        let agent = agent.expect("it worked when this line was written");
+        agent.submissions = heir.number;
+        let area = agent.area.clone().unwrap_or_default();
+        if let Some(submission) = self.submissions.get_mut(&call) {
+            submission.hand_over(&heir.agent, &area, heir.number);
+        }
+        self.tell(&heir.agent, line, Item::Handed(call));
     }
 
     fn moved(&mut self, model: &TargetModel, line: u64, call: u64, to: &Progress) {
@@ -4373,6 +4666,19 @@ impl Submission {
         }
     }
 
+    /// Whether the tool still works on it although its round is over: it waits because of its
+    /// costs, or has just stopped waiting and is not proved yet.
+    fn goes_on_alone(&self) -> bool {
+        let is_worked_on = matches!(
+            self.state,
+            Progress::Waiting { .. }
+                | Progress::Checking
+                | Progress::Checked { .. }
+                | Progress::Proving
+        );
+        self.is_over && self.is_waking && is_worked_on
+    }
+
     /// It goes on with an agent of a later round, which has not seen its result yet.
     fn hand_over(&mut self, agent: &str, area: &str, number: u64) {
         let before = mem::replace(&mut self.agent, agent.into());
@@ -4447,6 +4753,37 @@ impl Submission {
         })
     }
 
+    /// What the areas say if these rules are needed. If nobody has compared them yet, each
+    /// `combine` rule could need every other new rule.
+    fn decided(
+        &self,
+        model: &TargetModel,
+        areas: &Areas,
+        needed: Option<&[Needed]>,
+    ) -> Vec<Decision> {
+        // Its area has ended. The lists decide who gets it, see `Work::heir_of`.
+        if self.is_over {
+            return vec![];
+        }
+        let needs = |by: &Rule, rule: &Rule| match needed {
+            Some(needed) => {
+                let mut needed = needed.iter();
+                needed.any(|need| (&need.rule, &need.by) == (&rule.name, &by.name))
+            }
+            None => is_combine(by),
+        };
+        let is_worthwhile = |by: &Rule, with: &[&Rule]| {
+            let is_missing = |rule: &&Rule| with.iter().all(|other| other.name != rule.name);
+            let mut missing = self.new.iter().map(|(_, rule)| rule).filter(is_missing);
+            Ok::<_, std::convert::Infallible>(!missing.any(|rule| needs(by, rule)))
+        };
+        self.judged(|submission| {
+            let checked = areas.check(model, submission);
+            let Ok(decisions) = areas.complete(submission, checked, is_worthwhile);
+            decisions
+        })
+    }
+
     fn rule(&self, edit: usize, part: Part) -> Option<Rule> {
         self.judged(|submission| submission.edits.get(edit)?.rule(part).cloned())
     }
@@ -4504,9 +4841,19 @@ fn refusal(reasons: impl IntoIterator<Item = (Reason, String)>) -> Progress {
     }
 }
 
-/// The names in `missing` belong to [`No::Missing`].
-fn not_accepted(why: No, missing: &[String], lost: &[BrokenFunction]) -> (Reason, String) {
+/// The names in `missing` belong to [`No::Missing`], and `objections` to [`No::NotNoticed`].
+fn not_accepted(
+    why: No,
+    missing: &[String],
+    compared: &ComparedRules,
+    objections: &[String],
+) -> (Reason, String) {
     let (reason, what) = match why {
+        No::StepLimit => {
+            let places = compiler::shown(&measuring::at_the_limit(compared));
+            let why = fill("accept step limit", &[("places", &places)]);
+            return (Reason::StepLimit, why);
+        }
         No::Failed => (Reason::ProgramFailed, "accept failed program"),
         No::Missing => {
             let missing = missing.join("; ");
@@ -4514,7 +4861,8 @@ fn not_accepted(why: No, missing: &[String], lost: &[BrokenFunction]) -> (Reason
             return (Reason::Uncovers, why);
         }
         No::LostFunction => {
-            let lost = lost.iter().map(|BrokenFunction { name, why }| {
+            let lost = compared.broken_functions.iter();
+            let lost = lost.map(|BrokenFunction { name, why }| {
                 let why = compiler::unsupported(why);
                 format!("{name}: {}", why.as_deref().unwrap_or(text("other error")))
             });
@@ -4526,7 +4874,11 @@ fn not_accepted(why: No, missing: &[String], lost: &[BrokenFunction]) -> (Reason
         No::Slower => (Reason::Slower, "accept slower"),
         No::Larger => (Reason::Larger, "accept larger"),
         No::WorseThanSeen => (Reason::WorseThanSeen, "accept worse"),
-        No::NotNoticed => (Reason::NotNoticed, "accept not noticed"),
+        No::NotNoticed => {
+            let reasons = objections.join(". ");
+            let why = fill("accept not noticed", &[("reasons", &reasons)]);
+            return (Reason::NotNoticed, why);
+        }
         No::NotBetter => (Reason::NotBetter, "accept not better"),
     };
     (reason, text(what).into())
@@ -5096,6 +5448,7 @@ mod tests {
             changed: [changed; 3],
             has_unneeded_classes: false,
             broken_functions: vec![],
+            limited_functions: vec![],
             notes: vec![],
             ran: 1,
             stored: 0,

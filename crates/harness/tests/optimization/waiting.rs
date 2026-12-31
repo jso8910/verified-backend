@@ -1,8 +1,9 @@
 //! Submissions that wait because their rules are not cheaper, or because nobody knows.
-use harness::log::Progress;
+use harness::{Idea, Leading, log::Progress};
 
 use super::{
     accepting::{accept, accept_and_work, start_with_areas, together},
+    leading::{LEADING, end, place, wanted},
     measuring::{OTHERS, RUNS, Test, finish},
     *,
 };
@@ -15,6 +16,9 @@ const SUMS: &str = "combine sums\n  (add (add $a #c) #d)\n  (add $a #(c + d))";
 const SWAPPED: &str = "combine swapped\n  (add $a $b)\n  (add $b $a)";
 /// Wrong for almost all values, so the random inputs find it.
 const FALSE: &str = "combine false\n  (sub $a $b)\n  (sub $b $a)";
+
+/// Wrong, so it is refused at once.
+const WRONG_SUB: &str = "select wrong\n  (sub (add $a $b) $b)\n  MOV rd=$dst ra=$b";
 
 /// How often the log says that a submission waits.
 fn waits(folder: &Path) -> usize {
@@ -281,8 +285,7 @@ fn an_agent_hears_that_its_submission_waits_later() {
 }
 
 /// Only `accept` starts the measurement of a rule that has waited. It is refused once with the
-/// numbers, because the agent has seen none. This uses a `select` rule, because no compiler
-/// applies `combine` rules yet.
+/// numbers, because the agent has seen none.
 #[test]
 fn accept_measures_a_rule_that_has_waited() {
     let test = Test::new("asked");
@@ -327,4 +330,326 @@ fn accept_measures_a_rule_that_has_waited() {
     assert_eq!(answer["is_accepted"], true, "{answer}");
     assert_eq!(test.compared().len(), 3);
     assert_eq!(id(&run, "b", "four")["number"], 3);
+}
+
+/// Enough for the tests with three rounds.
+const ROUNDS: Leading = Leading {
+    rounds: 3,
+    agents_in_a_round: 4,
+    ..LEADING
+};
+
+/// Agents `a` and `b` for `add` and `sub`. The submission of `b` waits. It becomes worthwhile
+/// with `add_sub`.
+fn in_a_round(name: &str, rules: &str) -> (Test, Optimization<'static>) {
+    let mut test = Test::new(name);
+    test.options.has_areas = true;
+    together(&test, "add_sub", RUNS - 5, OTHERS);
+    let run = test.try_start().unwrap();
+    run.lead_with(ROUNDS);
+    run.budget_is(37, true);
+    run.begin("o", None).unwrap();
+    begin_area(&run, 0, "sums", "(add _ _)", "a");
+    begin_area(&run, 1, "differences", "(sub _ _)", "b");
+    note(&run, "b", "idea", "why it helps");
+    let answer = submit(&run, "b", rules, json!([])).unwrap();
+    assert_eq!(answer["state"], "not_worthwhile_yet", "{answer}");
+    (test, run)
+}
+
+/// The same, and then their round ends.
+fn after_a_round(name: &str, rules: &str) -> (Test, Optimization<'static>) {
+    let (test, run) = in_a_round(name, rules);
+    end(&run, 0);
+    end(&run, 1);
+    call(&run, "o", "end_round", json!({})).unwrap();
+    news(&run, "o");
+    (test, run)
+}
+
+fn begin_area(run: &Optimization, group: usize, area: &str, entry: &str, agent: &str) {
+    call(run, "o", "start_agent", wanted(area, &[entry])).unwrap();
+    place(run, group, area, agent);
+    note(run, agent, "idea", "text");
+}
+
+/// The state of the first submission of `b`, whoever has it now.
+fn state_of_the_idea(run: &Optimization) -> Value {
+    let all = call(run, "o", "overview", json!({})).unwrap();
+    let all = all["submissions"].as_array().unwrap();
+    let is_it = |one: &&Value| one["agent"] == "b" || one["first_agent"] == "b";
+    all.iter().find(is_it).unwrap()["state"].clone()
+}
+
+/// The agent that works on its area gets it when it becomes worthwhile, and not before.
+#[test]
+fn a_submission_that_waits_goes_on_after_its_round() {
+    let (test, run) = after_a_round("after-its-round", REGROUPED);
+    for (group, area, entry, agent) in [
+        (2, "more", "(add _ _)", "c"),
+        (3, "others", "(sub _ _)", "d"),
+        (4, "shifts", "(shl _ _)", "e"),
+    ] {
+        begin_area(&run, group, area, entry, agent);
+    }
+    // So the idea is the second submission of `d`.
+    submit(&run, "d", WRONG_SUB, json!([])).unwrap();
+    drop(run);
+    let run = test.resume();
+    run.lead_with(ROUNDS);
+    work(&run);
+    assert_eq!(state_of_the_idea(&run), "not_worthwhile_yet");
+    assert_eq!(run.ideas("d").unwrap(), []);
+    assert!(!news(&run, "d").concat().contains("idea"));
+
+    submit(&run, "c", ADD_SUB, json!([])).unwrap();
+    assert_eq!(finish(&run, "c", 1)["state"], "measured");
+    assert_eq!(accept_and_work(&run, "c", 1).unwrap()["is_accepted"], true);
+    work(&run);
+    // `work_list` shows the submission too, and does not replace the message. Then the program
+    // is killed before the agent goes on.
+    let shown = show(&run, "d", 2);
+    assert_eq!(shown["state"], "proved", "{shown}");
+    assert_eq!(shown["note"]["text"], "why it helps", "{shown}");
+    assert!(shown["rules"].as_str().unwrap().contains("regrouped"));
+    drop(run);
+    let run = test.resume();
+    run.lead_with(ROUNDS);
+    run.process_stopped("d").unwrap();
+    work(&run);
+    let handed = |news: Vec<String>| {
+        let is_it = |text: &&String| text.contains("submission 2 is an idea that is left");
+        news.iter().filter(is_it).count()
+    };
+    assert_eq!(handed(news(&run, "d")), 1);
+    assert_eq!(handed(news(&run, "d")), 0);
+    for other in ["c", "e"] {
+        assert!(!news(&run, other).concat().contains("idea"), "{other}");
+    }
+    let heard = news(&run, "o").concat();
+    assert!(heard.contains("waited because of its costs"), "{heard}");
+    let next = submit(&run, "d", WRONG_SUB, json!([])).unwrap();
+    assert_eq!(next["submission"], 3, "{next}");
+}
+
+/// If nobody works on its area then, the next agent of the area gets it at its start.
+#[test]
+fn an_idea_that_became_worthwhile_waits_for_an_agent() {
+    let (test, run) = after_a_round("without-an-agent", REGROUPED);
+    begin_area(&run, 2, "more", "(add _ _)", "c");
+    submit(&run, "c", ADD_SUB, json!([])).unwrap();
+    assert_eq!(finish(&run, "c", 1)["state"], "measured");
+    assert_eq!(accept(&run, "c", 1).unwrap()["is_accepted"], true);
+    // Its round ends between the check and the proof.
+    assert!(run.work().unwrap());
+    assert_eq!(state_of_the_idea(&run), "waits_for_proof");
+    end(&run, 2);
+    call(&run, "o", "end_round", json!({})).unwrap();
+    work(&run);
+    assert_eq!(state_of_the_idea(&run), "proved");
+    let heard = news(&run, "o").concat();
+    assert!(heard.contains("Submission 1 of `b`"), "{heard}");
+    drop(run);
+    let run = test.resume();
+    run.lead_with(ROUNDS);
+    run.budget_is(37, true);
+    begin_area(&run, 3, "again", "(add _ _)", "d");
+    begin_area(&run, 4, "others", "(sub _ _)", "e");
+    assert_eq!(run.ideas("d").unwrap(), []);
+    let expected = [Idea {
+        submission: 1,
+        note: "why it helps".into(),
+    }];
+    assert_eq!(run.ideas("e").unwrap(), expected);
+    work(&run);
+    assert_eq!(show(&run, "e", 1)["state"], "proved");
+}
+
+/// It would only keep an agent busy with rules that it may not submit.
+#[test]
+fn an_idea_with_a_rule_of_another_area_goes_to_nobody() {
+    let both = format!("{REGROUPED}\n\n{DOUBLE}");
+    let (_test, run) = after_a_round("two-areas", &both);
+    begin_area(&run, 2, "more", "(add _ _)", "c");
+    begin_area(&run, 3, "others", "(sub _ _)", "d");
+    submit(&run, "c", ADD_SUB, json!([])).unwrap();
+    assert_eq!(finish(&run, "c", 1)["state"], "measured");
+    assert_eq!(accept(&run, "c", 1).unwrap()["is_accepted"], true);
+    work(&run);
+    assert_eq!(state_of_the_idea(&run), "proved");
+    for agent in ["c", "d"] {
+        assert_eq!(run.ideas(agent).unwrap(), []);
+        assert!(!news(&run, agent).concat().contains("idea"), "{agent}");
+    }
+}
+
+/// Its author heard that it no longer has to wait, but stopped without `accept` (Q546).
+#[test]
+fn an_idea_that_nobody_wanted_goes_to_the_next_round() {
+    never_measured("not-wanted", false);
+}
+
+/// Its author wanted it, but the round ended before the measurement.
+#[test]
+fn an_idea_that_was_not_measured_in_time_goes_to_the_next_round() {
+    never_measured("not-in-time", true);
+}
+
+fn never_measured(name: &str, is_wanted: bool) {
+    let (test, run) = in_a_round(name, REGROUPED);
+    submit(&run, "a", ADD_SUB, json!([])).unwrap();
+    assert_eq!(finish(&run, "a", 1)["state"], "measured");
+    assert_eq!(accept(&run, "a", 1).unwrap()["is_accepted"], true);
+    work(&run);
+    assert_eq!(state_of_the_idea(&run), "proved");
+    assert!(news(&run, "b").concat().contains("waited because"));
+    if is_wanted {
+        // Nobody measures it here, so this has no result.
+        let _ = accept(&run, "b", 1);
+    }
+    let wanted = happened(&test.folder).into_iter();
+    let wanted =
+        wanted.filter(|event| matches!(event, OptimizationEvent::MeasurementWanted { .. }));
+    assert_eq!(wanted.count(), usize::from(is_wanted));
+    end(&run, 0);
+    end(&run, 1);
+    call(&run, "o", "end_round", json!({})).unwrap();
+    begin_area(&run, 2, "more", "(add _ _)", "c");
+    begin_area(&run, 3, "others", "(sub _ _)", "d");
+    assert_eq!(run.ideas("c").unwrap(), []);
+    let expected = [Idea {
+        submission: 1,
+        note: "why it helps".into(),
+    }];
+    assert_eq!(run.ideas("d").unwrap(), expected);
+}
+
+/// `b` may add `add_sub` of the other area, because `regrouped` is only cheaper with it.
+fn with_the_needed_rule(run: &Optimization) -> Value {
+    let both = format!("{REGROUPED}\n\n{ADD_SUB}");
+    let answer = submit(run, "b", &both, json!([])).unwrap();
+    assert_eq!(answer.get("not_worthwhile"), None, "{answer}");
+    assert_ne!(answer["state"], "refused", "{answer}");
+    answer["submission"].clone()
+}
+
+#[test]
+fn a_combine_rule_can_bring_the_rule_that_it_needs() {
+    let (test, run) = start_with_areas("needed");
+    with_the_needed_rule(&run);
+    work(&run);
+    // No compiler applies `combine` rules yet, so only the measurement after the proofs fails.
+    let is_proved = |run: &Optimization| {
+        let shown = show(run, "b", 1);
+        assert_eq!(shown["state"], "not_measured", "{shown}");
+        let rules = shown["results"].as_array().unwrap();
+        assert_eq!(rules.len(), 2, "{shown}");
+        assert!(
+            rules.iter().all(|rule| rule["is_proved"] == true),
+            "{shown}"
+        );
+    };
+    is_proved(&run);
+    // Two with both rules, and one without the other one.
+    let spent = happened(&test.folder).into_iter().filter_map(|event| {
+        let OptimizationEvent::Compared { comparisons, .. } = event else {
+            return None;
+        };
+        Some(comparisons)
+    });
+    assert_eq!(spent.collect::<Vec<_>>(), [3]);
+    // The log knows why it is allowed.
+    drop(run);
+    let run = test.resume();
+    work(&run);
+    is_proved(&run);
+}
+
+/// Then it needs no rule of another area, whether it is worthwhile or not.
+#[test]
+fn a_rule_that_changes_nothing_is_not_needed() {
+    let (_test, run) = start_with_areas("not-needed");
+    let alone = "combine alone\n  (sub (add $a $b) $b)\n  $a";
+    let never = "combine never\n  (sub (sub $a $b) $c)\n  (sub $a (add $b $c))";
+    for rule in [alone, never] {
+        let both = format!("{rule}\n\n{ADD_SUB}");
+        let answer = submit(&run, "b", &both, json!([])).unwrap();
+        assert_eq!(answer["state"], "refused", "{answer}");
+        let answer = answer.to_string();
+        assert!(
+            answer.contains("outside of your area: `add_sub`"),
+            "{answer}"
+        );
+    }
+}
+
+/// `agent` has this rule accepted while the submission of `b` with both rules is not proved yet.
+fn needed_until(name: &str, agent: &str, rule: &str) -> (Test, Optimization<'static>, Value) {
+    let (test, run) = start_with_areas(name);
+    together(&test, "other", RUNS - 5, OTHERS);
+    submit(&run, agent, rule, json!([])).unwrap();
+    assert_eq!(finish(&run, agent, 1)["state"], "measured");
+    let both = with_the_needed_rule(&run);
+    // Before any thread works on the other one.
+    let answer = accept(&run, agent, 1).unwrap();
+    assert_eq!(answer["is_accepted"], true, "{answer}");
+    work(&run);
+    (test, run, both)
+}
+
+/// Another change can make the rule worthwhile by itself.
+#[test]
+fn a_need_can_end() {
+    let other = "select other\n  (add (sub $a $b) $b)\n  OR rd=$dst ra=$a rb=$a";
+    let (_test, run, both) = needed_until("need-ends", "a", other);
+    let shown = show(&run, "b", both.as_u64().unwrap());
+    assert_eq!(shown["state"], "refused", "{shown}");
+    assert!(
+        shown.to_string().contains("outside of your area"),
+        "{shown}"
+    );
+}
+
+/// Another change can also make the replaced code cheaper. Then both rules wait together.
+#[test]
+fn a_needed_rule_waits_with_the_one_that_needs_it() {
+    let other = "select other\n  (sub (sub $a $b) (sub $c $b))\n  SUB rd=$dst ra=$a rb=$c";
+    let (test, run, both) = needed_until("needed-waits", "b", other);
+    let state = |run: &Optimization| show(run, "b", both.as_u64().unwrap())["state"].clone();
+    assert_eq!(state(&run), "not_worthwhile_yet");
+    drop(run);
+    let run = test.resume();
+    work(&run);
+    assert_eq!(state(&run), "not_worthwhile_yet");
+}
+
+/// Q512: the compiler needs both costs of an accepted `combine` rule to use it.
+#[test]
+fn a_change_that_hides_the_costs_of_an_accepted_rule_waits() {
+    let average = "select average\n  (avgflooru $a $b)\n  AND rd=$t ra=$a rb=$b\n  \
+                   XOR rd=$u ra=$a rb=$b\n  SRLI rd=$v ra=$u shamt=1\n  ADD rd=$dst ra=$t rb=$v";
+    let same = "combine same_average\n  (avgflooru $a $a)\n  $a";
+    let test = Test::new("hidden-costs");
+    let run = test.start();
+    submit(&run, "a", &format!("{average}\n\n{same}"), json!([])).unwrap();
+    let shown = finish(&run, "a", 1);
+    assert_eq!(shown["state"], "measured", "{shown}");
+    assert_eq!(accept(&run, "a", 1).unwrap()["is_accepted"], true);
+
+    let old = id(&run, "b", "average");
+    let answer = submit(&run, "b", "", json!([old])).unwrap();
+    assert_eq!(answer["state"], "not_worthwhile_yet", "{answer}");
+    let why = answer["not_worthwhile"][0].as_str().unwrap();
+    let expected = "`same_average` is an accepted rule, and with this submission, no rule covers \
+                    `avgflooru` in its pattern";
+    assert!(why.starts_with(expected), "{why}");
+    let error = accept_and_work(&run, "b", 1).unwrap_err();
+    assert!(error.contains("Submission 1 waits"), "{error}");
+    // Another rule for the same is enough, and so is removing both.
+    let again = average.replace("average", "again");
+    let both = [old.clone(), id(&run, "b", "same_average")];
+    for (rules, replaces) in [(&*again, json!([old])), ("", json!(both))] {
+        let answer = submit(&run, "b", rules, replaces).unwrap();
+        assert_eq!(answer["state"], "waits_for_proof", "{answer}");
+    }
 }

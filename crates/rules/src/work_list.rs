@@ -1528,7 +1528,7 @@ impl fmt::Display for Warning {
 
 /// The first operation of a tree that LLVM replaces before the rules see it. It becomes
 /// other operations, or a library call.
-fn replaced_operation(tree: &Node, selecting: &RuleSet) -> Option<Operation> {
+pub fn replaced_operation(tree: &Node, selecting: &RuleSet) -> Option<Operation> {
     let mut found = None;
     tree.visit(&mut |node| {
         if let Node::Operation(operation, _) = node

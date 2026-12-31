@@ -23,6 +23,8 @@ use serde_json::{Value, json};
 
 #[path = "optimization/accepting.rs"]
 mod accepting;
+#[path = "optimization/applied.rs"]
+mod applied;
 #[path = "attacks/optimization.rs"]
 mod attacks;
 #[path = "common/base.rs"]
@@ -879,6 +881,7 @@ fn continues_wherever_it_was_killed() {
                 submission,
                 to: Progress::Proved { .. },
                 questions,
+                ..
             }) = event
             {
                 let Call::SubmitChange(arguments) = calls[submission] else {

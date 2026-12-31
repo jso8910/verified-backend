@@ -1055,27 +1055,41 @@ fn one_constant_decides_whether_a_rule_is_hidden() {
         });
         rules.collect::<Vec<_>>().join("\n")
     };
+    let both = "one of the rules `r0`, `r1`";
     for (conditions, hidden) in [
         // The last one is left with one constant, and then with none.
         (&["c != 0x1234567", ""][..], &[][..]),
-        (&["c != 0x1234567", "c == 0x1234567", ""], &["r2"]),
+        (&["c != 0x1234567", "c == 0x1234567", ""], &[("r2", both)]),
         (&["c != 7", ""], &[]),
-        (&["c != 7", "c == 7", ""], &["r2"]),
+        (&["c != 7", "c == 7", ""], &[("r2", both)]),
+        // The first one is the best for one constant, but the second one is enough.
+        (&["c == 7", "", ""], &[("r2", "the rule `r1`")]),
         // Only one constant is its own.
-        (&["c == 0x1234567", "c == 0x1234567"], &["r1"]),
+        (
+            &["c == 0x1234567", "c == 0x1234567"],
+            &[("r1", "the rule `r0`")],
+        ),
         (&["c == 0x1234566", "c == 0x1234567"], &[]),
         (&["c != 0x1234567", "c == 0x1234567"], &[]),
-        (&["c != 0x1234566", "c == 0x1234567"], &["r1"]),
+        (
+            &["c != 0x1234566", "c == 0x1234567"],
+            &[("r1", "the rule `r0`")],
+        ),
         // Two together, with and without a gap of one constant.
-        (&["c < 0x1234567", "c >= 0x1234567", ""], &["r2"]),
+        (&["c < 0x1234567", "c >= 0x1234567", ""], &[("r2", both)]),
         (&["c < 0x1234567", "c > 0x1234567", ""], &[]),
-        (&["", "c == 0x1234567", "c != 7"], &["r1", "r2"]),
+        (
+            &["", "c == 0x1234567", "c != 7"],
+            &[("r1", "the rule `r0`"), ("r2", "the rule `r0`")],
+        ),
     ] {
         let warnings = warnings(&model, &set(conditions));
-        let expected = "it is never used: there is always a better way without it";
-        let warnings = warnings.iter().filter(|warning| warning.text == expected);
-        let names: Vec<_> = warnings.map(|warning| &*warning.rule).collect();
-        assert_eq!(names, hidden, "{conditions:?}");
+        let start = "it is never used: there is always a better way without it, with ";
+        let found = warnings.iter().filter_map(|warning| {
+            let with = warning.text.strip_prefix(start)?;
+            Some((&*warning.rule, with))
+        });
+        assert_eq!(found.collect::<Vec<_>>(), hidden, "{conditions:?}");
     }
 }
 

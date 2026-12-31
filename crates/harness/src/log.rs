@@ -297,8 +297,22 @@ pub enum OptimizationEvent {
     Moved {
         submission: u64,
         to: Progress,
+        /// Who gets it now, if it became worthwhile after its round and is proved.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        heir: Option<Heir>,
+        /// Which of its new rules outside of the area are allowed because another one needs
+        /// them. None if that is as before.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        needed: Option<Vec<Needed>>,
         #[serde(flatten)]
         questions: Questions,
+    },
+    /// What a check of its costs took, only for the report. Submissions that wait are compared
+    /// again after each change of the accepted rules.
+    Compared {
+        submission: u64,
+        comparisons: usize,
+        milliseconds: u64,
     },
     /// A proved submission was measured, or nobody can measure it.
     Measured {
@@ -357,6 +371,20 @@ pub enum OptimizationEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         question: Option<u64>,
     },
+}
+
+/// A `combine` rule of a submission is worthwhile with this new rule of it, and not without.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Needed {
+    pub rule: String,
+    pub by: String,
+}
+
+/// The agent that gets a submission of an earlier round, and the number that it has there.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Heir {
+    pub agent: String,
+    pub number: u64,
 }
 
 /// A rule at one moment.
@@ -511,6 +539,10 @@ pub struct ComparedRules {
     /// The library functions that compile with the accepted rules, and not with the
     /// submission. `accept` refuses such a submission (Q439).
     pub broken_functions: Vec<BrokenFunction>,
+    /// The library functions for which the compiler reaches its limit of combining steps with
+    /// the submission, also if it does with the accepted rules. `accept` refuses it.
+    #[serde(default)]
+    pub limited_functions: Vec<BrokenFunction>,
     /// Only for people.
     pub notes: Vec<String>,
     /// How often a program ran, and how often a stored result was enough.
@@ -561,6 +593,8 @@ pub enum ProgramProblem {
     /// All rules are proved, so the tool has a mistake.
     WrongResult,
     NoNumbers,
+    /// Rules undo each other, so the compiler reached its limit of combining steps.
+    StepLimit,
     /// The compiler crashed or was stopped, or fails for another reason that is not the rules.
     /// Only in [`Measurement::ToolFailed`].
     ToolFailed,
@@ -1127,6 +1161,8 @@ pub enum Reason {
     ProgramFailed,
     /// A library function would not compile any more.
     LostFunction,
+    /// The compiler reaches its limit of combining steps.
+    StepLimit,
     /// There is no mean to compare.
     NoMean,
     /// More cycles.
@@ -1137,9 +1173,9 @@ pub enum Reason {
     WorseThanSeen,
     /// The submission comes from another agent, and this one has not seen its numbers yet.
     NotSeen,
-    /// No program notices that a rule is removed.
+    /// No program notices it, and the costs do not show that it is right.
     NotNoticed,
-    /// A new rule without an improvement.
+    /// A new rule that a program notices, without an improvement.
     NotBetter,
 }
 
