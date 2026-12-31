@@ -146,7 +146,7 @@ Only the submissions and reports of this agent.
 
 ### overview.submission
 
-Everything about the submission with this number. Also give its agent, because each agent counts its own submissions.
+Everything about the submission with this number. `unchanged_programs` has the names of the programs whose cycles and bytes are all the same as before. Also give its agent, because each agent counts its own submissions.
 
 ### start_agent
 
