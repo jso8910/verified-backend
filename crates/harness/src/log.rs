@@ -782,6 +782,11 @@ impl Contradiction {
         }
     }
 
+    /// Whether both are about the same question and the same text.
+    pub fn is_same(&self, other: &Self) -> bool {
+        (&self.rule, self.only_stack_pointer) == (&other.rule, other.only_stack_pointer)
+    }
+
     /// Which question has two answers.
     pub fn about(&self) -> About {
         match self.only_stack_pointer {

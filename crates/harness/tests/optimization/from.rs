@@ -1,5 +1,11 @@
 //! An optimization that starts with the rules that a stopped one has accepted.
-use harness::log::{Contradiction, Optimizes};
+use std::{
+    env,
+    io::{Read, Write},
+    process::{Command, Stdio},
+};
+
+use harness::log::{Contradiction, Log, Optimizes};
 
 use super::{
     accepting::{FASTER, accept, measured, together},
@@ -286,6 +292,21 @@ fn every_rule_must_be_where_it_is_from() {
     resume("next").unwrap();
 }
 
+const LOCKED: &str = "VB_TEST_LOCKED_RUN";
+const HAS_LOCK: &str = "the log is locked";
+
+/// Not a test of its own: the process that has the lock in the next test, until its input ends.
+#[test]
+fn process_that_locks_a_log() {
+    let Some(folder) = env::var_os(LOCKED) else {
+        return;
+    };
+    let _log = Log::open(Path::new(&folder)).unwrap();
+    println!("{HAS_LOCK}");
+    std::io::stdout().flush().unwrap();
+    std::io::stdin().read_to_end(&mut vec![]).unwrap();
+}
+
 /// Q317, at `--continue`: the run hears of it, also if this was not possible at first.
 #[test]
 fn the_run_hears_of_a_contradiction_at_continue() {
@@ -301,7 +322,21 @@ fn the_run_hears_of_a_contradiction_at_continue() {
         let run = try_resume(model("toymin"), &test.folder, names, test.options.clone());
         run.map(|_| ()).unwrap_err()
     };
-    let locked = harness::log::Log::open(&folder).unwrap();
+    // Another process has the lock.
+    let mut other = Command::new(env::current_exe().unwrap())
+        .args(["process_that_locks_a_log", "--nocapture"])
+        .env(LOCKED, &folder)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut output = other.stdout.take().unwrap();
+    let mut heard = String::new();
+    while !heard.contains(HAS_LOCK) {
+        let mut byte = [0];
+        assert_eq!(output.read(&mut byte).unwrap(), 1, "{heard}");
+        heard.push(byte[0].into());
+    }
     let error = resume();
     let rules = contradicted(&own);
     assert_eq!(rules.len(), 1);
@@ -309,11 +344,18 @@ fn the_run_hears_of_a_contradiction_at_continue() {
         "another program uses this run",
         "run does not know this yet",
         &rules[0],
+        "What to do next",
     ] {
         assert!(error.contains(part), "{error}");
     }
     assert_eq!(contradicted(&of_run), [""; 0]);
-    drop(locked);
+    // The proofs do not wait for the log.
+    let text = fs::read_to_string(&proofs).unwrap();
+    assert_eq!(text.matches("wrong contradicted").count(), 1, "{text}");
+    drop(other.stdin.take());
+    // It ends its test first.
+    output.read_to_string(&mut heard).unwrap();
+    assert!(other.wait().unwrap().success(), "{heard}");
     // The second time, everything is there already.
     for _ in 0..2 {
         let error = resume();
@@ -323,4 +365,145 @@ fn the_run_hears_of_a_contradiction_at_continue() {
         assert_eq!(text.matches("wrong contradicted").count(), 1, "{text}");
     }
     assert_eq!(contradicted(&own), rules);
+}
+
+/// The program is killed between any two of the files, or cannot write some of them. The next
+/// start completes the others, whichever it is, and before anything else can refuse.
+#[test]
+fn the_next_start_completes_what_a_stop_has_left_out() {
+    let mut test = Test::new("contradicted-between");
+    let proofs = copy_files(&test);
+    let run = test.start();
+    measured(&run, "a", DOUBLE, json!([]));
+    accept(&run, "a", 1).unwrap();
+    drop(run);
+    drop(try_after(&test, NAME, "next").unwrap());
+    let own = log_of(&test.folder, "next");
+    let logs = [
+        test.folder.join(RUN).join("log.jsonl"),
+        log_of(&test.folder, NAME),
+    ];
+    let first = first_line(&test.folder, "next");
+    let text = |name: &str| {
+        let start = format!("select {name}\n");
+        let rule = first
+            .rules
+            .iter()
+            .find(|rule| rule.text.starts_with(&start));
+        rule.unwrap().text.clone()
+    };
+    let (add, double) = (text("add"), text("double"));
+    let old = fs::read_to_string(&own).unwrap();
+    let all = [&add, &double].map(|rule| -> Contradiction {
+        serde_json::from_value(json!({ "rule": rule, "reason": "two answers" })).unwrap()
+    });
+    let line = Line {
+        number: old.lines().count() as u64,
+        milliseconds: 0,
+        event: Event::Contradicted(all.to_vec()),
+    };
+    fs::write(
+        &own,
+        format!("{old}{}\n", serde_json::to_string(&line).unwrap()),
+    )
+    .unwrap();
+    // The tool can have been corrected since.
+    let versions = &mut test.options.versions;
+    versions.insert("the compiler".into(), "new".into());
+
+    let files = [&logs[0], &logs[1], &proofs];
+    let before = files.map(|file| fs::read_to_string(file).unwrap());
+    let mut after = None;
+    let marked = before[2]
+        .lines()
+        .map(|line| match line.starts_with("add ") {
+            true => {
+                let words: Vec<_> = line.split(' ').collect();
+                let [name, hash, .., origin] = words[..] else {
+                    panic!("{line}");
+                };
+                format!("{name} {hash} wrong contradicted {origin}\n")
+            }
+            false => format!("{line}\n"),
+        });
+    let marked: String = marked.collect();
+    for start in ["--from", "--continue", "without options"] {
+        // Each of the three files is written already or not.
+        for written in 0..8 {
+            for (index, file) in files.iter().enumerate() {
+                let is_written = written >> index & 1 == 1;
+                match &after {
+                    Some(after) if is_written => {
+                        let after: &[String; 3] = after;
+                        fs::write(file, &after[index]).unwrap();
+                    }
+                    _ => fs::write(file, &before[index]).unwrap(),
+                }
+            }
+            let names = |name| (RUN, name);
+            let (model, options) = (model("toymin"), test.options.clone());
+            let result = match start {
+                "--from" => try_after(&test, "next", "new"),
+                "--continue" => try_resume(model, &test.folder, names("next"), options),
+                _ => try_start(model, &test.folder, names("new"), options),
+            };
+            let error = result.map(|_| ()).unwrap_err();
+            assert!(error.contains("two answers"), "{start} {written}: {error}");
+            assert!(!error.contains("Also"), "{start} {written}: {error}");
+            assert_eq!(contradicted(&logs[0]), [&*add], "{start} {written}");
+            assert_eq!(contradicted(&logs[1]), [&*double], "{start} {written}");
+            let now = files.map(|file| fs::read_to_string(file).unwrap());
+            assert_eq!(now[2], marked, "{start} {written}");
+            after.get_or_insert(now);
+            assert!(!log_of(&test.folder, "new").exists());
+        }
+    }
+}
+
+/// Q475: RUN has heard of a contradiction since, about any of its rules.
+#[test]
+fn no_optimization_continues_after_the_run_was_contradicted() {
+    let test = Test::new("contradicted-run");
+    let proofs = copy_files(&test);
+    drop(test.start());
+    let own = log_of(&test.folder, NAME);
+    let of_run = test.folder.join(RUN).join("log.jsonl");
+    let resume = || {
+        let names = (RUN, NAME);
+        try_resume(model("toymin"), &test.folder, names, test.options.clone()).map(|_| ())
+    };
+    resume().unwrap();
+    say_the_opposite(&of_run);
+    let names = (RUN, "new");
+    let new = try_start(model("toymin"), &test.folder, names, test.options.clone());
+    let why = new.map(|_| ()).unwrap_err();
+    let before = [&own, &of_run, &proofs].map(|file| fs::read_to_string(file).unwrap());
+    assert_eq!(resume().unwrap_err(), why);
+    let after = [&own, &of_run, &proofs].map(|file| fs::read_to_string(file).unwrap());
+    assert_eq!(before, after);
+}
+
+/// Q484: then nobody knows whether the prover contradicts itself about a rule of RUN. What a
+/// program leaves that was killed is no reason.
+#[test]
+fn no_start_beside_a_damaged_log() {
+    let test = Test::new("contradicted-unreadable");
+    drop(test.start());
+    let log = log_of(&test.folder, NAME);
+    let right = fs::read_to_string(&log).unwrap();
+    let start = |name: &str| {
+        let names = (RUN, name);
+        try_start(model("toymin"), &test.folder, names, test.options.clone()).map(|_| ())
+    };
+    fs::write(&log, format!("damaged\n{right}")).unwrap();
+    let error = start("new").unwrap_err();
+    for part in ["nobody knows whether", "line 1: ", RUN] {
+        assert!(error.contains(part), "{error}");
+    }
+    let cut = format!("{right}{}", &right[..20]);
+    for (name, left) in [("empty", ""), ("first", &right[..20]), ("later", &cut)] {
+        fs::write(&log, left).unwrap();
+        start(name).unwrap_or_else(|error| panic!("{name}: {error}"));
+        assert_eq!(fs::read_to_string(&log).unwrap(), left);
+    }
 }

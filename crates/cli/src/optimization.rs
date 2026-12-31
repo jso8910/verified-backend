@@ -174,19 +174,24 @@ impl Options {
         })
     }
 
-    /// Starts or continues the optimization. `visible` has the visible half of the benchmark,
+    /// Starts or continues the optimization. `visible` gives the visible half of the benchmark,
     /// and the number is that of the ELF files for this target.
     pub fn run(
         &self,
         model: &TargetModel,
         machine_number: u16,
-        visible: &[Group],
+        visible: impl FnOnce() -> Result<Vec<Group<'static>>, String>,
     ) -> Result<String, String> {
+        // Whatever refuses afterwards, the run must know of a contradiction.
+        let names = (&*self.run, &*self.name);
+        let logs = default_folder()?;
+        Optimization::tell_run(model, &logs, names, Path::new(RULES), self.is_continued)?;
+        let visible = visible()?;
         let interrupts = Interrupts::listen()?;
         interrupts.end_at_second(|| {
             // Everything else takes much longer.
             self.settings.check_client(&interrupts)?;
-            self.start(model, machine_number, visible)
+            self.start(model, machine_number, &visible)
         })
     }
 

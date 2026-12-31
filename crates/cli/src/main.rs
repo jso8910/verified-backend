@@ -248,11 +248,9 @@ fn dispatch_public(scope: &Scope<'_>, arguments: &[&str], question_limit: Durati
         [run::COMMAND, "optimization", isa, name, options @ ..] => {
             let options = optimization::Options::parse(name, options)
                 .map_err(|error| anyhow!("{error}\n{}", usage()))?;
-            // Before the model, which takes a while, and before anything starts.
-            let programs = optimization::visible_programs(Path::new(optimization::VISIBLE));
-            let programs = programs.map_err(Error::msg)?;
+            let visible = || optimization::visible_programs(Path::new(optimization::VISIBLE));
             with_model_within(isa, question_limit, |model, number| {
-                let report = options.run(model, number, &programs).map_err(Error::msg)?;
+                let report = options.run(model, number, visible).map_err(Error::msg)?;
                 write!(std::io::stdout(), "{report}")?;
                 Ok(())
             })

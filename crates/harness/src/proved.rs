@@ -230,6 +230,15 @@ pub enum NotAgain {
     Wrong(Vec<Contradiction>),
 }
 
+impl NotAgain {
+    pub fn contradictions(&self) -> &[Contradiction] {
+        match self {
+            Self::Unproved(_) => &[],
+            Self::Wrong(all) => all,
+        }
+    }
+}
+
 /// What the designer hears if random inputs and the solver contradict each other about
 /// the rule with this text.
 pub fn contradiction(about: About, name: &str, rule: &str, both: &str) -> Contradiction {

@@ -527,7 +527,16 @@ The log and all other files are in the folder `NAME`, inside the folder of `RUN`
 
 **`--from RUN/OTHER`** starts with the rules that `OTHER` had accepted when it stopped. It must be an optimization of the same `RUN`, and one that has not ended normally. The rules are proved again. The log says where it started, because its result does not count in comparisons.
 
-**A contradiction about one of the first rules** goes into the log of the optimization, which stops for everybody, and then into the log that the rule is from: that of `RUN`, together with its `ISA.proofs`, or that of an earlier optimization ([decided](decisions.md#stored-proofs), Q317). It does not matter whether it is found by `--from`, by `--continue` or by an agent's work. The name of the rule does not count. If another program uses that log, the error says so and has the rule, and the next `--continue` tries again.
+**A contradiction about a rule of `RUN`** ([decided](decisions.md#stored-proofs), Q317) goes into three files, whether `--from`, `--continue` or an agent's work finds it: the log of the optimization, which stops for everybody, the log of `RUN`, and its `ISA.proofs`. An earlier optimization that the rule is from hears of it too. `Place::tell` in `crates/harness/src/optimization.rs` does this for all of them.
+
+- The name of the rule does not count, so a rule that an earlier optimization has renamed is found too.
+- Each file is written whatever happens to the others. If another program uses the log of `RUN`, its proofs get the mark all the same.
+- If agents find two contradictions at the same time, everybody hears the first one, and all are written.
+- **Every start and every `--continue` first completes what is missing,** for example after the program was killed between two files. This comes before the client, LLVM, the versions and the programs are checked. The error has the contradiction.
+- Agents only hear that they must stop. What could not be written, and what to do next, is only for whoever started the command. The runner then does not continue by itself.
+- **A start looks at the logs of all optimizations of `RUN`,** also without `--from` ([decided](decisions.md#stored-proofs), Q483). `--continue` looks at its own log and at that of `RUN`, and refuses if one of them has a contradiction (Q475).
+- **A start refuses if one of these logs has a line that cannot be read** (Q484), because nobody knows then whether a rule of `RUN` is contradicted. An empty log, or one whose last line is not complete, is no reason: a program that is killed leaves such a log.
+- **Known gap:** if neither the log of the optimization nor that of `RUN` can be written, only the error says not to continue. If the contradiction is about an agent's own rule, this holds already if the first of them cannot be written.
 
 **`--continue`** goes on with the same optimization. It refuses if one of these has changed since the start, and names it: the generated compiler, LLVM, the simulator, the ISA with its costs, or the programs. Old and new measurements must not be mixed. Each of them has a hash in the log:
 

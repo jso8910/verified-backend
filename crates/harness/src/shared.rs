@@ -126,6 +126,8 @@ pub struct Shared<'m, H: Harness<'m>> {
     pub(crate) catalog: Catalog<'m>,
     /// How many calls of each agent have no answer yet.
     pub(crate) calls: Mutex<BTreeMap<String, usize>>,
+    /// What could not be written about contradictions. Agents never get it.
+    not_told: Mutex<Vec<String>>,
     /// What a test does when a call reaches this place, once.
     #[cfg(test)]
     pub(crate) hook: Mutex<Option<(Step, Hook<'m, H>)>>,
@@ -175,10 +177,10 @@ pub trait Harness<'m>: Default {
         notes: &mut Notes,
     ) -> Result<Answer, String>;
 
-    /// After a contradiction in the log: whoever has the same rule must know it too. Returns
-    /// what was not possible, to follow the reason.
-    fn tell_origins(&self, _: &TargetModel) -> String {
-        String::new()
+    /// After these contradictions, which the log has if it could be written: whoever has the
+    /// same rule must know it too. Returns what was not possible, for whoever started this.
+    fn tell_others(&self, _: &TargetModel, _: &[Contradiction]) -> Vec<String> {
+        vec![]
     }
 
     /// Refuses a text that is over a limit which only this harness has. The log does not get
@@ -246,6 +248,8 @@ pub(crate) struct History {
     pub written: Vec<Files>,
     /// No tool may show this.
     pub runner: Vec<RunnerEvent>,
+    /// Those that this program has found.
+    contradictions: Vec<Contradiction>,
 }
 
 impl<'m, H: Harness<'m>> Shared<'m, H> {
@@ -305,21 +309,28 @@ impl<'m, H: Harness<'m>> Shared<'m, H> {
     ) -> Result<(Self, Unanswered), String> {
         let isa = &model.machine.name;
         let folder = folder_of(folder, name)?;
-        Self::open_again_if(model, folder, name, finished, settings, |lines| match lines
-            .first()
-            .map(|line| &line.event)
-        {
+        let may_continue = |lines: &[Line]| match lines.first().map(|line| &line.event) {
             Some(Event::Started { isa: started, .. }) if started == isa => Ok(()),
             Some(Event::Started { isa: other, .. }) => {
                 Err(format!("the run {name} is for {other}, not {isa}"))
             }
             Some(Event::Optimizes(_)) => Err(format!("{name} is an optimization, and no run")),
             _ => Err(format!("the run {name} has not started")),
-        })
+        };
+        let nobody = |_: &[Contradiction]| vec![];
+        Self::open_again_if(
+            model,
+            folder,
+            name,
+            finished,
+            settings,
+            may_continue,
+            nobody,
+        )
     }
 
     /// The same for the run in this folder, if `may_continue` has no reason against the lines
-    /// of its log. Nothing is written before that.
+    /// of its log. Nothing is written before that. `tell_others` is [`Harness::tell_others`].
     pub(crate) fn open_again_if(
         model: &'m TargetModel<'m>,
         folder: PathBuf,
@@ -327,6 +338,7 @@ impl<'m, H: Harness<'m>> Shared<'m, H> {
         finished: &Path,
         settings: Settings,
         may_continue: impl FnOnce(&[Line]) -> Result<(), String>,
+        tell_others: impl FnOnce(&[Contradiction]) -> Vec<String>,
     ) -> Result<(Self, Unanswered), String> {
         if !folder.exists() {
             return Err(format!("there is no run {name}"));
@@ -337,11 +349,7 @@ impl<'m, H: Harness<'m>> Shared<'m, H> {
         let mut events = lines.iter().map(|line| &line.event);
         let has_files = events.any(|event| matches!(event, Event::Writing { .. }));
         let proofs = has_files.then(|| proofs_in(&files_of(finished, isa, name), isa));
-        let contradictions = lines.iter().filter_map(|line| match &line.event {
-            Event::Contradicted(all) => Some(all),
-            _ => None,
-        });
-        let contradictions: Vec<_> = contradictions.flatten().cloned().collect();
+        let contradictions = contradictions_in(&lines);
         if let Some(reason) = reason_of(&contradictions) {
             // The program can have been killed before it had changed the file.
             return Err(with_files(
@@ -353,8 +361,11 @@ impl<'m, H: Harness<'m>> Shared<'m, H> {
         }
         let mut answers = Answers::read(model, &lines);
         let rules = Rules::restore(model, &lines, &answers, &settings);
-        let (rules, questions) =
-            rules.map_err(|why| not_again(model, &mut log, proofs.as_deref(), why))?;
+        let (rules, questions) = rules.map_err(|why| {
+            let found = why.contradictions().to_vec();
+            let (reason, problem) = not_again(model, &mut log, proofs.as_deref(), why);
+            also(reason, problem.into_iter().chain(tell_others(&found)))
+        })?;
         let continued = Event::Continued {
             proof_seconds: settings.proof_limit.as_secs_f64(),
             question_seconds: model.question_limit.as_secs_f64(),
@@ -407,6 +418,7 @@ impl<'m, H: Harness<'m>> Shared<'m, H> {
             settings,
             catalog: Catalog::new(model),
             calls: Mutex::default(),
+            not_told: Mutex::default(),
             #[cfg(test)]
             hook: Mutex::default(),
             #[cfg(test)]
@@ -784,34 +796,54 @@ impl<'m, H: Harness<'m>> Shared<'m, H> {
         }
     }
 
-    /// See [`State::not_again`]. Then others hear of it, and what was not possible belongs to
-    /// the reason for everybody.
+    /// See [`State::not_again`]. Then others hear of it. What was not possible is only for
+    /// whoever started this ([`Self::with_not_told`]): agents must stop in any case.
     fn not_again(&self, state: &mut State<'m, H>, why: NotAgain) -> String {
-        let is_wrong = matches!(why, NotAgain::Wrong(_));
-        let mut reason = state.not_again(self.model, why);
-        if is_wrong {
-            let told = self.harness.tell_origins(self.model);
-            if let Some(End::Contradicted(end)) = &mut state.history.end {
-                end.push_str(&told);
-            }
-            reason += &told;
-        }
+        let found = why.contradictions().to_vec();
+        let (reason, problem) = state.not_again(self.model, why);
+        self.tell_others(problem, &found);
         reason
+    }
+
+    fn tell_others(&self, problem: Option<String>, found: &[Contradiction]) {
+        if found.is_empty() {
+            return;
+        }
+        let told = self.harness.tell_others(self.model, found);
+        let mut not_told = self.not_told.lock().unwrap_or_else(PoisonError::into_inner);
+        not_told.extend(problem.into_iter().chain(told));
+    }
+
+    /// The reason of a contradiction together with what could not be written about it, if there
+    /// is something. Then nobody may continue before a person has looked at it.
+    pub fn with_not_told(&self, reason: &str) -> Option<String> {
+        let not_told = self.not_told.lock().unwrap_or_else(PoisonError::into_inner);
+        (!not_told.is_empty()).then(|| also(reason.into(), not_told.clone()))
     }
 
     /// Ends the run without its result, because the prover may have a mistake. Returns
     /// what everybody gets as an answer from now on.
-    pub(crate) fn stop(&self, why: Vec<Contradiction>) -> String {
+    pub(crate) fn stop(&self, mut why: Vec<Contradiction>) -> String {
         match self.locked() {
             Ok(mut state) => {
-                // Two threads can find one at the same time. Only the first counts.
+                // Two threads can find one at the same time. Everybody hears the first, but one
+                // about another rule must not get lost.
                 if let Some(End::Contradicted(first)) = &state.history.end {
-                    return first.clone();
+                    let first = first.clone();
+                    let known = &state.history.contradictions;
+                    why.retain(|why| !known.iter().any(|known| known.is_same(why)));
+                    if !why.is_empty() {
+                        self.not_again(&mut state, NotAgain::Wrong(why));
+                    }
+                    return first;
                 }
                 self.not_again(&mut state, NotAgain::Wrong(why))
             }
             // The run has to be continued. The rule is not in it, whatever happens then.
-            Err(error) => format!("{}. Also, {error}", reason_of(&why).unwrap_or_default()),
+            Err(error) => {
+                self.tell_others(None, &why);
+                format!("{}. Also, {error}", reason_of(&why).unwrap_or_default())
+            }
         }
     }
 
@@ -1160,7 +1192,10 @@ impl<'m, H: Harness<'m>> Shared<'m, H> {
         self.reach(Step::ProvedAgain);
         let mut state = self.state()?;
         let folder = files_of(folder, isa, &self.name);
-        let (rules, questions) = proved.map_err(|why| self.not_again(&mut state, why))?;
+        let (rules, questions) = proved.map_err(|why| {
+            let reason = self.not_again(&mut state, why);
+            self.with_not_told(&reason).unwrap_or(reason)
+        })?;
         if state.rules.version() != rules.version() {
             return Err("the rules changed while the run was ending".into());
         }
@@ -1223,10 +1258,14 @@ pub(crate) const HAS_ENDED: &str =
     "the run has ended, and its rules do not change any more. Stop here";
 
 impl<'m, H: Harness<'m>> State<'m, H> {
-    /// The error if rules are not proved again. After a contradiction, the run has ended.
-    pub(crate) fn not_again(&mut self, model: &TargetModel, why: NotAgain) -> String {
-        if let NotAgain::Wrong(all) = &why {
-            self.history.end = reason_of(all).map(End::Contradicted);
+    /// [`not_again`]. After a contradiction, the run has ended, for the first reason.
+    fn not_again(&mut self, model: &TargetModel, why: NotAgain) -> (String, Option<String>) {
+        let found = why.contradictions();
+        if !found.is_empty() {
+            if !matches!(self.history.end, Some(End::Contradicted(_))) {
+                self.history.end = reason_of(found).map(End::Contradicted);
+            }
+            self.history.contradictions.extend_from_slice(found);
             self.bell.ring();
         }
         not_again(model, &mut self.log, self.proofs.as_deref(), why)
@@ -1472,22 +1511,44 @@ pub fn reason_of(all: &[Contradiction]) -> Option<String> {
     (!reasons.is_empty()).then(|| reasons.join("\n"))
 }
 
+/// All contradictions in a log.
+pub fn contradictions_in(lines: &[Line]) -> Vec<Contradiction> {
+    let all = lines.iter().filter_map(|line| match &line.event {
+        Event::Contradicted(all) => Some(all),
+        _ => None,
+    });
+    all.flatten().cloned().collect()
+}
+
+/// The reason, and then what was not possible.
+pub fn also(mut reason: String, problems: impl IntoIterator<Item = String>) -> String {
+    for problem in problems {
+        reason += &format!(". Also, {problem}");
+    }
+    reason
+}
+
 /// The error if rules are not proved again. Contradictions also go into the log, so that
-/// nobody can try again, and then into the file with the proofs, if there can be one.
+/// nobody can try again, and then into the file with the proofs, if there can be one, also if
+/// the log cannot be written. The second text says that.
 pub fn not_again(
     model: &TargetModel,
     log: &mut Log,
     proofs: Option<&Path>,
     why: NotAgain,
-) -> String {
+) -> (String, Option<String>) {
     match why {
-        NotAgain::Unproved(reason) => reason,
+        NotAgain::Unproved(reason) => (reason, None),
         NotAgain::Wrong(all) => {
-            let mut reason = reason_of(&all).unwrap_or_default();
-            if let Err(error) = log.append(Event::Contradicted(all.clone())) {
-                reason += &format!(". Also, {error}");
-            }
-            with_files(model, reason, &all, proofs)
+            let written = log.append(Event::Contradicted(all.clone()));
+            let problem = written.err().map(|error| {
+                format!(
+                    "the log does not say this, so nobody would notice it later. Do not continue \
+                     it, and do not start from its rules: {error}"
+                )
+            });
+            let reason = reason_of(&all).unwrap_or_default();
+            (with_files(model, reason, &all, proofs), problem)
         }
     }
 }
@@ -1496,13 +1557,16 @@ pub fn not_again(
 /// rules any more. Returns the reason, and why this was not possible.
 pub fn with_files(
     model: &TargetModel,
-    mut reason: String,
+    reason: String,
     all: &[Contradiction],
     proofs: Option<&Path>,
 ) -> String {
-    let Some(proofs) = proofs else {
-        return reason;
-    };
+    let problems = proofs.map(|proofs| store(model, all, proofs));
+    also(reason, problems.unwrap_or_default())
+}
+
+/// See [`with_files`]. Returns only why it was not possible.
+pub fn store(model: &TargetModel, all: &[Contradiction], proofs: &Path) -> Vec<String> {
     let (mut rules, mut errors) = (vec![], vec![]);
     for why in all {
         match RuleSet::parse(model, &why.rule) {
@@ -1517,21 +1581,22 @@ pub fn with_files(
             vec![]
         }
     };
+    let mut problems = vec![];
     if !errors.is_empty() {
-        reason += &format!(
-            ". Also, the file with the proofs of this run does not say this, so nobody may use \
-             its rules: {}",
+        problems.push(format!(
+            "the file with the proofs of this run does not say this, so nobody may use its rules: \
+             {}",
             errors.join("; ")
-        );
+        ));
     }
     if !missing.is_empty() {
-        reason += &format!(
-            ". Also, the file with the proofs of this run does not have this rule, under any name, \
-             so it does not say this: `{}`",
+        problems.push(format!(
+            "the file with the proofs of this run does not have this rule, under any name, so it \
+             does not say this: `{}`",
             missing.join("`, `")
-        );
+        ));
     }
-    reason
+    problems
 }
 
 /// The folder with the files of a run, inside of the one for all finished runs.

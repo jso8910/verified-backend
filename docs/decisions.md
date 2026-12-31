@@ -290,6 +290,10 @@ Decided on 29 December 2026. [Built](prover.md#stored-proofs), but the repositor
     - `vb breakdown` still prints everything for such a run, because the numbers help to find the mistake. At the top, it says that the result of this run does not count, and it ends with an error code (Q368, 31 December 2026, passed on by vb-advisor). Built.
 - **If a finished run's proof is contradicted later,** the line of the rule in the run's `ISA.proofs` is replaced at once, with `wrong` and `contradicted` (30 December 2026, Q317, passed on by vb-advisor). So `vb generate` refuses the rule. If only the answer about the stack pointer is contradicted, the line becomes `not-sp` and `contradicted`, and the proof stays. The other rules keep their lines. This can happen if the run is continued or proves its rules again. Built.
   - **If the file does not have the rule,** the message says so. If it has the same rule under another name, that one is marked too (30 December 2026, Q357, passed on by vb-advisor). Built.
+  - **`vb run optimization` completes what a stop of the program has left out** (31 December 2026, Q483, Q484 and Q475, passed on by the coordinator). Built.
+    - Each start from a run looks at the logs of all optimizations of this run. It refuses if one of them has a contradiction about a rule of the run (Q483).
+    - It also refuses if one of these logs is damaged. What a killed program leaves, such as an empty log or an incomplete last line, is no damage (Q484).
+    - `--continue` looks at its own log and at that of the run, and refuses if one of them has a contradiction (Q475).
 - **Answers about an unseen ISA are not stored** (30 December 2026, Q235, the designer's own message). `vb prove` only prints them, until a run needs more.
 
 ### Random inputs and the prover
