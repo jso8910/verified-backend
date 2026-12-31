@@ -61,4 +61,12 @@ One more question comes after a measurement: how many steps the pass may make in
 - **(b)** The four longest (CMSIS-DSP, CMSIS-NN, micro-ecc and Monocypher) also take turns at `-O2`. This takes 3 to 4 minutes for all eight, but finds a mistake in them later on most ISAs.
 - **(c)** All programs at every level: 21 minutes for all eight.
 
-The next one is Q367.
+## Too many steps while choosing rules: Q367
+
+**Waits:** the end of part 2 of choosing by the cost of whole expressions, from about 31 December, 2:00.
+
+**Q367: What happens when the search for the cheapest rules reaches its fixed number of steps?** [Your condition for Q336](decisions.md#choosing-by-the-cost-of-whole-expressions) asks for such a number, but does not say what happens then. The limit of 20 rewrites inside each other is not enough: with two bad rewrites that turn a subtraction into two subtractions, one subtraction took 51 seconds. With the hand-written rules, the most steps for one expression were 122, or 18,590 if the tool handles four unknown constants at once. The agent measured both on five ISAs.
+- **(a, recommended)** It is an error, with a clear message. The compiler stops, and in the work list the entry stays undecided. So no program is compiled in another way than the tool predicted. The limit is 1,000,000 steps in the tool at first. The number for the compiler comes when that part is built and measured.
+- **(b)** The compiler takes the best way that it has found so far. Then every program compiles, but near the limit the tool can predict something else than the compiler does.
+
+The next one is Q368.
