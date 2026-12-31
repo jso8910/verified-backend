@@ -430,7 +430,7 @@ impl<'m> Trials<'m> {
         let complete = self.complete();
         // The programs of a build that was stopped can be older than the target. And somebody
         // can delete a build, but not this file, which is beside the log.
-        let commands = self.compiler.build.join("compile_commands.json");
+        let commands = trial::commands_file(&self.compiler.build);
         let why = if complete.exists() && commands.exists() {
             let _busy = Busy::new(&self.is_busy);
             let library = self.folder.join("rules.so");
