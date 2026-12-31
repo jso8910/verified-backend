@@ -129,6 +129,71 @@ the tool stopped before it could answer. The note was written
 
 the tool stopped before it could answer. The question was asked
 
+### accepted already
+
+submission {number} is accepted already
+
+### not measured yet
+
+submission {number} is not measured yet. `work_list` shows its state
+
+### no result
+
+submission {number} has no measurement, so it cannot be accepted. `work_list` says why
+
+### accept refused
+
+submission {number} is refused: {why}
+
+### accept goes on
+
+This submission is not accepted yet. It is being checked, proved or measured again, or waits for the orchestrator, because the rules or the areas have changed, or the tool was restarted. Wait for it with `work_list`, look at its result, and call `accept` again
+
+### accept failed program
+
+A program failed in the measurement, so this is not accepted
+
+### accept wrong result
+
+A program gave a wrong result in the measurement of submission {number}, so it is not accepted, also not later. This is a mistake of the tool, not yours, because all rules are proved. `work_list` shows which program
+
+### accept missing
+
+Required entries would have no rule, so this is not accepted: {entries}
+
+### accept lost function
+
+Programs can call these library functions. They compile with the accepted rules, and not with this submission, so it is not accepted:
+{functions}
+
+### other error
+
+the compiler failed, and did not say that something is not supported
+
+### accept no mean
+
+There are no means that can be compared exactly, so this is not accepted
+
+### accept slower
+
+The geometric mean of the cycles at -O2 is above 1, so this is not accepted
+
+### accept larger
+
+The cycles at -O2 are the same, and the geometric mean of the bytes at -Os is above 1, so this is not accepted
+
+### accept worse
+
+Other changes were accepted, and with them, the result of this submission is worse than the one you saw. `measured` has the new one. If you still want the change, call `accept` again
+
+### accept not noticed
+
+No program of a group notices that these rules are removed. Whether that is right depends on their costs, and nobody can compare them yet, so this is not accepted
+
+### accept not better
+
+New rules need an improvement: fewer cycles at -O2, or fewer bytes at -Os with the same cycles. This is not accepted
+
 ### news proved
 
 submission {number} is proved

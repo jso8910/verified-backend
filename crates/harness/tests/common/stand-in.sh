@@ -19,6 +19,7 @@
 # program   what the linker makes
 # with/NAME  the same if the program has the rule NAME. The first one counts, in the order of
 #           the rules. With `-INDEX-LEVEL` after the name, only for this program of a list.
+# with/NAME+NAME  the same if it has both rules. This comes before a single one.
 set -eu
 place=$(dirname "$(realpath "$0")")
 
@@ -135,6 +136,11 @@ ld.lld)
     from=$place/program
     if [ -e "$place/with" ]; then
         which=$(basename "$to" -linked.elf)
+        for file in "$place/with"/*+*; do
+            both=$(basename "$file")
+            case " $rules " in *" ${both%+*} "*) ;; *) continue ;; esac
+            case " $rules " in *" ${both#*+} "*) cp "$file" "$to"; exit ;; esac
+        done
         for name in $rules; do
             for file in "$name-$which" "$name"; do
                 if [ -e "$place/with/$file" ]; then from=$place/with/$file; break 2; fi

@@ -925,7 +925,7 @@ pub fn unsupported(errors: &str) -> Option<String> {
 }
 
 /// The first errors, and how many more there are.
-fn shown(errors: &[String]) -> String {
+pub fn shown(errors: &[String]) -> String {
     let first = &errors[..errors.len().min(MOST_ERRORS)];
     let more = match errors.len() - first.len() {
         0 => String::new(),

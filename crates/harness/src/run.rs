@@ -25,7 +25,7 @@ use crate::{
     log::{Event, Notes, Reason},
     proved::{Marked, NotChanged, NotProved, ProvedRule, Rules, preview, prove, set_of},
     review::{differences, endless, missing, objections, review},
-    shared::{Harness, Shared, State, Step, current, fitting},
+    shared::{Harness, Shared, Step, current, fitting},
     tools::{
         self, Answer, Attempt, Call, Changed, EntryDetails, ForOthers, Overview, ProblemKind,
         ReportProblemArguments, Reported, RuleId, RuleWarning, Tool, WorkListArguments,
@@ -567,12 +567,7 @@ impl<'m> Run<'m> {
                 return refuse(notes, vec![(Reason::Ended, why)]);
             }
             self.reach(Step::Locked);
-            let State {
-                log,
-                rules: current,
-                ..
-            } = &mut *state;
-            match current.commit(rules.version(), call, &removed, ready, log) {
+            match state.commit(self.model, rules.version(), call, &removed, ready) {
                 Ok(()) => {
                     state.own.list = after;
                     return Ok(answer);

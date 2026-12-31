@@ -38,7 +38,7 @@ Shows the accepted rules, with their numbers and costs, such as `5 (8 bytes)`: 5
 
 ### submit_change
 
-Submits a change of the accepted rules: rules to add, and rules that they replace or that are only removed. Name the note that explains the idea. All of it belongs together. This checks the rules, but not their proofs, and then returns with the number of the submission. The proofs are made while you go on. After them, all programs are compiled and run with the accepted rules and with the change, and `work_list` shows the numbers. A submission does not change the rules of the compiler. If it is refused, the answer says why. There is no need to call `check` with the same rules before.
+Submits a change of the accepted rules: rules to add, and rules that they replace or that are only removed. Name the note that explains the idea. All of it belongs together. This checks the rules, but not their proofs, and then returns with the number of the submission. The proofs are made while you go on. After them, all programs are compiled and run with the accepted rules and with the change, and `work_list` shows the numbers. A submission does not change the rules of the compiler: only `accept` does. If it is refused, the answer says why. There is no need to call `check` with the same rules before.
 
 ### submit_change.rules
 
@@ -51,6 +51,14 @@ Every accepted rule that goes away, because a new one replaces it or because it 
 ### submit_change.note
 
 The name of the note that explains the idea. Write it before with `write_notes`.
+
+### accept
+
+Applies one of your measured submissions to the accepted rules, exactly as it was measured. Nothing else changes them. The geometric mean of the cycles at -O2 must not be above 1. If it is exactly 1, the bytes at -Os must not be above 1 either. No program may fail, and new rules need an improvement: fewer cycles, or fewer bytes with the same cycles. If other rules were accepted since the measurement, the programs run again first, which can take some minutes, and the result must not be worse than the one you saw. If a rule that you replace or remove has changed, it is refused, and you can submit a new version. If it is not accepted, the answer says why.
+
+### accept.submission
+
+The number of your submission, as `work_list` shows it.
 
 ### rule.name
 

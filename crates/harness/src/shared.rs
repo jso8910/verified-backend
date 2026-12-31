@@ -33,8 +33,8 @@ use crate::{
         Questions, Reason, RunnerEvent, StackPointer, Verdict, milliseconds,
     },
     proved::{
-        Marked, NotAgain, NotProved, ProvedRule, Rules, View, contradiction, only_selection, prove,
-        set_of,
+        Marked, NotAgain, NotChanged, NotProved, ProvedRule, Rules, View, contradiction,
+        only_selection, prove, set_of,
     },
     review::no_list,
     texts,
@@ -1235,6 +1235,22 @@ impl<'m, H: Harness<'m>> State<'m, H> {
         self.follow(model, number, &event);
         self.answers.add(model, number, &event);
         Ok(number)
+    }
+
+    /// See [`Rules::commit`]. What follows from the change is remembered as when the run
+    /// continues, except the work list.
+    pub(crate) fn commit(
+        &mut self,
+        model: &TargetModel,
+        version: u64,
+        call: u64,
+        removed: &[String],
+        added: Vec<ProvedRule<'m>>,
+    ) -> Result<(), NotChanged> {
+        let Self { rules, log, .. } = self;
+        let (line, event) = rules.commit(version, call, removed, added, log)?;
+        self.follow(model, line, &event);
+        Ok(())
     }
 
     /// Remembers what follows from a line of the log.

@@ -6,8 +6,9 @@
 //! - [`tools`] has the arguments and answers of each tool.
 //! - `proved` makes sure that only proved rules are ever added.
 //! - `answers` compares each new answer of the prover with the earlier ones.
-//! - [`Optimization`] is the state of a run in which agents look for better rules. It cannot
-//!   accept them yet. `measuring` compares them with the accepted rules.
+//! - [`Optimization`] is the state of a run in which agents look for better rules.
+//!   `measuring` compares them with the accepted rules, and `accepting` decides whether they
+//!   may replace them.
 //! - [`areas`] says which of its agents may change a rule.
 //! - [`log`] is the file from which a run continues.
 //!
@@ -16,6 +17,7 @@
 #[cfg(test)]
 extern crate self as harness;
 
+mod accepting;
 mod answers;
 pub mod areas;
 #[cfg(test)]

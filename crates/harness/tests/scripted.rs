@@ -3073,6 +3073,7 @@ fn no_agent_sees_a_time_or_a_method() {
                 | Answer::Notes(_)
                 | Answer::Note(_)
                 | Answer::AllNotes(_)
+                | Answer::Accept(_)
                 | Answer::Done(_)
                 | Answer::WithNews(_),
             ) => panic!("an answer of an optimization: {answer:?}"),

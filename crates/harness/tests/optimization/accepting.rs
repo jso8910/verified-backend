@@ -1,0 +1,548 @@
+//! `accept` changes the rules only by what was measured, on the rules that are accepted then.
+use std::sync::Barrier;
+
+use harness::rules_after;
+
+use super::{
+    measuring::{OLD, OTHERS, RUNS, SMALLER, Test, both, expected, finish, program},
+    *,
+};
+
+fn accept(run: &Optimization, agent: &str, submission: u64) -> Result<Value, String> {
+    call(run, agent, "accept", json!({ "submission": submission }))
+}
+
+/// Submits a change and works until it has a result.
+fn measured(run: &Optimization, agent: &str, rules: &str, replaces: Value) -> u64 {
+    let answer = submit(run, agent, rules, replaces).unwrap();
+    let number = answer["submission"].as_u64().unwrap();
+    let shown = finish(run, agent, number);
+    assert_eq!(shown["state"], "measured", "{shown}");
+    number
+}
+
+/// The same while another thread does the work on the submissions.
+fn accept_and_work(run: &Optimization, agent: &str, submission: u64) -> Result<Value, String> {
+    let stop = AtomicBool::new(false);
+    thread::scope(|scope| {
+        scope.spawn(|| run.keep_working(|| stop.load(Ordering::Relaxed)).unwrap());
+        let answer = accept(run, agent, submission);
+        stop.store(true, Ordering::Relaxed);
+        answer
+    })
+}
+
+/// The names of the rules that the log adds to those of the start, and how often it changed them.
+fn accepted(folder: &Path) -> (Vec<String>, usize) {
+    let lines = lines(folder);
+    let start = rules_after(model("toymin"), &lines[..1]).unwrap();
+    let after = rules_after(model("toymin"), &lines).unwrap().into_iter();
+    let new = after.filter(|rule| start.iter().all(|old| old.name != rule.name));
+    let changes = lines.iter();
+    let changes = changes.filter(|line| matches!(line.event, Event::Changed(_)));
+    (new.map(|rule| rule.name).collect(), changes.count())
+}
+
+/// What the stand-in makes if a program has both rules.
+fn together(test: &Test, rules: &str, runs: usize, others: usize) {
+    let program = program(runs, others, 0);
+    test.stand_in.write(&format!("with/{rules}"), program);
+}
+
+const DOUBLED: (usize, usize) = (RUNS - 1, OTHERS + 1);
+const FASTER: (usize, usize) = (RUNS - 5, OTHERS + 5);
+
+#[test]
+fn an_accepted_change_counts_for_the_next_ones() {
+    let test = Test::new("accepted");
+    let run = test.start();
+    submit(&run, "a", DOUBLE, json!([])).unwrap();
+    let error = accept(&run, "a", 1).unwrap_err();
+    assert!(error.contains("not measured yet"), "{error}");
+    assert_eq!(reasons(&test.folder).0, [Reason::NotMeasured]);
+    finish(&run, "a", 1);
+    // It belongs to the other agent.
+    let error = accept(&run, "b", 1).unwrap_err();
+    assert!(error.contains("no submission 1"), "{error}");
+    assert_eq!(accepted(&test.folder), (vec![], 0));
+
+    let answer = accept(&run, "a", 1).unwrap();
+    let new = json!([{ "name": "double", "number": 1 }]);
+    let costs = answer["not_checked"].as_str().unwrap();
+    assert!(costs.contains("not compared"), "{answer}");
+    assert_eq!(
+        answer,
+        json!({ "submission": 1, "is_accepted": true, "rules": new, "not_checked": costs })
+    );
+    assert_eq!(accepted(&test.folder), (vec!["double".into()], 1));
+    assert_eq!(id(&run, "b", "double")["number"], 1);
+    // The rules of the start count as change 0.
+    assert_eq!(id(&run, "b", "add")["number"], 0);
+    assert_eq!(show(&run, "a", 1)["state"], "accepted");
+    let error = accept(&run, "a", 1).unwrap_err();
+    assert!(error.contains("accepted already"), "{error}");
+    assert_eq!(reasons(&test.folder).0, [Reason::AcceptedAlready]);
+    // Only the answer said so.
+    assert_eq!(news(&run, "a"), [""; 0]);
+
+    // The new version of the accepted rules is measured, too.
+    together(&test, "double+add_sub", FASTER.0, FASTER.1);
+    measured(&run, "b", ADD_SUB, json!([]));
+    let [first, second] = &test.compared()[..] else {
+        panic!("two results");
+    };
+    assert_eq!((first.version, second.version), (0, 1));
+    assert_eq!(first.milliseconds.accepted, 0);
+    assert!(second.milliseconds.accepted > 0);
+    let [old, doubled, faster] =
+        [OLD, DOUBLED, FASTER].map(|(runs, others)| expected(runs, others));
+    assert_eq!(both(first), [old, doubled]);
+    assert_eq!(both(second), [doubled, faster]);
+
+    // After a restart, the accepted rules are proved again, and stay the same.
+    drop(run);
+    let run = test.resume();
+    assert_eq!(show(&run, "a", 1)["state"], "accepted");
+    assert_eq!(id(&run, "b", "double")["number"], 1);
+    let answer = accept_and_work(&run, "b", 1).unwrap();
+    assert_eq!(answer["rules"][0]["number"], 2, "{answer}");
+    // Nothing changed since its measurement.
+    assert_eq!(test.compared().len(), 2);
+    let names = ["double", "add_sub"].map(String::from);
+    assert_eq!(accepted(&test.folder), (names.into(), 2));
+}
+
+/// Each reason that depends on the numbers. Nothing changes the rules.
+#[test]
+fn a_bad_result_is_refused() {
+    let test = Test::new("refused");
+    test.stand_in
+        .write("with/or_or", program(RUNS, OTHERS + 1, 0));
+    // One program that fails at one level is enough, also if it belongs to no group.
+    test.stand_in
+        .write("with/xor_xor-2-Os", program(1010, OTHERS, 0));
+    test.stand_in
+        .write("with/xor_xor", program(RUNS - 5, OTHERS, 0));
+    let run = test.start();
+    let unused = OR_SAME.replace("or_or", "unused");
+    let optional = id(&run, "a", "shl_constant");
+    for (index, (rules, replaces, reason, why)) in [
+        (SUB_ADD, json!([]), Reason::Slower, "cycles at -O2 is above"),
+        (OR_SAME, json!([]), Reason::Larger, "bytes at -Os is above"),
+        (XOR_XOR, json!([]), Reason::ProgramFailed, "program failed"),
+        (&unused, json!([]), Reason::NotBetter, "need an improvement"),
+        ("", json!([optional]), Reason::NotNoticed, "No program"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        measured(&run, "a", rules, replaces);
+        let answer = accept(&run, "a", index as u64 + 1).unwrap();
+        assert_eq!(answer["is_accepted"], false, "{answer}");
+        assert!(answer["why"].as_str().unwrap().contains(why), "{answer}");
+        assert_eq!(reasons(&test.folder).0, [reason]);
+    }
+    assert_eq!(accepted(&test.folder), (vec![], 0));
+    // Without a result because of the tool, there is nothing to decide about.
+    test.stand_in.write("killed", "");
+    submit(&run, "a", OR_SAME, json!([])).unwrap();
+    assert_eq!(finish(&run, "a", 6)["state"], "not_measured");
+    test.stand_in.remove("killed");
+    let error = accept(&run, "a", 6).unwrap_err();
+    assert!(error.contains("has no measurement"), "{error}");
+    assert_eq!(reasons(&test.folder).0, [Reason::NotMeasured]);
+    // It was refused before it had a result.
+    submit(&run, "b", WRONG, json!([])).unwrap();
+    let error = accept(&run, "b", 1).unwrap_err();
+    assert!(error.contains("submission 1 is refused"), "{error}");
+    assert_eq!(reasons(&test.folder).0, [Reason::Wrong]);
+
+    // The mean is better, and one program is not.
+    test.stand_in
+        .write("with/add_sub-1-O2", program(RUNS + 1, OTHERS, 0));
+    measured(&run, "b", ADD_SUB, json!([]));
+    let answer = accept(&run, "b", 2).unwrap();
+    assert_eq!(answer["is_accepted"], true, "{answer}");
+    let slower = json!([{ "program": "second", "cycles_at_O2": [RUNS + 3, RUNS + 4] }]);
+    assert_eq!(answer["slower_programs"], slower);
+}
+
+/// Drops everything after the last such line of the log, as if the program had been killed then.
+fn kill_after(test: &Test, event: &str) {
+    let text = fs::read_to_string(log(&test.folder)).unwrap();
+    let all: Vec<_> = text.lines().collect();
+    let last = all.iter().rposition(|line| line.contains(event)).unwrap();
+    fs::write(log(&test.folder), all[..=last].join("\n") + "\n").unwrap();
+}
+
+/// Q391: compared with the last result that the agent saw. Here it is the second one, which is
+/// better than the first one.
+#[test]
+fn the_newest_result_that_the_agent_saw_counts() {
+    let test = Test::new("newest-seen");
+    let run = test.start();
+    measured(&run, "a", DOUBLE, json!([]));
+    measured(&run, "a", SMALLER, json!([]));
+    measured(&run, "b", ADD_SUB, json!([]));
+    together(&test, "double+add_sub", 1, OTHERS);
+    together(&test, "double+smaller", 5, 0);
+    assert_eq!(accept(&run, "a", 1).unwrap()["is_accepted"], true);
+    // The measurement goes on after a restart, as it also would after two minutes.
+    accept_and_work(&run, "b", 1).unwrap();
+    drop(run);
+    kill_after(&test, "\"renewed\"");
+    let run = test.resume();
+    let shown = finish(&run, "b", 1);
+    assert_eq!(shown["state"], "measured", "{shown}");
+    let answer = accept_and_work(&run, "a", 2).unwrap();
+    assert_eq!(answer["is_accepted"], true, "{answer}");
+    let answer = accept_and_work(&run, "b", 1).unwrap();
+    assert_eq!(answer["is_accepted"], false, "{answer}");
+    assert_eq!(reasons(&test.folder).0, [Reason::WorseThanSeen]);
+    assert!(answer["measured"]["totals"].is_array(), "{answer}");
+    // Now it knows this one, too.
+    let answer = accept(&run, "b", 1).unwrap();
+    assert_eq!(answer["is_accepted"], true, "{answer}");
+}
+
+/// Q391: if the program is killed before the answer, the agent has not seen the worse result.
+#[test]
+fn a_lost_answer_has_shown_nothing() {
+    for event in ["\"shown\":{\"call\"", "\"not_accepted\""] {
+        let test = Test::new("lost-answer");
+        let run = test.start();
+        measured(&run, "a", DOUBLE, json!([]));
+        measured(&run, "b", ADD_SUB, json!([]));
+        together(&test, "double+add_sub", RUNS - 5, OTHERS);
+        accept(&run, "a", 1).unwrap();
+        let answer = accept_and_work(&run, "b", 1).unwrap();
+        assert_eq!(answer["is_accepted"], false, "{answer}");
+        assert_eq!(news(&run, "b"), [""; 0]);
+        drop(run);
+        kill_after(&test, event);
+        let run = test.resume();
+        work(&run);
+        assert_eq!(
+            news(&run, "b"),
+            ["submission 1 is measured. `work_list` shows the result"]
+        );
+        let answer = accept_and_work(&run, "b", 1).unwrap();
+        assert_eq!(answer["is_accepted"], false, "{answer}");
+        assert_eq!(reasons(&test.folder).0, [Reason::WorseThanSeen]);
+        assert!(answer["measured"]["totals"].is_array(), "{answer}");
+        // This answer arrived.
+        drop(run);
+        let run = test.resume();
+        let answer = accept_and_work(&run, "b", 1).unwrap();
+        assert_eq!(answer["is_accepted"], true, "{answer}");
+    }
+}
+
+/// Q450 is open: a later measurement without the wrong result would not help, so there is none.
+#[test]
+fn a_wrong_result_is_never_accepted() {
+    let test = Test::new("wrong-result");
+    test.stand_in
+        .write("with/xor_xor-2-Os", program(RUNS, OTHERS, 1));
+    test.stand_in
+        .write("with/xor_xor", program(RUNS - 5, OTHERS, 0));
+    let run = test.start();
+    measured(&run, "a", ADD_SUB, json!([]));
+    measured(&run, "b", XOR_XOR, json!([]));
+    let refused = |run: &Optimization| {
+        let answer = accept_and_work(run, "b", 1).unwrap();
+        assert_eq!(answer["is_accepted"], false, "{answer}");
+        let why = answer["why"].as_str().unwrap();
+        assert!(
+            why.contains("wrong result in the measurement of submission 1"),
+            "{why}"
+        );
+        assert_eq!(reasons(&test.folder).0, [Reason::ProgramFailed]);
+        // The answer said it.
+        assert_eq!(news(run, "b"), [""; 0]);
+    };
+    refused(&run);
+
+    // Another program was killed, so there are no numbers. That alone would be another reason.
+    test.stand_in
+        .write("with/or_or-1-O2", program(RUNS, OTHERS, 1));
+    submit(&run, "b", OR_SAME, json!([])).unwrap();
+    test.stand_in.write("killed-2-Os", "");
+    assert_eq!(finish(&run, "b", 2)["state"], "not_measured");
+    test.stand_in.remove("killed-2-Os");
+    let answer = accept(&run, "b", 2).unwrap();
+    let why = answer["why"].as_str().unwrap();
+    assert!(why.contains("wrong result"), "{why}");
+
+    together(&test, "add_sub+xor_xor", RUNS - 6, OTHERS);
+    assert_eq!(accept(&run, "a", 1).unwrap()["is_accepted"], true);
+    refused(&run);
+    drop(run);
+    let run = test.resume();
+    refused(&run);
+    assert_eq!(accepted(&test.folder), (vec!["add_sub".into()], 1));
+    // Neither was measured again.
+    assert_eq!(test.results().len(), 3);
+}
+
+/// The programs do not need the function, but others could.
+#[test]
+fn a_lost_library_function_is_refused() {
+    let test = Test::new("lost-function");
+    let run = test.start();
+    submit(&run, "a", ADD_SUB, json!([])).unwrap();
+    let errors = "/home/me/x.c:1:1: error: a division is not supported";
+    test.stand_in.write("library-errors", errors);
+    let shown = finish(&run, "a", 1);
+    assert_eq!(shown["state"], "measured", "{shown}");
+    let answer = accept(&run, "a", 1).unwrap();
+    assert_eq!(answer["is_accepted"], false, "{answer}");
+    let why = answer["why"].as_str().unwrap();
+    let name = &test.compared()[0].broken_functions[0].name;
+    let expected = format!("{name}: a division is not supported");
+    assert!(why.contains(&expected) && !why.contains("/home"), "{why}");
+    assert_eq!(reasons(&test.folder).0, [Reason::LostFunction]);
+    assert_eq!(accepted(&test.folder), (vec![], 0));
+}
+
+/// Both were measured with the rules of the start. Whoever is second is measured again.
+#[test]
+fn a_result_on_old_rules_does_not_count() {
+    for (name, order) in [("first", ["a", "b"]), ("second", ["b", "a"])] {
+        let test = Test::new(&format!("old-rules-{name}"));
+        let run = test.start();
+        measured(&run, "a", DOUBLE, json!([]));
+        measured(&run, "b", ADD_SUB, json!([]));
+        let [first, second] = order;
+        // Together with `double`, `add_sub` saves only 4 of 9 cycles instead of 5 of 10.
+        let is_good = second == "a";
+        let runs = if is_good { RUNS - 6 } else { RUNS - 5 };
+        together(&test, "double+add_sub", runs, OTHERS);
+        let answer = accept(&run, first, 1).unwrap();
+        assert_eq!(answer["is_accepted"], true, "{answer}");
+        news(&run, second);
+        let answer = accept_and_work(&run, second, 1).unwrap();
+        let compared = test.compared();
+        assert_eq!(compared.len(), 3);
+        assert_eq!(compared[2].version, 1);
+        assert_eq!(answer["is_accepted"], is_good, "{answer}");
+        assert!(answer["measured"]["totals"].is_array(), "{answer}");
+        // It does not also say that there is a new result.
+        assert_eq!(answer.get("news"), None, "{answer}");
+        if !is_good {
+            assert_eq!(reasons(&test.folder).0, [Reason::WorseThanSeen]);
+            assert_eq!(accepted(&test.folder).1, 1);
+            // The agent knows the new result now, and still wants it.
+            let answer = accept(&run, second, 1).unwrap();
+            assert_eq!(answer["is_accepted"], true, "{answer}");
+            assert_eq!(test.compared().len(), 3);
+        }
+        assert_eq!(accepted(&test.folder).1, 2);
+        // The answers have said everything.
+        assert_eq!(news(&run, second), [""; 0]);
+    }
+}
+
+/// The accepted rules make the other change bad, and it stays refused.
+#[test]
+fn a_change_can_get_bad_because_of_others() {
+    let test = Test::new("gets-bad");
+    let run = test.start();
+    measured(&run, "a", ADD_SUB, json!([]));
+    measured(&run, "b", SMALLER, json!([]));
+    together(&test, "add_sub+smaller", RUNS - 4, 0);
+    accept(&run, "a", 1).unwrap();
+    let answer = accept_and_work(&run, "b", 1).unwrap();
+    assert_eq!(answer["is_accepted"], false, "{answer}");
+    assert_eq!(reasons(&test.folder).0, [Reason::Slower]);
+    let answer = accept(&run, "b", 1).unwrap();
+    assert_eq!(answer["is_accepted"], false, "{answer}");
+    assert_eq!(accepted(&test.folder), (vec!["add_sub".into()], 1));
+}
+
+/// Nobody can overwrite what another agent has just accepted.
+#[test]
+fn two_changes_of_the_same_rule() {
+    let test = Test::new("same-rule");
+    let run = test.start();
+    let old = id(&run, "a", "shl_constant");
+    let text = |run: &Optimization| {
+        let all = call(run, "a", "list_rules", json!({ "others": true })).unwrap();
+        let rules = all["rules"].as_array().unwrap().iter();
+        let mut rules = rules.filter(|rule| rule["id"]["name"] == "shl_constant");
+        rules.next().unwrap()["text"].as_str().unwrap().to_owned()
+    };
+    let same = text(&run);
+    // Faster because of what is added.
+    let with = |other: &str| format!("{same}\n\n{other}");
+    measured(&run, "a", &with(ADD_SUB), json!([old]));
+    measured(&run, "b", &with(DOUBLE), json!([old]));
+    let answer = accept(&run, "a", 1).unwrap();
+    assert_eq!(answer["is_accepted"], true, "{answer}");
+    let count = test.compared().len();
+    let error = accept(&run, "b", 1).unwrap_err();
+    assert!(error.contains("number 1 now"), "{error}");
+    assert!(error.contains(&same), "{error}");
+    assert_eq!(reasons(&test.folder).0, [Reason::Outdated]);
+    assert_eq!(show(&run, "b", 1)["state"], "refused");
+    // Nothing ran, and the agent hears it once.
+    work(&run);
+    assert_eq!(test.compared().len(), count);
+    assert_eq!(news(&run, "b"), [""; 0]);
+    assert_eq!(accepted(&test.folder), (vec!["add_sub".into()], 1));
+}
+
+/// The agent that takes over can accept the submissions of the old one.
+#[test]
+fn another_agent_accepts() {
+    let test = Test::new("taken-over");
+    let run = test.start();
+    measured(&run, "a", DOUBLE, json!([]));
+    run.take_over("a", "c").unwrap();
+    let error = accept(&run, "a", 1).unwrap_err();
+    assert!(error.contains("another agent has taken over"), "{error}");
+    assert_eq!(accept(&run, "c", 1).unwrap()["is_accepted"], true);
+
+    // Both replace the new rule. Then there is none left for the second one.
+    let double = id(&run, "c", "double");
+    measured(&run, "b", ADD_SUB, json!([double]));
+    measured(&run, "c", "", json!([double]));
+    measured(&run, "c", OR_SAME, json!([]));
+    assert_eq!(accept(&run, "b", 1).unwrap()["is_accepted"], true);
+    let error = accept(&run, "c", 2).unwrap_err();
+    assert!(error.contains("no accepted rule named `double`"), "{error}");
+    assert_eq!(reasons(&test.folder).0, [Reason::NoSuchRule]);
+
+    // Measuring something again counts as unfinished, as everything that is measured.
+    for name in ["one", "two"] {
+        let rule = XOR_XOR.replace("xor_xor", name);
+        submit(&run, "c", &rule, json!([])).unwrap();
+    }
+    let error = accept(&run, "c", 3).unwrap_err();
+    assert!(error.contains("at most 2"), "{error}");
+    assert_eq!(reasons(&test.folder).0, [Reason::TooMany]);
+    assert_eq!(accepted(&test.folder), (vec!["add_sub".into()], 2));
+}
+
+/// Whoever wrote an accepted rule that fits no list may change it, also after a restart. So the
+/// areas know every accepted rule, and only those.
+#[test]
+fn the_areas_know_who_wrote_an_accepted_rule() {
+    let mut test = Test::new("authors");
+    test.options.has_areas = true;
+    let run = test.try_start().unwrap();
+    let areas = [("sums", "(add _ _)"), ("differences", "(sub _ _)")];
+    run.change_areas(areas.map(|(name, entry)| area(name, &[entry])).into())
+        .unwrap();
+    run.begin("o", None).unwrap();
+    for (agent, area) in [("a", "sums"), ("b", "differences")] {
+        run.begin(agent, Some(area)).unwrap();
+        note(&run, agent, "idea", "text");
+    }
+    submit(&run, "a", DOUBLE, json!([])).unwrap();
+    run.decide(questions(&run)[0].question, true, "").unwrap();
+    assert_eq!(finish(&run, "a", 1)["state"], "measured");
+    assert_eq!(accept(&run, "a", 1).unwrap()["is_accepted"], true);
+    drop(run);
+
+    let run = test.resume();
+    let double = json!([{ "name": "double", "number": 1 }]);
+    let other = submit(&run, "b", "", double.clone()).unwrap();
+    assert_eq!(other["state"], "waits_for_orchestrator", "{other}");
+    let author = submit(&run, "a", "", double).unwrap();
+    assert_eq!(author["state"], "waits_for_proof", "{author}");
+}
+
+/// A wrong list of programs must not lead to changes that nobody has compared (Q437 is open).
+#[test]
+fn without_groups_nothing_is_accepted() {
+    let mut test = Test::new("no-groups");
+    let list = &mut test.options.measuring.as_mut().unwrap().list;
+    let groups = std::mem::take(&mut list.groups).into_iter();
+    list.others.extend(groups.flat_map(|group| group.programs));
+    let run = test.start();
+    measured(&run, "a", ADD_SUB, json!([]));
+    let answer = accept(&run, "a", 1).unwrap();
+    assert_eq!(answer["is_accepted"], false, "{answer}");
+    assert_eq!(reasons(&test.folder).0, [Reason::NoMean]);
+    assert_eq!(accepted(&test.folder), (vec![], 0));
+}
+
+#[test]
+fn two_agents_accept_at_the_same_moment() {
+    let test = Test::new("same-moment");
+    let run = test.start();
+    measured(&run, "a", DOUBLE, json!([]));
+    measured(&run, "b", ADD_SUB, json!([]));
+    // Good in both orders.
+    together(&test, "double+add_sub", RUNS - 7, OTHERS);
+    let (barrier, stop) = (Barrier::new(2), AtomicBool::new(false));
+    let answers = thread::scope(|scope| {
+        scope.spawn(|| run.keep_working(|| stop.load(Ordering::Relaxed)).unwrap());
+        let answers = ["a", "b"].map(|agent| {
+            let (run, barrier) = (&run, &barrier);
+            scope.spawn(move || {
+                barrier.wait();
+                accept(run, agent, 1).unwrap()
+            })
+        });
+        let answers = answers.map(|answer| answer.join().unwrap());
+        stop.store(true, Ordering::Relaxed);
+        answers
+    });
+    // One of them was measured again, on the rules of the other one.
+    let compared = test.compared();
+    assert_eq!(compared.len(), 3);
+    assert_eq!(compared[2].version, 1);
+    let again = answers.iter().filter(|a| a["measured"].is_object());
+    assert_eq!(again.count(), 1, "{answers:?}");
+    let count = answers.iter().filter(|a| a["is_accepted"] == true).count();
+    assert_eq!((count, accepted(&test.folder).1), (2, 2), "{answers:?}");
+}
+
+/// The program can be killed after each line of the log. Then the rules are those that the log
+/// has, no change comes twice, and the agent can accept what is left.
+#[test]
+fn accepting_continues_wherever_it_was_killed() {
+    let test = Test::new("accept-killed");
+    let run = test.start();
+    measured(&run, "a", DOUBLE, json!([]));
+    measured(&run, "b", ADD_SUB, json!([]));
+    together(&test, "double+add_sub", RUNS - 7, OTHERS);
+    let start = lines(&test.folder).len();
+    accept(&run, "a", 1).unwrap();
+    let answer = accept_and_work(&run, "b", 1).unwrap();
+    assert_eq!(answer["is_accepted"], true, "{answer}");
+    drop(run);
+    let text = fs::read_to_string(log(&test.folder)).unwrap();
+    let all: Vec<_> = text.lines().collect();
+    for count in start..=all.len() {
+        fs::write(log(&test.folder), all[..count].join("\n") + "\n").unwrap();
+        let before = accepted(&test.folder);
+        let run = test.resume();
+        assert_eq!(accepted(&test.folder), before, "{count}");
+        for (agent, name) in [("a", "double"), ("b", "add_sub")] {
+            // The log says whether it happened before the program was killed.
+            let is_in = accepted(&test.folder).0.contains(&name.into());
+            let answer = accept_and_work(&run, agent, 1);
+            match is_in {
+                true => assert!(answer.unwrap_err().contains("accepted already"), "{count}"),
+                false => assert_eq!(answer.unwrap()["is_accepted"], true, "{count}"),
+            }
+        }
+        let names = ["double", "add_sub"].map(String::from);
+        assert_eq!(accepted(&test.folder), (names.into(), 2), "{count}");
+        // Never with the numbers that belong to other rules.
+        let compared = test.compared();
+        assert_eq!(compared.last().unwrap().version, 1, "{count}");
+        let mut open = BTreeSet::new();
+        for line in lines(&test.folder) {
+            match line.event {
+                Event::Called { .. } => _ = open.insert(line.number),
+                Event::Answered { call, .. } => assert!(open.remove(&call), "{count}"),
+                _ => {}
+            }
+        }
+        assert!(open.is_empty(), "{count}: {open:?}");
+    }
+}

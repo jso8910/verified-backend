@@ -254,6 +254,25 @@ pub enum OptimizationEvent {
         submission: u64,
         result: Measurement,
     },
+    /// Its agent wants to accept it, but the rules or the areas have changed since its checks.
+    /// So they come again, and the measurement too if the rules have changed. The rules only
+    /// change during a call of `accept`, so an interrupted one leaves nothing to do but this.
+    Renewed {
+        submission: u64,
+        has_new_rules: bool,
+    },
+    /// The answer to this call shows the newest result of a submission, and its agent may not
+    /// know it yet. It only counts together with the line of the answer.
+    Shown {
+        call: u64,
+        submission: u64,
+    },
+    /// The answer to this call says why a submission is not accepted. It only counts together
+    /// with the line of the answer. For an accepted one, there is a change of the rules instead.
+    NotAccepted {
+        call: u64,
+        submission: u64,
+    },
     /// An agent asks the orchestrator something by itself.
     Asked {
         call: u64,
@@ -379,7 +398,7 @@ pub struct ComparedRules {
     /// have. See [`CompilerNote::UnneededClasses`].
     pub has_unneeded_classes: bool,
     /// The library functions that compile with the accepted rules, and not with the
-    /// submission. No agent sees them, and nothing follows from them yet (Q439).
+    /// submission. `accept` refuses such a submission, which Q439 still asks about.
     pub broken_functions: Vec<BrokenFunction>,
     /// Only for people.
     pub notes: Vec<String>,
@@ -968,6 +987,26 @@ pub enum Reason {
     TooMany,
     /// It uses something that is planned.
     NotBuilt,
+    /// The submission is accepted already.
+    AcceptedAlready,
+    /// The submission has no result yet, or nobody can measure it.
+    NotMeasured,
+    /// A program failed in its measurement.
+    ProgramFailed,
+    /// A library function would not compile any more.
+    LostFunction,
+    /// There is no mean to compare.
+    NoMean,
+    /// More cycles.
+    Slower,
+    /// The same cycles, but a larger code.
+    Larger,
+    /// It got worse because of other accepted rules.
+    WorseThanSeen,
+    /// No program notices that a rule is removed.
+    NotNoticed,
+    /// A new rule without an improvement.
+    NotBetter,
 }
 
 impl From<&NotProved> for Reason {

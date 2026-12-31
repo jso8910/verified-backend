@@ -22,6 +22,8 @@ use model::TargetModel;
 use rules::RuleSet;
 use serde_json::{Value, json};
 
+#[path = "optimization/accepting.rs"]
+mod accepting;
 #[path = "attacks/optimization.rs"]
 mod attacks;
 #[allow(dead_code)] // This file needs only a few of them.
@@ -930,7 +932,9 @@ fn a_log_with_rules_that_cannot_be_read_does_not_continue() {
         let text: String = lines.collect();
         fs::write(log(&folder), &text).unwrap();
         let error = resume(model, &folder, options()).map(|_| ()).unwrap_err();
-        assert!(changed.is_some() && error.contains("of the log"), "{error}");
+        // The line that has the wrong text, and not one that refers to it.
+        let line = format!("line {} of the log", changed.unwrap());
+        assert!(error.contains(&line), "{error}");
         assert_eq!(fs::read_to_string(log(&folder)).unwrap(), text);
     };
     for name in ["add_sub", "double", "or_or"] {
