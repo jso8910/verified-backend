@@ -428,3 +428,17 @@ select may
         .unwrap();
     assert_eq!(marked.rules[0].moves_sp, Some(StackPointer::May));
 }
+
+/// Steps never keep the random inputs away from a rule.
+#[test]
+fn a_wrong_rule_with_steps_is_wrong() {
+    with(|model| {
+        let rules = RULES.replace("(sub $a (mul", "(add $a (mul");
+        let set = RuleSet::parse(model, &rules).unwrap();
+        let proof = &steps::proofs(model, REMU).unwrap()[0];
+        let decided = prover::decide_in_steps(model, &set.rules[0], proof, true, LIMIT);
+        let (decision, facts) = decided.unwrap();
+        assert!(matches!(decision.answer, Said::Wrong(_)), "{decision:?}");
+        assert!(decision.tested.is_err() && facts.is_empty());
+    });
+}
