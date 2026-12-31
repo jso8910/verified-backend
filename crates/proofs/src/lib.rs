@@ -385,6 +385,10 @@ pub struct Task<'t> {
 /// run stops before its end. That needs an old file which is not out of date. Without one,
 /// no answer counts, and the next run asks about every rule again.
 ///
+/// It is also an error if a rule and its question about the stack pointer are proved in
+/// different ways. Then no new proof is stored. But `save_now` first gets a file without the
+/// old proofs of the rules that were asked again before and had no proof this time.
+///
 /// A rule that was proved in steps is proved again with the same ones. They stay in the file
 /// if there is no proof this time, so that the next run can try them again. A rule that has
 /// changed is tried with its old steps too, but no old answer counts for it. If a rule is gone,
@@ -435,6 +439,8 @@ fn prove_with(
     Origin::check_one_run(rules.iter().map(|(.., origin)| *origin))?;
 
     let mut entries = vec![];
+    // Those of them whose old proof counted, and that have none any more.
+    let mut forgotten = vec![];
     let is_current = old.is_some_and(|old| old.versions == versions);
     let mut saved = old.filter(|_| is_current).cloned();
     for (rule, hash, known, steps, origin) in rules {
@@ -485,7 +491,21 @@ fn prove_with(
         });
         result?;
         // Only now, because this rule may have a contradiction too.
-        ways?;
+        if let Err(error) = ways {
+            if let Some(saved) = &mut saved
+                && !forgotten.is_empty()
+            {
+                forgotten.into_iter().for_each(|entry| saved.replace(entry));
+                save_now(saved).map_err(|not_saved| format!("{error}\n{not_saved}"))?;
+            }
+            return Err(error);
+        }
+        let is_proof = |answer| matches!(answer, Answer::Proved { .. });
+        // A contradiction is saved already.
+        let lost = stored.is_some_and(is_proof) && !is_proof(entry.answer);
+        if lost && !is_contradiction {
+            forgotten.push(entry.clone());
+        }
         entries.push(entry);
     }
     Ok(ProofFile { versions, entries })
@@ -915,6 +935,57 @@ select last
                 }
             }
         }
+    }
+
+    /// Q474. Otherwise `vb generate` would accept a rule that has no answer any more.
+    #[test]
+    fn two_ways_keep_no_old_proof_without_a_new_one() {
+        let proved = proved_file();
+        let failed: Given = || Err("Z3 failed".into());
+        let unsupported: Given = || Ok(decision(Said::Unsupported("product".into()), None));
+        for (given, answer) in [
+            (LATE, Answer::Unknown),
+            (failed, Answer::Error),
+            (unsupported, Answer::Unsupported),
+        ] {
+            let done = repeat(&proved, false, &[("sum", given), ("may", TWO_WAYS)]);
+            assert_eq!(done.saved, [with(&proved, "sum", answer)]);
+            // It stops there, and the error is still about the rule with two ways.
+            let error = done.result.unwrap_err();
+            assert!(error.starts_with("may: bits proved the rule"), "{error}");
+            assert_eq!(done.reported.len(), 2);
+
+            // Nobody asked about the last rule yet, so its proof still counts.
+            let done = repeat(&proved, false, &[("may", TWO_WAYS), ("last", given)]);
+            assert_eq!(done.saved, []);
+            assert!(done.result.is_err());
+
+            // The old lines of another prover count for nothing.
+            let done = repeat(&proved, true, &[("sum", given), ("may", TWO_WAYS)]);
+            assert_eq!(done.saved, []);
+            assert!(done.result.is_err());
+        }
+
+        // Neither new proofs nor new reasons for a missing one are stored.
+        let open = with(&proved, "sum", Answer::Unknown);
+        for given in [None, Some(("sum", failed))] {
+            let given: Vec<_> = given.into_iter().chain([("may", TWO_WAYS)]).collect();
+            let done = repeat(&open, false, &given);
+            assert_eq!(done.saved, []);
+            assert!(done.result.is_err());
+        }
+
+        // What an earlier answer said about the stack pointer stays, and so does a
+        // contradiction that was found before.
+        let no = with(&proved, "may", NOT_SP);
+        let done = repeat(&no, false, &[("may", LATE), ("last", TWO_WAYS)]);
+        assert_eq!(done.saved, [with(&proved, "may", Answer::UnknownNotSp)]);
+        let given = [("sum", LATE), ("may", NO), ("last", TWO_WAYS)];
+        let done = repeat(&proved, false, &given);
+        let first = contradicted(&proved, "may", NOT_SP);
+        let second = with(&first, "sum", Answer::Unknown);
+        assert_eq!(done.saved, [first, second]);
+        assert!(done.result.unwrap_err().starts_with("last: "));
     }
 
     /// "No", then no answer in time or an error, then "yes".
