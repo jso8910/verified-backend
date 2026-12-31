@@ -996,10 +996,21 @@ Where hand-written rules exist, the lengths are nearly always the same. On OpenR
 - **No agent used `compile`.**
 - **Only a few rules were wrong or badly written:** of 14 refused submissions, two had a wrong rule, and four an error in the format. Four used a name that was taken, one had a rule for an entry of nobody, and three were not decided.
 
+**Programs compiled with these rules** (4:00, without an LLM). These are geometric means over Embench and TACLeBench at `-O2`, compared with the hand-written rules. Below 1 is better:
+
+| ISA | Programs | Cycles | Instructions | Size |
+|---|---|---|---|---|
+| RV32IM | 74 | 1.010 | 1.050 | 1.011 |
+| OpenRISC | 70 | 0.950 | 0.959 | 1.008 |
+| Lanai | none linked | | | |
+
+- **On RV32IM and OpenRISC, no program gave a wrong result,** also not GCC's tests, the C tests and the libraries for small devices. At `-Os`, the means are nearly the same. One test of the tool failed on RV32IM, `opposite_branches`, because it expects the hand-written rules.
+- **On Lanai, programs do not link.** The search chose `SLI` for the address of a symbol, and this instruction only reaches the lowest 2 MB. The memory of our test programs is above that. The rule is proved, because [the proof assumes that an address fits](prover.md#what-a-proof-assumes), and the linker reports an error otherwise. So no program is wrong, but the compiler cannot be used with this memory. What to do is [an open question](questions.md) (Q420).
+
 **What this does not show:**
 
 - Each run happened once, and the times depend on other work on the computer.
-- Nothing was compiled with these rules, so they say nothing about the speed or size of programs. The benchmark for that is [only partly representative](decisions.md#test-programs): it is good for small loops.
+- The benchmark is [only partly representative](decisions.md#test-programs): it is good for small loops.
 - The search tries only one and two instructions, so longer rules come only from agents.
 
 ## Experiment: areas or a message board

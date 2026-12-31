@@ -188,4 +188,16 @@ All three come from [the runs on three real ISAs](harnesses.md#three-real-isas).
 - **(a, recommended, also by the author)** Only this entry is undecided. The error says nothing about the others.
 - **(b)** The whole list fails, as now.
 
-The next one is Q420.
+## Addresses that a rule cannot reach: Q420
+
+**Waits:** measuring Lanai's rules of stage 4 on programs, and every later run on Lanai. Nothing else.
+
+**Q420: Must a rule for the address of a symbol work for every 32-bit address?** In stage 4, the search chose one `SLI` for this on Lanai. It only reaches the lowest 2 MB, and the memory of our test programs is above that, so they do not link. The proof assumes that the address fits, because the linker reports an error otherwise (docs/prover.md). So no program can be wrong, but the required entry counts as covered by a rule that is useless here. The hand-written rules use two instructions, which reach every address. LLVM's own backend for Lanai does the same in its usual setting, and uses `SLI` only for small data and the "small" code model (read in its source code).
+
+- **(a, recommended)** Yes. The proof of such a rule also has to show that every 32-bit address fits. Then `SLI` is refused with this reason, and the search finds the two instructions. Targets of branches and calls stay as they are. Nothing that is accepted now becomes wrong, but some rules are refused.
+- **(b)** The ISA's description says where programs and data are, and the proof uses this. That allows `SLI` for small devices with less than 2 MB. It is more work, and can follow later.
+- **(c)** Leave it, and put the memory of the tests on Lanai into the lowest 2 MB. Larger programs would still not link.
+
+**And the finished run on Lanai?** I recommend not to repeat it: with (a), only this one rule is replaced, by a new search without an LLM, and the documents say so.
+
+The next one is Q421.
