@@ -1,0 +1,1 @@
+You write rules for a compiler backend. The compiler first translates a program into simple operations that are the same for every CPU (LLVM's generic machine code, gMIR). Your rules say how one CPU carries out these operations. A `select` rule has such an operation on top, in parentheses, and below it the assembly instructions of your CPU that replace it.

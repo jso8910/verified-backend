@@ -1,7 +1,7 @@
 //! Areas: which agent of the optimization harness may change a rule.
 //!
 //! They only keep agents out of each other's way. Whether a rule is correct is never
-//! decided here, and an allowed one still needs its proof. No run uses this module yet.
+//! decided here, and an allowed one still needs its proof. [`crate::Optimization`] uses it.
 //!
 //! For each submission, the caller
 //! 1. calls [`Areas::check`] right after the format,
@@ -39,12 +39,45 @@ pub struct State {
     is_on: bool,
     areas: Vec<Area>,
     /// What the orchestrator said, for each idea and [`question`].
-    decided: BTreeMap<String, BTreeMap<String, bool>>,
+    decided: BTreeMap<String, BTreeMap<String, Answers>>,
     /// The agent that wrote a rule of this round, by its name, if it fitted no list.
     authors: BTreeMap<String, String>,
     /// The ideas with an appeal.
     appeals: BTreeSet<String>,
     counts: Counts,
+}
+
+/// What the orchestrator said about one [`question`] of an idea.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Answers {
+    /// About a new rule, or about replacing an old one.
+    rule: Answer,
+    /// About removing an old rule, which is a question of its own (Q434). A yes also allows
+    /// replacing it. A no does not forbid that (Q516).
+    removing: Answer,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Answer {
+    /// The texts of the note for which it said yes. A changed note is another idea (Q424).
+    allowed: BTreeSet<String>,
+    /// For every text of the note.
+    is_denied: bool,
+}
+
+impl Answer {
+    /// The last answer counts, so a no ends every earlier yes (Q510).
+    fn add(&mut self, note: &str, is_allowed: bool) {
+        match is_allowed {
+            true => {
+                self.allowed.insert(note.into());
+            }
+            false => {
+                self.allowed.clear();
+                self.is_denied = true;
+            }
+        }
+    }
 }
 
 /// What the areas cost, for the report of a run.
@@ -62,6 +95,7 @@ pub struct Counts {
     pub needed_but_denied: u64,
 }
 
+#[derive(Clone)]
 pub struct Areas {
     state: State,
     /// The entries of each area, in the same order.
@@ -100,6 +134,16 @@ impl<'a> Edit<'a> {
             (Self::Add(_), Part::Old) | (Self::Remove(_), Part::New) => None,
         }
     }
+
+    /// Whether this part is an old rule, and nothing is left of what it was for. So a new rule
+    /// with another outermost operation does not count as a new version of it (Q509).
+    pub fn removes(self, part: Part) -> bool {
+        match (self, part) {
+            (Self::Add(_), _) | (_, Part::New) => false,
+            (Self::Replace { old, new }, Part::Old) => outermost(old) != outermost(new),
+            (Self::Remove(_), Part::Old) => true,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -109,6 +153,8 @@ pub struct Submission<'a> {
     pub area: &'a str,
     /// Names one idea in the whole run, so two agents must not use the same text.
     pub idea: &'a str,
+    /// The text of the note that explains the idea, as it was when this was submitted.
+    pub note: &'a str,
     pub edits: &'a [Edit<'a>],
 }
 
@@ -216,6 +262,34 @@ fn if_needed(refused: &Option<Refused>) -> Allowed {
     }
 }
 
+impl Answers {
+    /// `None` if the orchestrator must be asked.
+    fn about(&self, note: &str, (edit, part): (Edit, Part)) -> Option<bool> {
+        let removes = edit.removes(part);
+        let is_denied = self.rule.is_denied || removes && self.removing.is_denied;
+        let is_allowed =
+            self.removing.allowed.contains(note) || !removes && self.rule.allowed.contains(note);
+        match (is_denied, is_allowed) {
+            (true, _) => Some(false),
+            (false, true) => Some(true),
+            (false, false) => None,
+        }
+    }
+
+    fn add(&mut self, note: &str, (edit, part): (Edit, Part), is_allowed: bool) {
+        match edit.removes(part) {
+            true => self.removing.add(note, is_allowed),
+            false => {
+                self.rule.add(note, is_allowed);
+                // What nobody may replace, nobody may remove.
+                if !is_allowed {
+                    self.removing.add(note, false);
+                }
+            }
+        }
+    }
+}
+
 impl Areas {
     /// If they are off, everything is in scope, and the caller needs no other code.
     pub fn new(model: &TargetModel, is_on: bool, areas: Vec<Area>) -> Result<Self, String> {
@@ -239,6 +313,11 @@ impl Areas {
 
     pub fn state(&self) -> &State {
         &self.state
+    }
+
+    /// `None` if they are off.
+    pub fn areas(&self) -> Option<&[Area]> {
+        self.state.is_on.then_some(&self.state.areas)
     }
 
     pub fn counts(&self) -> Counts {
@@ -330,6 +409,7 @@ impl Areas {
         }
         let decided = self.state.decided.get(submission.idea);
         let decided = question(model, part, rule).and_then(|question| decided?.get(&question));
+        let decided = decided.and_then(|answers| answers.about(submission.note, (edit, part)));
         match (self.is_by_author(submission.agent, edit, part), decided) {
             // Also if the orchestrator refused the idea (Q351).
             (true, _) => Decision::InScope(Allowed::Author),
@@ -338,6 +418,20 @@ impl Areas {
             // Also if another agent wrote the rule in this round (Q341).
             (false, None) => Decision::Ask(vec![part]),
         }
+    }
+
+    /// The names of the rules that the orchestrator itself has refused, also if the list of
+    /// another area refuses the same edit. There is no appeal against that (Q449).
+    pub fn denied(&self, model: &TargetModel, submission: &Submission) -> BTreeSet<String> {
+        let parts = submission.edits.iter().flat_map(|edit| {
+            let rules = [Part::Old, Part::New].map(|part| Some((*edit, part, edit.rule(part)?)));
+            rules.into_iter().flatten()
+        });
+        let denied = parts.filter(|(edit, part, rule)| {
+            let decision = self.check_rule(model, submission, *edit, *part, rule);
+            decision == Decision::Refused(Refused::Orchestrator)
+        });
+        denied.map(|(_, _, rule)| rule.name.clone()).collect()
     }
 
     /// Whether the agent wrote the old rule, and may do this without a question (Q342).
@@ -423,26 +517,29 @@ impl Areas {
         Ok(decisions)
     }
 
-    /// The orchestrator's answer about a part of a [`Decision::Ask`] and its rule. For a
+    /// The orchestrator's answer about a part of a [`Decision::Ask`] in this edit. For a
     /// new rule, it holds for all versions with the same outermost operation until the end of
-    /// the round. For an old one, only for that version of it, until it changes. False if there is one
-    /// already.
+    /// the round. For an old one, only for that version of it, until it changes. A yes only
+    /// holds for this text of the note, and one to replacing an old rule does not allow
+    /// removing it. A no holds for every text, and ends an earlier yes. One to removing an old
+    /// rule leaves open whether it can be replaced (Q516). False if there is an answer already, or no such rule.
     pub fn decide(
         &mut self,
         model: &TargetModel,
-        idea: &str,
-        part: Part,
-        rule: &Rule,
+        (idea, note): (&str, &str),
+        (edit, part): (Edit, Part),
         is_allowed: bool,
     ) -> bool {
-        let Some(question) = question(model, part, rule) else {
+        let question = edit.rule(part).and_then(|rule| question(model, part, rule));
+        let Some(question) = question else {
             return false;
         };
         let decided = self.state.decided.entry(idea.into()).or_default();
-        if decided.contains_key(&question) {
+        let answers = decided.entry(question).or_default();
+        if answers.about(note, (edit, part)).is_some() {
             return false;
         }
-        decided.insert(question, is_allowed);
+        answers.add(note, (edit, part), is_allowed);
         match is_allowed {
             true => self.state.counts.allowed += 1,
             false => self.state.counts.denied += 1,
@@ -456,6 +553,10 @@ impl Areas {
         let is_first = self.state.appeals.insert(idea.into());
         self.state.counts.appeals += u64::from(is_first);
         is_first
+    }
+
+    pub fn has_appeal(&self, idea: &str) -> bool {
+        self.state.appeals.contains(idea)
     }
 
     /// Once for each submission: when the areas refused it, or when its rules are accepted.

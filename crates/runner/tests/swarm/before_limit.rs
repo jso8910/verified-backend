@@ -143,9 +143,9 @@ fn the_note_comes_first_and_the_next_agent_gets_the_message() {
     assert_eq!(test.failures(), [""; 0]);
 }
 
-/// Once for the place, and not for each agent.
+/// Each agent that takes over hears it (Q411), but the log has it once.
 #[test]
-fn a_crash_neither_loses_nor_repeats_the_message() {
+fn a_crash_does_not_lose_the_message() {
     let mut test = test("before_limit_crash", 1);
     test.settings.attempts = 3;
     // It crashes before it could hear it.
@@ -156,7 +156,8 @@ fn a_crash_neither_loses_nor_repeats_the_message() {
     work_with_message(&test, HALF, false);
     assert!(test.arguments(&second, 0).join("\n").contains(TEXT));
     assert_eq!(test.agents(), [FIRST, &second, &third]);
-    assert_eq!(heard(&test, &[FIRST, &second, &third]), 1);
+    assert!(test.arguments(&third, 0).join("\n").contains(TEXT));
+    assert_eq!(heard(&test, &[FIRST, &second, &third]), 2);
     assert_eq!(messages(&test).len(), 1);
 }
 

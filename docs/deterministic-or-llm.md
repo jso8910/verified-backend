@@ -33,7 +33,7 @@ Until the parts below exist, tests use [hand-written rules](../tests/unproved-ru
 |---|---|---|---|
 | Which registers must differ | Deterministic, from the ISA specification | Yes | 1 |
 | Proof of every rule | Deterministic, with Z3 | No | 2 |
-| Intermediate steps for a proof | **LLM**. Each step is proved. [A second LLM](decisions.md#facts-and-the-proof-helper) can help with slow proofs, but never changes the rule. | No | 2, 4 |
+| Intermediate steps for a proof | **LLM**. Each step is proved. [A second LLM](decisions.md#facts-and-the-proof-helper) can help with slow proofs, but never changes the rule. | Partly: agents give [steps](harnesses.md#steps-in-a-submission), the second LLM is missing | 2, 4 |
 | Which rules are missing | Deterministic, with Z3 | Yes | 3 |
 | [Which operations an ISA can do](search.md) in one instruction | Deterministic, with Z3 | Yes | 3 |
 | Search for simple rules, and for larger patterns that one instruction does, before any LLM starts | Deterministic, with Z3 | Yes, for the selection harness | 4 |
@@ -53,10 +53,11 @@ Until the parts below exist, tests use [hand-written rules](../tests/unproved-ru
 | [The breakdown of a run](harnesses.md#the-breakdown-of-a-run) | Deterministic, from the log | Yes, for the selection harness | 4 |
 | Larger patterns that the search does not find | **LLM** | No | 6 |
 | `combine` rules for one ISA | **LLM** | No. The tool can test and prove them, but no harness takes them, and [only a compiler for tests](instruction-selection.md#combine-rules) applies them. | 6 |
-| Areas for the agents, and when to stop early | **LLM**, the orchestrator | No | 6 |
-| Whether a rule is in its agent's [area](decisions.md#areas-of-the-optimization-harness) | Deterministic if it fits a list, otherwise **LLM**, the orchestrator | [The deterministic part](harnesses.md#areas), but no run uses it yet | 6 |
+| Areas for the agents, and when to stop early | **LLM**, the orchestrator, within fixed limits | [Built and tested](harnesses.md#leading-an-optimization), used by `vb run optimization` | 6 |
+| Whether a rule is in its agent's [area](decisions.md#areas-of-the-optimization-harness) | Deterministic if it fits a list, otherwise **LLM**, the orchestrator | [Both parts](harnesses.md#areas), used by `vb run optimization` | 6 |
 | Reports of problems and complaints, and their summary | **LLM**. A report changes nothing by itself. | The tool that takes them, for the selection harness. Not the summary. | 4, 6 |
 | Costs, benchmarks and conflicts between agents | Deterministic | No | 6 |
+| The final report of an optimization | **LLM**, a new agent | [Built and tested](harnesses.md#leading-an-optimization), used by `vb run optimization` | 6 |
 | Which measured submission to accept | **LLM**. Only proved ones can be accepted. | No | 6 |
 
 Steps 1 to 3 use no LLM at all.

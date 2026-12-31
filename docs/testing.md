@@ -294,7 +294,7 @@ QEMU does not know Lanai. Clang has a backend for it by Google, which does not u
 
 **The groups stay as they are.** The test `the_groups_stay_as_they_are` fails if a program moves to another group, or if one is added, removed or renamed. New numbers of instructions do no harm. Whoever adds programs on purpose, after a decision of the designer, changes its hash in the same commit.
 
-**The hidden half is chosen** since 31 December 2026, 1:36. The script [hidden-half](../crates/cli/examples/hidden-half/choose.rs) did it once, for all ISAs and runs, and printed nothing. No tool knows the visible half yet, because only the secret file has it ([Q402](questions.md)):
+**The hidden half is chosen** since 31 December 2026, 1:36. The script [hidden-half](../crates/cli/examples/hidden-half/choose.rs) did it once, for all ISAs and runs, and printed nothing. [A command](#the-list-of-the-visible-half) has written the visible names to [a public list](../tests/visible-half.txt). Only [`vb run optimization`](harnesses.md#starting-an-optimization) reads it:
 
 - **Pairs:** integer groups, floating-point groups, and groups that have only programs that wait are sorted by length. Neighbours form pairs. If the longest group of a kind is left over, it forms a pair with that of another kind. The pairs are no secret.
 - **The length of a group** is the geometric mean of its programs that count, from the numbers in the list. The number of a program is the geometric mean over all ISAs and both levels.
@@ -305,6 +305,27 @@ QEMU does not know Lanai. Clang has a backend for it by Google, which does not u
 - **If the script stops with an error or in the middle,** nobody opens, changes or deletes one of the two files, and nobody starts it again. The designer decides what happens. The secret file can be complete although the hash is missing.
 
 `cargo test -p cli --test hidden_half` tests this with invented groups only. **Never run the script to try it.**
+
+#### The list of the visible half
+
+**State: done.** This command ran once, on 31 December 2026 at 10:08, in a checkout of `main` ([decided](decisions.md#test-programs), Q402 and Q451). The chat "vb-advisor" ran it, with [the designer's permission for this one time](decisions.md#log-of-exceptions). [The list](../tests/visible-half.txt) has 23 groups:
+
+```sh
+cargo run --package cli --example visible-half once
+```
+
+It writes the names of the visible groups to `tests/visible-half.txt`, sorted, one in each line, and prints one line with the commands that commit the file. The code is in [visible-half](../crates/cli/examples/visible-half/write.rs):
+
+1. **Before it opens the secret file,** it checks that `tests/visible-half.txt` does not exist, that `tests/hidden-half.sha256` does, and that the list of all groups gives pairs.
+2. **It opens the secret file once.** The file must have no permissions. The command gives its owner the right to read, opens it, and takes the right away before it reads anything. So no later error or stop leaves the file open.
+3. **It checks** the public hash, and that each half has exactly one group of each pair from today's list. Then it reads the new list with `benchmark::visible`, the function that the optimization harness will use.
+4. **Only then it writes,** first to `tests/visible-half.new`. It never replaces a file.
+
+- **An error says only which check failed,** never a name, a number of groups, the seed, or another part of the secret file. Then nothing is written.
+- **If the command is killed in the moment between giving and taking the right,** its owner can still read the secret file. The next start notices this and stops. Nobody reads the file, and the designer decides what happens.
+- **The pairs are public, so whoever knows the visible half knows the hidden one too.** The list prevents accidents, as the permissions do.
+
+**Nobody runs this command again, also not to see an error.** `cargo test -p cli --test hidden_half` tests it with invented groups. By hand, it runs with `--test-folder FOLDER` instead of `once`, and then it uses only files in this folder.
 
 ### Speed and size
 

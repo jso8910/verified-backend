@@ -10,7 +10,7 @@ use std::{
 };
 
 use harness::{
-    Group, NotProved, Run, Settings, groups,
+    CheckedRules, Group, NotProved, Optimization, Options, Run, Settings, groups,
     log::{Contradiction, Event, Limit, Line, MovesSp, Reason, RunnerEvent},
     tools::{Answer, Attempt, Call, Changed, EntryDetails, Overview, RuleId},
 };
@@ -29,8 +29,11 @@ mod common;
 mod compile;
 #[path = "common/compiler.rs"]
 mod compiler;
+#[path = "../../rules/tests/steps/examples.rs"]
+mod examples;
 #[path = "../../../tests/hand_written.rs"]
 mod hand_written;
+mod in_steps;
 #[path = "common/times.rs"]
 mod times;
 use common::{LIMIT, folder, model, model_within, versions};
@@ -42,6 +45,7 @@ const SUB: &str = "select sub\n  (sub $a $b)\n  SUB rd=$dst ra=$a rb=$b";
 /// For toymixed. `CADD` changes a register, so the compiler needs this for a rule with it.
 const COPY_FOR_CADD: &str = "select copy\n  (copy $a)\n  CMV rd=$dst rs1=$a";
 const XOR: &str = "select xor\n  (xor $a $b)\n  XOR rd=$dst ra=$a rb=$b";
+const OR: &str = "select or\n  (or $a $b)\n  OR rd=$dst rs1=$a rs2=$b";
 const WRONG: &str = "select or\n  (or $a $b)\n  XOR rd=$dst ra=$a rb=$b";
 const EQ: &str = "select eq\n  (eq $a $b)\n  XOR rd=$t ra=$a rb=$b\n  SLTIU rd=$dst ra=$t imm=1";
 const CONSTANT: &str = "select constant\n  (value #c)\n  LUI rd=$high imm=zext(c >> 16, 16)\n  ORI rd=$dst ra=$high imm=c & 0xffff";
@@ -899,6 +903,93 @@ fn check(run: &Run, rule: &str) -> Result<Answer, String> {
     run.call_json("a", "check", &json!({ "rules": rule }))
 }
 
+/// Q416.1 and Q500: what an agent gets from those that it replaces.
+#[test]
+fn the_next_agent_gets_the_rules_that_were_only_checked() {
+    let folder = folder("only-checked");
+    let named = |rule: &str, name: &str| {
+        let (_, rest) = rule.split_once('\n').unwrap();
+        format!("select {name}\n{rest}")
+    };
+    let left = |run: &Run, agents: &[&str]| {
+        let agents: Vec<_> = agents.iter().map(|&agent| agent.to_owned()).collect();
+        run.checked_rules(&agents).unwrap()
+    };
+    let check_as = |run: &Run, agent: &str, rules: &[&str]| {
+        let rules = json!({ "rules": rules.join("\n") });
+        run.call_json(agent, "check", &rules).unwrap()
+    };
+    let run = start(model("toymin"), &folder);
+    assign_all(&run, "a");
+    assert_eq!(left(&run, &["a"]), CheckedRules::default());
+    // Only the proved ones of a call count.
+    let wrong = named(ADD, "wrong").replace("(add", "(or");
+    check_as(&run, "a", &[ADD, &wrong, SUB]);
+    assert_eq!(left(&run, &["a"]).rules, [SUB, ADD]);
+    // The same rule again is there once, with its last text, whatever its name is.
+    let renamed = named(ADD, "again");
+    check_as(&run, "a", &[&renamed]);
+    assert_eq!(left(&run, &["a"]).rules, [&renamed, SUB]);
+    let third = SUB.replace("sub", "xor").replace("SUB", "XOR");
+    // The rules of others are only for those that replace them.
+    let swapped = ADD.replace("ra=$a rb=$b", "ra=$b rb=$a");
+    assert_ne!(swapped, ADD);
+    check_as(&run, "b", &[&swapped]);
+    assert_eq!(left(&run, &["b"]).rules, [&*swapped]);
+    assert_eq!(left(&run, &["a", "b"]).rules, [&swapped, &renamed, SUB]);
+    assert_eq!(left(&run, &["c"]), CheckedRules::default());
+    // Neither an error nor a `check` with `run` has rules.
+    assert!(check(&run, "select").is_err());
+    // A submitted rule is not in the list, also if it was refused. Another form of it is.
+    let refused = submit(&run, "a", &[SUB, &wrong]);
+    assert!(!refused.is_done);
+    assert_eq!(left(&run, &["a"]).rules, [&*renamed]);
+    assert!(submit(&run, "a", &[ADD]).is_done);
+    assert_eq!(left(&run, &["a", "b"]).rules, [&*swapped]);
+
+    // Everything follows from the log.
+    let expected = left(&run, &["a", "b"]);
+    drop(run);
+    let run = resume(model("toymin"), &folder);
+    assert_eq!(left(&run, &["a", "b"]), expected);
+    drop(run);
+    // The limit is for the list as it is shown, with what is around the rules.
+    let two = CheckedRules {
+        rules: vec![swapped.clone(), third.clone()],
+        left_out: 0,
+    };
+    let one = CheckedRules {
+        rules: vec![swapped.clone()],
+        left_out: 1,
+    };
+    let length = |list: &CheckedRules| list.shown().chars().count();
+    let run = resume(model("toymin"), &folder);
+    check_as(&run, "a", &[&third]);
+    check_as(&run, "b", &[&swapped]);
+    assert_eq!(left(&run, &["a", "b"]), two);
+    drop(run);
+    let none = CheckedRules {
+        rules: vec![],
+        left_out: 2,
+    };
+    for (most, expected) in [
+        (length(&two), &two),
+        (length(&two) - 1, &one),
+        (length(&one), &one),
+        (length(&one) - 1, &none),
+    ] {
+        let short = Settings {
+            checked_characters: most,
+            ..settings()
+        };
+        let rules = folder.join("rules");
+        let run = Run::resume(model("toymin"), &folder, RUN, &rules, short).unwrap();
+        let some = left(&run, &["a", "b"]);
+        assert_eq!(some, *expected, "{most}");
+        assert!(length(&some) <= most.max("[]".len()));
+    }
+}
+
 /// Makes the last answers of calls about this rule the opposite ones.
 fn say_the_opposite(folder: &Path, rule: &str) {
     edit_answers(folder, rule, |old| {
@@ -1246,6 +1337,43 @@ fn a_continued_run_knows_its_files() {
     }
 }
 
+/// Q382. A `vb prove` is at work while the run writes its files again and then finds a
+/// contradiction. The old answers must not replace it.
+#[test]
+fn old_proofs_do_not_replace_those_of_a_run() {
+    let model = model("toymixed");
+    let folder = folder("replaced-files");
+    let finished = folder.join("rules");
+    let file = finished.join("toymixed").join(RUN).join("toymixed.proofs");
+    let run = start_alone(model, &folder);
+    add(&run, "a", &[COPY_FOR_CADD, TWICE]);
+    run.write_unfinished(&finished, &versions(model)).unwrap();
+    // `vb prove` starts here.
+    let lock = proofs::Lock::of(&file.with_extension("rules")).unwrap();
+    let old = ProofFile::read(&fs::read_to_string(&file).unwrap()).unwrap();
+    let mut saver = lock.saver(&file, Some(&old));
+    saver.save(&old).unwrap();
+
+    add(&run, "a", &[OR]);
+    run.write_unfinished(&finished, &versions(model)).unwrap();
+    drop(run);
+    say_the_opposite(&folder, "twice");
+    let error = Run::resume(model, &folder, RUN, &finished, settings()).err();
+    let error = error.unwrap();
+    assert!(error.starts_with("SERIOUS MISTAKE"), "{error}");
+    assert!(!error.contains("does not say this"), "{error}");
+    let new = fs::read_to_string(&file).unwrap();
+    assert!(
+        new.contains(" not-sp contradicted ") && new.contains("\nor "),
+        "{new}"
+    );
+
+    // It ends here.
+    let error = saver.save(&old).unwrap_err();
+    assert!(error.contains("somebody has replaced"), "{error}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), new);
+}
+
 /// An old log has a line for each rule, which does not say what it is about. The rule then
 /// counts as wrong.
 #[test]
@@ -1318,7 +1446,7 @@ fn a_rule_that_is_wrong_now_is_wrong_in_the_file() {
     replace_in_log(&folder, "  OR rd", "  XOR rd");
     let before = fs::read_to_string(log(&folder)).unwrap();
     let mut set = RuleSet::parse(model, &format!("{ADD}\n\n{WRONG}\n")).unwrap();
-    let hash = proofs::rule_hash(model, &set.rules[1]).unwrap();
+    let hash = proofs::rule_hash(model, &set.rules[1], None).unwrap();
     let lines = honest.lines().map(|line| {
         let words: Vec<_> = line.split(' ').collect();
         match words[0] {
@@ -2437,8 +2565,10 @@ fn refuses_what_is_over_a_limit() {
     assert_eq!(known.run_instructions, 50);
     assert_eq!(known.report_characters, 10_000);
     assert_eq!(known.calls_at_once, 4);
+    assert_eq!(known.proofs_at_once.get(), 16);
     assert_eq!(known.call_bytes, 131_072);
     assert_eq!(known.shown_characters, 100_000);
+    assert_eq!(known.checked_characters, 10_000);
 
     let folder = folder("limits");
     let both = [ADD, SUB].join("\n");
@@ -3033,6 +3163,7 @@ fn nobody_sees_the_steps_of_the_proof_helper() {
     let run = resume(model, &folder);
     let mut calls = vec![
         ("work_list", json!({})),
+        ("work_list", json!({ "facts": true })),
         ("find_instructions", json!({})),
         ("check", json!({ "rules": ADD })),
         ("submit_rule", json!({ "rules": ADD })),
@@ -3067,6 +3198,7 @@ fn no_agent_sees_a_time_or_a_method() {
         seen.insert(match &answer {
             Ok(Answer::WorkList(_)) => "work list",
             Ok(Answer::Entry(_)) => "entry",
+            Ok(Answer::Facts(_)) => "facts",
             Ok(Answer::Instructions(_)) => "instructions",
             Ok(Answer::Check(_)) => "check",
             Ok(Answer::Ran(_)) => "ran",
@@ -3076,6 +3208,24 @@ fn no_agent_sees_a_time_or_a_method() {
             Ok(Answer::Function(_)) => "function",
             Ok(Answer::Building(_)) => "building",
             Ok(Answer::Report(_)) => "report",
+            // `optimization.rs` checks these.
+            Ok(
+                Answer::Submissions(_)
+                | Answer::Submission(_)
+                | Answer::WholeSubmission(_)
+                | Answer::Areas(_)
+                | Answer::Rules(_)
+                | Answer::Notes(_)
+                | Answer::Note(_)
+                | Answer::AllNotes(_)
+                | Answer::Accept(_)
+                | Answer::Done(_)
+                | Answer::NobodyAnswers(_)
+                | Answer::RunOverview(_)
+                | Answer::LeaderNews(_)
+                | Answer::RoundEnded(_)
+                | Answer::WithNews(_),
+            ) => panic!("an answer of an optimization: {answer:?}"),
             Err(_) => "error",
         });
         let answer = json!(answer).to_string();
@@ -3094,6 +3244,7 @@ fn no_agent_sees_a_time_or_a_method() {
     }
     let answer = ask(&run, "work_list", json!({ "entry": "`add`" }));
     assert!(answer.contains("the time was not enough"), "{answer}");
+    ask(&run, "work_list", json!({ "facts": true }));
     // The log still has the limit.
     let Event::Answered { questions, .. } = &lines(&folder.join("proof"))[3].event else {
         panic!("the answer to `check`");
@@ -3175,6 +3326,7 @@ fn no_agent_sees_a_time_or_a_method() {
         "compiled",
         "entry",
         "error",
+        "facts",
         "function",
         "instructions",
         "ran",
@@ -3187,8 +3339,9 @@ fn no_agent_sees_a_time_or_a_method() {
     // What an agent reads before its first call.
     let descriptions = json!(harness::tools::descriptions()).to_string();
     assert_eq!(time_in(&descriptions), None);
-    let prompts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts/selection");
-    let folders = [&prompts, &prompts.join("compile")].map(|folder| fs::read_dir(folder).unwrap());
+    let prompts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts");
+    let folders = ["selection", "selection/compile", "shared", "optimization"]
+        .map(|folder| fs::read_dir(prompts.join(folder)).unwrap());
     let files = folders
         .into_iter()
         .flatten()

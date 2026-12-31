@@ -1,5 +1,5 @@
 //! One run of a program or a function, and the comparison of both versions.
-use std::{collections::HashSet, time::Instant};
+use std::{collections::HashMap, time::Instant};
 
 use crate::{
     Exit, Failure, Options, Program, Reason, engine::Engine, interrupts::Interrupts, state::State,
@@ -33,7 +33,7 @@ impl<'p, 'e> Run<'p, 'e> {
         options: Options,
     ) -> Self {
         engine.prepare(&mut state);
-        state.executed = options.records_executed.then(HashSet::new);
+        state.executed = options.records_executed.then(HashMap::new);
         let interrupts = options.has_interrupts;
         Self {
             interrupts: interrupts.then(|| Interrupts::new(program, &state)),
@@ -85,10 +85,11 @@ impl<'p, 'e> Run<'p, 'e> {
         state.step = self.steps;
         let reason = match self.engine.step(state) {
             Ok(cycles) => {
+                let cycles = u64::from(cycles);
                 if let Some(executed) = &mut state.executed {
-                    executed.insert(pc);
+                    *executed.entry(pc).or_default() += cycles;
                 }
-                state.cycles += u64::from(cycles);
+                state.cycles += cycles;
                 None
             }
             Err(reason) => Some(reason),

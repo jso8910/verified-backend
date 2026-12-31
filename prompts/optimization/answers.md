@@ -1,0 +1,407 @@
+Answers of the tools of the optimization harness. `crates/harness/src/optimization.rs` takes the text below each heading, and fills in what is in double braces. This text and the headings are not sent.
+
+### no agent
+
+This agent does not take part in the optimization
+
+### replaced
+
+another agent has taken over your work. Stop here
+
+### round ended
+
+the round has ended. Stop here
+
+### no note
+
+there is no note named `{{name}}`. Write one with `write_notes` first. It explains the idea of the submission
+
+### no such note
+
+you have no note named `{{name}}`
+
+### note name
+
+a note needs a name of at most 60 letters, digits, `-` and `_`
+
+### nothing submitted
+
+the submission has no rules to add, and none to remove
+
+### switch off
+
+switching off a rule of LLVM is not built yet. Submit the change without it
+
+### too many
+
+{{count}} of your submissions are still being checked, proved or measured, and at most {{most}} can be at the same time. Wait until one is ready
+
+### too many questions
+
+the orchestrator would have to answer {{new}} questions about this submission, and {{open}} of your questions are still open. At most {{most}} can be open at the same time. Split the submission into smaller ones, or wait for answers and submit it again
+
+### ask too many
+
+{{open}} of your questions to the orchestrator are still open, and at most {{most}} can be at the same time. Wait for an answer first
+
+### question too long
+
+with the rules and the note, a question to the orchestrator about this submission would have {{length}} characters, and at most {{most}} are allowed. Split the submission into smaller ones, or make the note shorter
+
+### name taken
+
+there is already an accepted rule named `{{name}}`. If yours is a new version of it, name the old one in `replaces`. Otherwise, give yours another name
+
+### replaced twice
+
+`replaces` names the rule `{{name}}` twice
+
+### no rule
+
+there is no accepted rule named `{{name}}`
+
+### outdated
+
+the rule `{{name}}` has changed. It has the number {{number}} now:
+{{text}}
+
+### outside
+
+outside of your area: {{rules}}
+
+### wrong
+
+random inputs show that not every rule is right
+
+### stack pointer
+
+the tool cannot say whether every rule may move the stack pointer
+
+### not proved
+
+not every rule is proved
+
+### crashed
+
+the tool crashed while it worked on this submission. Please report this problem
+
+### shorter text
+
+Say it in fewer words
+
+### no question
+
+there is no open question {{number}}
+
+### change areas first
+
+this is still outside of the agent's area: {{rules}}. First change the areas so that they include it
+
+### change list first
+
+the list of this area is still the same. First take entries out of it with `change_areas`, or answer `outside_of_area` if it stays as it is
+
+### area not ended
+
+the run stopped before this area was finished
+
+### no costs
+
+The costs of the rules are not compared yet
+
+### no uses
+
+The tool cannot yet show how often the benchmark uses a rule
+
+### no submission
+
+you have no submission {{number}}
+
+### not refused
+
+submission {{number}} was not refused as outside of your area
+
+### asked before
+
+you have already asked about this idea
+
+### decided already
+
+the orchestrator has already decided about the rules of submission {{number}}
+
+### appeal decided
+
+the orchestrator itself has refused these rules of submission {{number}}: {{rules}}. There is no second question about them. Submit the other rules without them. If those are refused too, you can ask about that submission
+
+### asked about area
+
+you have already asked about the size of your area. The answer comes later
+
+### needs submission
+
+a question about a refused idea needs the number of the submission
+
+### stopped
+
+the tool stopped before it could answer. The change is submission {{number}}, and the tool goes on with it
+
+### stopped note
+
+the tool stopped before it could answer. The note was written
+
+### stopped question
+
+the tool stopped before it could answer. The question was asked
+
+### accepted already
+
+submission {{number}} is accepted already
+
+### not measured yet
+
+submission {{number}} is not measured yet. `work_list` shows its state
+
+### no result
+
+submission {{number}} has no measurement, so it cannot be accepted. `work_list` says why
+
+### accept refused
+
+submission {{number}} is refused: {{why}}
+
+### accept goes on
+
+This submission is not accepted yet. It is being checked, proved or measured again, or waits for the orchestrator, because the rules or the areas have changed, or the tool was restarted. Wait for it with `work_list`, look at its result, and call `accept` again
+
+### accept failed program
+
+A program failed in the measurement, so this is not accepted
+
+### accept wrong result
+
+A program gave a wrong result in the measurement of submission {{number}}, so it is not accepted, also not later. This is a mistake of the tool, not yours, because all rules are proved. `work_list` shows which program
+
+### accept missing
+
+Required entries would have no rule, so this is not accepted: {{entries}}
+
+### accept lost function
+
+Programs can call these library functions. They compile with the accepted rules, and not with this submission, so it is not accepted:
+{{functions}}
+
+### other error
+
+the compiler failed, and did not say that something is not supported
+
+### accept no mean
+
+There are no means that can be compared exactly, so this is not accepted
+
+### accept slower
+
+The geometric mean of the cycles at -O2 is above 1, so this is not accepted
+
+### accept larger
+
+The cycles at -O2 are the same, and the geometric mean of the bytes at -Os is above 1, so this is not accepted
+
+### accept worse
+
+Other changes were accepted, and with them, the result of this submission is worse than the one you saw. `measured` has the new one. If you still want the change, call `accept` again
+
+### accept not seen
+
+Another agent has made this submission, and you have not seen its current result, so nothing is accepted yet. `measured` has it. If you want the change, call `accept` again
+
+### accept not noticed
+
+No program of a group notices that these rules are removed. Whether that is right depends on their costs, and nobody can compare them yet, so this is not accepted
+
+### accept not better
+
+New rules need an improvement: fewer cycles at -O2, or fewer bytes at -Os with the same cycles. This is not accepted
+
+### news proved
+
+submission {{number}} is proved
+
+### news measured
+
+submission {{number}} is measured. `work_list` shows the result
+
+### news not measured
+
+submission {{number}} is proved, but not measured. `work_list` says why
+
+### news refused
+
+submission {{number}} is refused
+
+### news in scope
+
+submission {{number}}: {{rules}} is in scope
+
+### news outside
+
+submission {{number}}: {{rules}} is outside of your area
+
+### news appeal
+
+submission {{number}}: it is in scope now. Submit it again
+
+### news no appeal
+
+submission {{number}} stays outside of your area
+
+### news area stays
+
+your area stays as it is
+
+### news area
+
+the entries of your area have changed. `list_areas` shows them
+
+### pseudo-instruction not built
+
+The compiler could not be built with the new instructions of this submission, so there is no measurement. The problem is reported already
+
+### not measured
+
+The tool or this computer had a problem during the measurement. Your rules are not the reason, and the problem is reported already. Submit the change again if you want a result
+
+### program failed
+
+{{program}} at {{level}}, {{rules}}: {{problem}}
+
+### with the accepted rules
+
+with the accepted rules, without this submission
+
+### with the submission
+
+with this submission
+
+### program not built
+
+it does not compile or link
+
+### program too long
+
+it was stopped because it ran too long
+
+### program wrong
+
+it gave a wrong result. All rules are proved, so the tool has a mistake, which is reported already
+
+### program without numbers
+
+it has no numbers
+
+### no total
+
+There is no total at a level where a program failed
+
+### no groups
+
+No program belongs to a group, so there are no totals
+
+### nothing changed
+
+No compiled program changed, so this change makes no difference to them
+
+### other registers
+
+The compiler of these measurements has instructions for a set of registers that the final one would not have. So the final cycles may differ
+
+### integer groups
+
+groups with integer arithmetic
+
+### floating-point groups
+
+groups with floating-point arithmetic
+
+### all groups
+
+all groups
+
+### stopped leading
+
+the tool stopped before it could answer. Look with `overview` whether it was done
+
+### stopping
+
+the run stops. Stop here
+
+### news ended
+
+The agent of the area {{area}} has ended: {{reason}}
+
+### news accepted
+
+Submission {{number}} of {{agent}}, in the area {{area}}, is accepted
+
+### run ended
+
+the run has ended already
+
+### area name
+
+an area needs a name of at most 60 letters, digits, `-` and `_`
+
+### area name taken
+
+there was an area named {{area}} already. Choose another name
+
+### no area
+
+this round has no area named {{area}}
+
+### area twice
+
+the area {{area}} is there twice
+
+### no limits
+
+nobody has said how many agents can start
+
+### no more rounds
+
+there is no other round. End the run with `end_run`
+
+### budget too small
+
+too little of the budget is left for another round. End the run with `end_run`
+
+### no more agents
+
+at most {{most}} agents can start in one round
+
+### limit too large
+
+the limit must be at least 1 and at most {{most}}
+
+### agents work
+
+agents still work on these areas: {{areas}}. Wait for them with `wait_for_news`
+
+### nothing started
+
+no agent has started in this round
+
+### needs agent
+
+each agent counts its own submissions, so also give the agent
+
+### no such submission
+
+{{agent}} has no submission {{number}}
+
+### report written
+
+the final report is written already
+
+### nobody answers
+
+nobody can answer this question any more, so go on with other ideas

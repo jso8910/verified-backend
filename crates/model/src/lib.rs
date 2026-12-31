@@ -8,6 +8,7 @@ mod context;
 mod display;
 mod form;
 mod idioms;
+mod inputs;
 mod instruction;
 mod limits;
 pub mod meaning;

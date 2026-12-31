@@ -1,0 +1,3 @@
+- `compare`: you compare two sequences of instructions with each other.
+- `search`: a tool that looks for sequences of instructions, for example of three, or for the constants in one.
+- `proof helper`: a second agent that looks for facts and steps for a right rule that the prover cannot prove in time, while you go on with other work.

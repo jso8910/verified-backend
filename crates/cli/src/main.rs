@@ -14,6 +14,9 @@
 //! proofs are repeated. For an unseen ISA, it only prints them, and stores nothing.
 //! `vb prompt <isa> <entry>...` prints everything that an agent gets for these entries of
 //! the work list at the start of a run.
+//! `vb prompt optimization <isa> [--without-search]` prints everything that the agents of the
+//! optimization harness get, with an example of an area. The option is for a run whose first
+//! rules do not come from the search. No run uses it yet.
 //! `vb mcp selection <isa> <run> --seconds <limit>` starts a run without agents, and
 //! answers the tools for a client. It ends when its input ends.
 //! `vb run selection <isa> <run> ...` starts or continues a run with agents, which calls a
@@ -64,7 +67,9 @@ use rules::{
     test::{Failure, Inputs, test},
 };
 use search::Progress;
+use server::optimization::{StartingRules, all_prompts};
 
+mod optimization;
 mod run;
 use run::Options;
 
@@ -75,6 +80,7 @@ const USAGE: &str = "usage: vb list\n       \
     vb work-list <isa> <file> [--seconds <limit>] [--json]\n       \
     vb prove <isa> <file> --seconds <limit> [--again]\n       \
     vb prompt <isa> <entry>...\n       \
+    vb prompt optimization <isa> [--without-search]\n       \
     vb mcp selection <isa> <run> --seconds <limit>\n       \
     vb generate <directory> [--rules <directory> [--allow-hand-written] [--allow-unproved] \
     [--only-required] [--for-trials]] <isa>...\n       \
@@ -148,19 +154,24 @@ pub fn dispatch(scope: &Scope<'_>, arguments: &[&str]) -> Result<()> {
             };
             scope.with_model(isa, question_limit, |model, _| {
                 // Outside of `explain`, which would hide that a file is protected.
-                let text = scope.read(file)?;
+                let mut text = scope.read(file)?;
+                let mut lock = None;
+                if scope.is_public() {
+                    // Before anybody reads the proofs, and until this program ends.
+                    lock = Some(Lock::of(Path::new(file)).map_err(Error::msg)?);
+                    // Again, because the lock can be on a newer file than the text above.
+                    text = scope.read(file)?;
+                }
                 let explain = |error| anyhow!("{file}: {error:#}");
                 let set = RuleSet::parse(model, &text).map_err(Error::msg);
                 let set = set.map_err(explain)?;
-                if scope.is_public() {
+                if let Some(lock) = &lock {
                     let file = Path::new(file);
-                    // Before anybody reads the proofs, and until this program ends.
-                    let _lock = Lock::of(file).map_err(Error::msg)?;
                     let old = read_proofs(scope, file).context(
                         "if the file with the proofs is damaged, remove it. All rules then count \
                          as hand-written",
                     )?;
-                    prove(model, &set, file, old.as_ref(), limit, again).map_err(explain)
+                    prove(model, &set, file, lock, old.as_ref(), limit, again).map_err(explain)
                 } else {
                     prove_without_file(model, &set, limit).map_err(explain)
                 }
@@ -196,13 +207,26 @@ fn dispatch_public(scope: &Scope<'_>, arguments: &[&str], question_limit: Durati
             }
             Ok(())
         }
+        ["prompt", "optimization", isa, option @ ..]
+            if matches!(option, [] | ["--without-search"]) =>
+        {
+            let rules = match option {
+                [] => StartingRules::WithSearch,
+                _ => StartingRules::WithoutSearch,
+            };
+            with_model_within(isa, question_limit, |model, _| {
+                let text = all_prompts(model, rules).map_err(Error::msg)?;
+                write!(std::io::stdout(), "{text}")?;
+                Ok(())
+            })
+        }
         ["prompt", isa, entries @ ..] if !entries.is_empty() => {
             with_model_within(isa, question_limit, |model, _| {
                 let list = RuleSet::parse(model, "").and_then(|rules| work_list(model, &rules));
                 let list = list.map_err(Error::msg)?;
                 let entries: Vec<_> = entries.iter().map(|&entry| entry.to_owned()).collect();
-                let prompt =
-                    server::prompt_for(model, &list, &entries, None).map_err(Error::msg)?;
+                let prompt = server::prompt_for(model, &list, &entries, None, &Default::default())
+                    .map_err(Error::msg)?;
                 write!(std::io::stdout(), "{prompt}")?;
                 Ok(())
             })
@@ -222,6 +246,16 @@ fn dispatch_public(scope: &Scope<'_>, arguments: &[&str], question_limit: Durati
                 run::search_options(options).map_err(|error| anyhow!("{error}\n{}", usage()))?;
             with_model_within(isa, question_limit, |model, _| {
                 let report = run::search(model, name, options).map_err(Error::msg)?;
+                write!(std::io::stdout(), "{report}")?;
+                Ok(())
+            })
+        }
+        [run::COMMAND, "optimization", isa, name, options @ ..] => {
+            let options = optimization::Options::parse(name, options)
+                .map_err(|error| anyhow!("{error}\n{}", usage()))?;
+            let visible = || optimization::visible_programs(Path::new(optimization::VISIBLE));
+            with_model_within(isa, question_limit, |model, number| {
+                let report = options.run(model, number, visible).map_err(Error::msg)?;
                 write!(std::io::stdout(), "{report}")?;
                 Ok(())
             })
@@ -327,7 +361,12 @@ fn rule_source<'a>(
 }
 
 fn usage() -> String {
-    format!("{USAGE}\n{}\n{}", run::usage(), breakdown::usage())
+    format!(
+        "{USAGE}\n{}\n{}\n{}",
+        run::usage(),
+        optimization::usage(),
+        breakdown::usage()
+    )
 }
 
 fn seconds(limit: &str) -> Result<Duration> {
@@ -482,6 +521,7 @@ fn prove(
     model: &TargetModel,
     set: &RuleSet,
     rules: &Path,
+    lock: &Lock,
     old: Option<&ProofFile>,
     limit: Duration,
     again: bool,
@@ -514,11 +554,19 @@ fn prove(
     };
     let versions = versions(model)?;
     let path = proofs_of(rules);
-    let save = |proofs: &ProofFile| {
-        let saved = proofs.save(&path);
-        saved.map_err(|error| format!("cannot write {}: {error}", path.display()))
-    };
-    let proofs = proofs::prove(model, versions, task, save, report);
+    let mut saver = lock.saver(&path, old);
+    let mut save = |proofs: &ProofFile| saver.save(proofs);
+    // Before the proofs, which can stop with an error.
+    for (entry, steps) in old.iter().flat_map(|old| old.lost_steps(set)) {
+        println!(
+            "{}: the rule file has no rule with this name any more, so its proof in steps will not \
+             be in {}. If the rule has another name now, it is proved without them. The steps \
+             were:\n{steps}",
+            entry.name,
+            path.display()
+        );
+    }
+    let proofs = proofs::prove(model, versions, task, &mut save, report);
     save(&proofs.map_err(Error::msg)?).map_err(Error::msg)?;
     // Only now: scripts/prove-all.sh takes the summary as a sign that everything is stored.
     counts.finish(limit)

@@ -309,9 +309,19 @@ fn compiler_of_a_run() {
     let files = runs.join("one/compiler");
     let bad = unseen::files_without_warning(&files.join("targets"), &names).len();
     assert!(bad == 0, "{bad} generated files have no warning");
+    // Each set of rules has a folder of its own, and there is only one set here.
+    let folders = programs::entries(&files.join("rules")).unwrap();
+    let [folder] = &folders[..] else {
+        panic!("{} folders with rules", folders.len());
+    };
+    let library = folder.join("rules.so");
     // The stand-in for the library is the text of the table.
     for name in ["lock.txt", "complete.txt", "build.log", "rules.so"] {
-        let text = fs::read_to_string(files.join(name)).unwrap();
+        let path = match name {
+            "rules.so" => library.clone(),
+            _ => files.join(name),
+        };
+        let text = fs::read_to_string(path).unwrap();
         let line = text.lines().next().unwrap_or_default();
         assert!(line.ends_with(&warning), "{name} has no warning");
     }

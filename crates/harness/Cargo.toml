@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 emit.workspace = true
+isa-abi.workspace = true
 isa-spec.workspace = true
 model.workspace = true
 nix.workspace = true
@@ -26,7 +27,6 @@ sim.workspace = true
 source-hash.workspace = true
 
 [dev-dependencies]
-isa-abi.workspace = true
 isa-arm.workspace = true
 isa-lanai.workspace = true
 isa-or1k.workspace = true

@@ -105,6 +105,11 @@ fn rejects_wrong_arguments() {
             &["work-list", "toymin", "file", "--json", "--seconds", "1"],
             "usage",
         ),
+        (&["run", "optimization", "toymin", "run"], "<run>/<name>"),
+        (
+            &["run", "optimization", "toymin", "run/name"],
+            "--claude is missing",
+        ),
         (&[], "usage"),
     ] {
         let output = vb(arguments);
@@ -268,6 +273,29 @@ fn prints_what_an_agent_gets() {
     }
     assert!(!vb(&["prompt", "rv32im", "nothing"]).status.success());
     assert!(!vb(&["prompt", "rv32im"]).status.success());
+}
+
+#[test]
+fn prints_what_the_agents_of_an_optimization_get() {
+    let print = |arguments: &[&str]| {
+        let output = vb(&[&["prompt", "optimization", "rv32im"], arguments].concat());
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let [with, without] = [print(&[]), print(&["--without-search"])];
+    for text in [&with, &without] {
+        for part in ["submit_change", "wait_for_news", "write_report", "`rv32im`"] {
+            assert!(text.contains(part), "{part}");
+        }
+    }
+    assert!(!with.contains("No search has looked"));
+    assert!(without.contains("No search has looked"));
+    assert!(
+        !vb(&["prompt", "optimization", "rv32im", "--without"])
+            .status
+            .success()
+    );
+    assert!(!vb(&["prompt", "optimization", "toyflags"]).status.success());
 }
 
 #[test]
