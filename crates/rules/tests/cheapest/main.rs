@@ -17,7 +17,7 @@ use model::TargetModel;
 use rand::{RngExt, SeedableRng, rngs::StdRng, seq::IteratorRandom};
 use rules::{
     Node, RuleSet,
-    compiler::{Case, Compiler, Register, Tree, everything},
+    compiler::{Case, Compiler, NoCosts, Register, Tree, everything},
     cost::Cost,
     number::{Constants, Number},
     operation::{Binary, Comparison, Operation},
@@ -31,6 +31,7 @@ const SUB: Operation = Operation::Binary(Binary::Sub);
 const ADD: Operation = Operation::Binary(Binary::Add);
 const SHL: Operation = Operation::Binary(Binary::ShiftLeft);
 const MUL: Operation = Operation::Binary(Binary::Mul);
+const SRA: Operation = Operation::Binary(Binary::ShiftRightArithmetic);
 
 /// The toy ISA, whose instructions cost 1, except for these.
 fn with_costs(costs: &[(&str, u16)]) -> Machine {
@@ -355,9 +356,23 @@ fn a_select_by_branch_is_the_last_resort() {
     );
 }
 
+const GREATER: &str = "select greater\n(geu $a $b)\nOR rd=$dst ra=$a rb=$b\n\n";
 const LESS: &str = "select less\n(ltu $a $b)\nAND rd=$dst ra=$a rb=$b\n\n";
 const TO_SELECT: &str = "rewrite set\n(ltu $a $b)\n(select (ltu $a $b) 1 0)\n\n";
 const FROM_SELECT: &str = "rewrite unset\n(select (ltu $a $b) 1 0)\n(ltu $a $b)\n\n";
+const TURN: &str = "rewrite turn\n(select (ltu $a $b) $x $y)\n(select (geu $a $b) $y $x)\n\n";
+const TURN_BACK: &str =
+    "rewrite turn_back\n(select (geu $a $b) $x $y)\n(select (ltu $a $b) $y $x)\n\n";
+const TO_PRODUCT: &str = "rewrite both\n(select (ltu $a $b) $x 0)\n(mul (ltu $a $b) $x)\n\n";
+const EXCLUSIVE: &str = "select xor\n(xor $a $b)\nXOR rd=$dst ra=$a rb=$b\n\n";
+const BRANCH_GREATER: &str =
+    "select branch_geu\n(branch (geu $a $b) @l)\nBGEU ra=$a rb=$b target=@l\n\n";
+const BRANCH_NOT_ZERO: &str =
+    "select branch_ne\n(branch (ne $a 0) @l)\nBNE ra=$a rb=$a target=@l\n\n";
+const LESS_NOT_ZERO: &str =
+    "rewrite less_ne\n(branch (ltu $a $b) @l)\n(branch (ne (ltu $a $b) 0) @l)\n\n";
+const GREATER_NOT_ZERO: &str =
+    "rewrite greater_ne\n(branch (geu $a $b) @l)\n(branch (ne (geu $a $b) 0) @l)\n\n";
 
 fn less(a: &Rc<Tree>, b: &Rc<Tree>) -> Rc<Tree> {
     node(Operation::Compare(Comparison::LessUnsigned), &[a, b])
@@ -405,12 +420,11 @@ fn a_circle_does_not_change_a_last_resort() {
 /// The opposite `select` only leads back to this one, so a branch is left as its last resort.
 #[test]
 fn a_last_resort_that_leads_back_is_skipped() {
-    let turn = "rewrite turn\n(select (ltu $a $b) $x $y)\n(select (geu $a $b) $y $x)\n\n";
     let geu = Operation::Compare(Comparison::GreaterEqualUnsigned);
     let [x, y] = [0, 1].map(|number| Rc::new(register(number)));
     let tree = choice(&node(geu, &[&x, &y]), &x, &y);
     let mut found = vec![];
-    for rule in [turn, ""] {
+    for rule in [TURN, ""] {
         with(
             &[],
             &[rule, CONSTANT, COPY, BRANCH].concat(),
@@ -431,24 +445,22 @@ fn the_place_of_an_operation_changes_nothing() {
         LESS,
         TO_SELECT,
         FROM_SELECT,
-        "select greater\n(geu $a $b)\nOR rd=$dst ra=$a rb=$b\n\n",
+        GREATER,
         "select choose\n(select (ltu $a $b) $x $y)\nXOR rd=$t ra=$a rb=$b\n\
          XOR rd=$u ra=$x rb=$y\nXOR rd=$dst ra=$t rb=$u\n\n",
-        "rewrite turn\n(select (ltu $a $b) $x $y)\n(select (geu $a $b) $y $x)\n\n",
-        "rewrite turn_back\n(select (geu $a $b) $x $y)\n(select (ltu $a $b) $y $x)\n\n",
+        TURN,
+        TURN_BACK,
         "rewrite negate\n(ltu $a $b)\n(xor (geu $a $b) 1)\n\n",
         "rewrite negate_back\n(geu $a $b)\n(xor (ltu $a $b) 1)\n\n",
         "rewrite small\n(ltu $a #c)\nif c < 4 && c > 0\n(select (ltu $a #c) 1 0)\n\n",
-        "rewrite both\n(select (ltu $a $b) $x 0)\n(mul (ltu $a $b) $x)\n\n",
+        TO_PRODUCT,
         "rewrite mul_back\n(mul (ltu $a $b) $x)\n(select (ltu $a $b) $x 0)\n\n",
+        LESS_NOT_ZERO,
+        GREATER_NOT_ZERO,
+        BRANCH_NOT_ZERO,
     ];
-    let always = [
-        "select xor\n(xor $a $b)\nXOR rd=$dst ra=$a rb=$b\n\n",
-        CONSTANT,
-        COPY,
-        BRANCH,
-        SUBTRACTION,
-    ];
+    let probes = probes();
+    let always = [&*probes, EXCLUSIVE, CONSTANT, COPY, BRANCH, SUBTRACTION];
     let mut circles = 0;
     for seed in 0..60 {
         let mut rng = StdRng::seed_from_u64(seed);
@@ -459,7 +471,6 @@ fn the_place_of_an_operation_changes_nothing() {
         let text = &rules;
         with(&costs, text, |model, rules| {
             let compiler = Compiler::new(model, rules).unwrap();
-            let is_used = vec![true; rules.rules.len()];
             let subtraction = u32::from(costs[6].1);
             let cost = |tree: &Rc<Tree>| Some(self::costs(&compiler, tree, &[]).cost?.cycles);
             let [x, y] = [0, 1].map(|number| Rc::new(register(number)));
@@ -496,20 +507,140 @@ fn the_place_of_an_operation_changes_nothing() {
             }
             // The same for unknown constants, one of which has another way.
             for tree in operations(&Rc::new(Tree::unknown(0))) {
-                let cases = compiler
-                    .costs(&is_used, &tree, &[], None, everything(1))
-                    .unwrap();
-                for case in cases {
-                    for example in case.path.examples() {
-                        let known = known(&tree, example, &mut []);
-                        let alone = self::costs(&compiler, &known, &[]);
-                        assert_eq!(alone.cost, case.cost, "{costs:?}\n{known:?}");
-                    }
-                }
+                assert_like_known(&compiler, &tree, &format!("{costs:?}\n{text}"));
             }
         });
     }
     assert!(circles > 1000);
+}
+
+/// Rules only for [`assert_like_known`]: each one has a way for one constant.
+const PROBED: [i64; 6] = [-1, 0, 1, 2, 3, 9];
+
+fn probes() -> String {
+    let places = PROBED.iter().enumerate();
+    let rules = places.map(|(place, value)| {
+        format!("select probe_{place}\n(shrs {place} #c)\nif c == {value}\nLUI rd=$dst imm=0\n\n")
+    });
+    rules.collect()
+}
+
+/// Each constant is in exactly one case, and costs there what it costs if it is known.
+fn assert_like_known(compiler: &Compiler, tree: &Rc<Tree>, about: &str) {
+    let is_used = vec![true; compiler.rules().count()];
+    let costs_from =
+        |tree: &Rc<Tree>, path| compiler.costs(&is_used, tree, &[], None, path).unwrap();
+    let cases = costs_from(tree, everything(1));
+    for (place, value) in PROBED.into_iter().enumerate() {
+        let probe = [literal(place as i64), Tree::unknown(0)];
+        let probe = Rc::new(Tree::operation(SRA, probe));
+        let has_value = |case: &&Case| {
+            let probed = costs_from(&probe, case.path.clone());
+            probed.iter().any(|case| case.cost.is_some())
+        };
+        let found = cases.iter().filter(has_value).map(|case| case.cost);
+        let constants = [("c0".to_string(), value)].into_iter().collect();
+        let known = known(tree, &constants, &mut []);
+        let alone = costs(compiler, &known, &[]).cost;
+        assert_eq!(found.collect::<Vec<_>>(), [alone], "{known:?}\n{about}");
+    }
+}
+
+/// The comparison and the `select` inside the product lead to each other. Alone, the comparison
+/// has a last resort, but the `select` has none. So rules cannot write the product, and `$a == 1`
+/// takes its own last resort, although the comparison is written first.
+#[test]
+fn a_last_resort_does_not_depend_on_what_was_written_before() {
+    let inside = "rewrite inside\n(eq $a #c)\nif c == 1\n\
+                  (mul (ltu $a $a) (select (ltu $a $a) #c 0))\n\n";
+    let branch = "select branch_eq\n(branch (eq $a #c) @l)\n\
+                  BNE ra=$a rb=$a target=@l\n\n";
+    let rules = [inside, branch, TO_SELECT, FROM_SELECT, GREATER, EXCLUSIVE];
+    let rules = [&rules.concat(), PRODUCT, CONSTANT, COPY, &probes()].concat();
+    with(&[], &rules, |model, rules| {
+        let equal =
+            |constant| Tree::operation(Operation::Compare(Comparison::Eq), [register(0), constant]);
+        // Two constants, the branch and the copy.
+        let (_, cycles) = chosen(model, rules, equal(literal(1))).unwrap();
+        assert_eq!(cycles, 4);
+        let compiler = Compiler::new(model, rules).unwrap();
+        assert_like_known(&compiler, &Rc::new(equal(Tree::unknown(0))), "the same");
+    });
+}
+
+/// These all have a last resort in a circle, and it depends on the constant whether they are in
+/// it.
+#[test]
+fn unknown_constants_cost_the_same_as_known_ones() {
+    let [x, y] = [0, 1].map(|number| Rc::new(register(number)));
+    let [zero, one] = [0, 1].map(|number| Rc::new(literal(number)));
+    let unknown = Rc::new(Tree::unknown(0));
+    let geu = Operation::Compare(Comparison::GreaterEqualUnsigned);
+    let shifted = "rewrite shifted\n(select (ltu $a $b) $x #c)\nif c > 2\n\
+                   (add (select (ltu $a $b) $x 0) #c)\n\n";
+    let small = "rewrite small\n(ltu $a #c)\nif c < 4 && c > 0\n(select (ltu $a #c) 1 0)\n\n";
+    let any = "rewrite any\n(select (ltu $a $b) #c 0)\n(ltu $a $b)\n\n";
+    let nested = less(&y, &unknown);
+    for (what, costs, rules, tree) in [
+        (
+            "only the `select` around the branch has the constant",
+            &[][..],
+            &[TURN_BACK, TO_PRODUCT, GREATER_NOT_ZERO, BRANCH_NOT_ZERO][..],
+            choice(&less(&x, &zero), &zero, &unknown),
+        ),
+        (
+            "the same with a way that is only there for some constants",
+            &[],
+            &[
+                small,
+                EXCLUSIVE,
+                GREATER,
+                LESS_NOT_ZERO,
+                FROM_SELECT,
+                BRANCH_NOT_ZERO,
+            ],
+            choice(&less(&x, &one), &unknown, &zero),
+        ),
+        (
+            "the comparison leads back only if the constant is 1",
+            &[],
+            &[
+                TO_SELECT,
+                FROM_SELECT,
+                TO_PRODUCT,
+                GREATER,
+                EXCLUSIVE,
+                PRODUCT,
+            ],
+            choice(&node(geu, &[&x, &y]), &zero, &unknown),
+        ),
+        (
+            "the same without another operation between them",
+            &[],
+            &[FROM_SELECT, any, TO_SELECT, GREATER, EXCLUSIVE],
+            choice(&node(geu, &[&x, &y]), &zero, &unknown),
+        ),
+        (
+            "the same with another comparison inside",
+            &[],
+            &[TO_SELECT, TURN, TO_PRODUCT, GREATER, EXCLUSIVE, PRODUCT],
+            choice(&less(&x, &nested), &unknown, &zero),
+        ),
+        (
+            "a branch that is cheaper than the opposite one",
+            &[("BLTU", 8), ("LUI", 3)],
+            &[FROM_SELECT, TURN, shifted, ADDITION, BRANCH, BRANCH_GREATER],
+            choice(&less(&x, &zero), &one, &unknown),
+        ),
+    ] {
+        for more in ["", COPY] {
+            let rules = [&rules.concat(), more, CONSTANT, &probes()].concat();
+            with(costs, &rules, |model, rules| {
+                let compiler = Compiler::new(model, rules).unwrap();
+                assert_like_known(&compiler, &tree, what);
+            });
+        }
+    }
 }
 
 /// Each rewrite makes the constant smaller by one, and the last operation has instructions.
@@ -726,6 +857,31 @@ fn the_limit_for_rewrites_counts_those_around_an_operation() {
     });
 }
 
+/// Here the rule for the `select` leads to a comparison that needs one rewrite too many. So the
+/// comparison has no way there, and the `select` takes its last resort. Alone, the comparison
+/// has a way, so its own last resort does not count.
+#[test]
+fn the_limit_for_rewrites_leaves_the_last_resort() {
+    let chain = "rewrite less\n(ltu $a #c)\nif c > 1\n(ltu $a #(c - 1))\n\n\
+                 select one\n(ltu $a 1)\nAND rd=$dst ra=$a rb=$a\n\n";
+    let masked = "rewrite masked\n(select (ltu $a $b) $x $y)\n(xor (ltu $a $b) $x)\n\n";
+    let rules = [chain, masked, EXCLUSIVE, CONSTANT, COPY, BRANCH].concat();
+    let [x, y] = [0, 1].map(|number| Rc::new(register(number)));
+    with(&[], &rules, |model, rules| {
+        // The constant, the branch and the copy.
+        for (limit, cycles) in [(20, 2), (21, 3)] {
+            let comparison = less(&x, &Rc::new(literal(limit)));
+            assert_eq!(
+                chosen_with(model, rules, &comparison, &[]),
+                found(&["one"], 1)
+            );
+            let tree = choice(&comparison, &x, &y);
+            let (_, found) = chosen_with(model, rules, &tree, &[]).expect("there is a branch");
+            assert_eq!(found, cycles, "{limit}");
+        }
+    });
+}
+
 /// Every rewrite makes the expression larger, and could go on forever.
 #[test]
 fn growing_expressions_end() {
@@ -764,14 +920,54 @@ fn a_search_with_too_many_steps_has_no_answer() {
         let tree = Rc::new(Tree::operation(SUB, [register(0), register(1)]));
         let is_used = vec![true; rules.rules.len()];
         let answer = compiler.costs(&is_used, &tree, &[], None, everything(0));
-        let reason = "took more than 1000000 steps";
-        assert_no_answer(&compiler, answer, reason);
-        // Only the entry is not decided, and not the whole list.
-        let list = WorkList::new(model, rules).unwrap();
-        let entry = list.entries.iter().find(|entry| entry.name == "`sub`");
-        let entry = entry.unwrap();
-        assert_eq!(entry.state, State::Open);
-        assert!(entry.problem.as_ref().unwrap().contains(reason));
+        let error = assert_only_undecided(&compiler, answer, "took more than 1000000 steps");
+        assert_only_open(model, rules, "`sub`", "`add`", &error);
+    });
+}
+
+/// Every product becomes two others, until the constant is large enough. For each
+/// one, this looks at five operations and tries four rules. Both count as steps.
+#[test]
+fn a_rule_that_is_tried_is_a_step() {
+    for (end, has_answer) in [(100_000, true), (150_000, false)] {
+        let rules = format!(
+            "rewrite two\n(mul $a #c)\nif c < {end}\n\
+             (add (mul $a #(c * 2)) (mul $a #(c * 2 + 1)))\n\n\
+             select one\n(mul $a #c)\nif c >= {end}\nXOR rd=$dst ra=$a rb=$a\n\n{ADDITION}"
+        );
+        with(&[], &rules, |model, rules| {
+            let compiler = Compiler::new(model, rules).unwrap();
+            let is_used = vec![true; rules.rules.len()];
+            let tree = Rc::new(Tree::operation(MUL, [register(0), literal(1)]));
+            let answer = compiler.costs(&is_used, &tree, &[], None, everything(0));
+            assert_eq!(answer.is_ok(), has_answer, "{end}");
+        });
+    }
+}
+
+/// Both orders of the operands have the same registers here, but each one fits for other
+/// constants.
+#[test]
+fn an_order_for_other_constants_is_tried() {
+    let rules = "rewrite shifts\n(xor (shl $a 3) (shl $a 5))\n(sub $a $a)\n\n\
+                 select probe\n(shrs #c #d)\nif c == 3 && d == 5 || c == 5 && d == 3\n\
+                 LUI rd=$dst imm=0\n\n";
+    with(&[], &[rules, SUBTRACTION].concat(), |model, rules| {
+        let compiler = Compiler::new(model, rules).unwrap();
+        let is_used = vec![true; rules.rules.len()];
+        let [c, d] = [0, 1].map(|number| Rc::new(Tree::unknown(number)));
+        let probe = node(SRA, &[&c, &d]);
+        let cases = compiler.costs(&is_used, &probe, &[], None, everything(2));
+        let mut both = cases.unwrap();
+        both.retain(|case| case.cost.is_some());
+        assert_eq!(both.len(), 1);
+        let x = Rc::new(register(0));
+        let [a, b] = [c, d].map(|distance| node(SHL, &[&x, &distance]));
+        let tree = node(Operation::Binary(Binary::Xor), &[&a, &b]);
+        let cases = compiler.costs(&is_used, &tree, &[], None, both.remove(0).path);
+        for case in cases.unwrap() {
+            assert_ne!(case.cost, None, "{:?}", case.path.example());
+        }
     });
 }
 
@@ -862,7 +1058,7 @@ fn hand_written_rules_have_costs_for_their_patterns() {
                 };
                 let path = everything(names.constants.len());
                 let cases = compiler.costs(&is_used, &tree, &[], None, path);
-                let cases = cases.unwrap_or_else(|error| panic!("{name} {}: {error}", rule.name));
+                let cases = cases.unwrap_or_else(|error| panic!("{name} {}: {error:?}", rule.name));
                 let has_way = |case: &Case| case.cost.is_some();
                 assert!(cases.iter().all(has_way), "{name} {}", rule.name);
                 compared += 1;
@@ -902,14 +1098,6 @@ impl Names {
     }
 }
 
-/// There is no answer, which is not the same as no way.
-fn assert_no_answer(compiler: &Compiler, answer: Result<Vec<Case>, String>, wanted: &str) {
-    let error = answer.unwrap_err();
-    assert!(error.contains(wanted), "{error}");
-    let failure = compiler.failure().unwrap();
-    assert_eq!((failure.error, failure.is_late), (error, false));
-}
-
 /// Four products with a quarter of the constant, so one operation can become millions.
 const QUARTER: &str = "rewrite quarter\n(mul $a #c)\nif c > 3 && (c & 3) == 0\n\
                        (add (add (mul $a #(c >> 2)) (mul $a #(c >> 2)))\
@@ -932,20 +1120,45 @@ fn huge_results_need_little_memory() {
     });
 }
 
+/// There is no answer for this reason, and that says nothing about anything else.
+fn assert_only_undecided(
+    compiler: &Compiler,
+    answer: Result<Vec<Case>, NoCosts>,
+    reason: &str,
+) -> String {
+    let NoCosts::Undecided(error) = answer.unwrap_err() else {
+        panic!("another entry can still have an answer");
+    };
+    assert!(error.contains(reason), "{error}");
+    // The list has no answer for any entry if this is one.
+    assert_eq!(compiler.failure(), None);
+    error
+}
+
 /// A cost that is too large is an error, and never a small number.
 #[test]
 fn a_cost_that_is_too_large_has_no_answer() {
-    with(
-        &[("XOR", 100)],
-        &[ADDITION, QUARTER].concat(),
-        |model, rules| {
-            let compiler = Compiler::new(model, rules).unwrap();
-            let tree = Rc::new(Tree::operation(MUL, [register(0), literal(1 << 28)]));
-            let is_used = vec![true; rules.rules.len()];
-            let answer = compiler.costs(&is_used, &tree, &[], None, everything(0));
-            assert_no_answer(&compiler, answer, "cost too much to count");
-        },
-    );
+    let huge = "rewrite huge\n(sub $a $b)\n(mul (xor $a $b) 268435456)\n\n";
+    let exclusive = "select xor\n(xor $a $b)\nXOR rd=$dst ra=$a rb=$b\n\n";
+    let rules = [ADDITION, QUARTER, exclusive, huge].concat();
+    with(&[("XOR", 100)], &rules, |model, rules| {
+        let compiler = Compiler::new(model, rules).unwrap();
+        let tree = Rc::new(Tree::operation(SUB, [register(0), register(1)]));
+        let is_used = vec![true; rules.rules.len()];
+        let answer = compiler.costs(&is_used, &tree, &[], None, everything(0));
+        let error = assert_only_undecided(&compiler, answer, "cost too much to count");
+        assert_only_open(model, rules, "`sub`", "`xor`", &error);
+    });
+}
+
+/// Only the first entry has no answer, for this reason. The second one is covered.
+fn assert_only_open(model: &TargetModel, rules: &RuleSet, open: &str, covered: &str, reason: &str) {
+    let list = WorkList::new(model, rules).unwrap();
+    let entry = |name| list.entries.iter().find(|entry| entry.name == name);
+    assert_eq!(entry(covered).unwrap().state, State::Covered);
+    let entry = entry(open).unwrap();
+    assert_eq!(entry.state, State::Open);
+    assert!(entry.problem.as_ref().unwrap().contains(reason));
 }
 
 const LARGE: &str = "

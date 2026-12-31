@@ -30,7 +30,7 @@ use model::{
 };
 
 pub use crate::paths::{Path, everything};
-pub use cheapest::Case;
+pub use cheapest::{Case, NoCosts};
 use cheapest::{Chosen, Program, Search, Searched};
 pub use used::Used;
 
@@ -884,6 +884,7 @@ impl<'a> Compiler<'a> {
                     true => Program::default(),
                     false => Program::new(tree, shared),
                 },
+                tree.has_unknown(),
                 match free {
                     Free::New { .. } => vec![],
                     Free::Only(registers, _) => registers.clone(),
