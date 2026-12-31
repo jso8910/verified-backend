@@ -1,0 +1,3 @@
+#!/bin/sh
+# A linker that only warns. See `a_warning_of_the_linker_is_an_error`.
+echo 'ld.lld: warning: reason' >&2

@@ -2,8 +2,10 @@
 use std::{
     ffi::OsStr,
     fs,
+    os::unix::process::ExitStatusExt,
     path::{Path, PathBuf},
     process::{Command, Output},
+    time::{Duration, Instant},
 };
 
 use crate::{at, create};
@@ -22,22 +24,37 @@ pub fn run_limited<A: AsRef<OsStr>>(
     arguments: impl IntoIterator<Item = A>,
     seconds: u32,
 ) -> Result<Output, String> {
+    run_until_killed(program, arguments, seconds, 5)
+}
+
+/// Kills a program that goes on for `more` seconds after its time is over.
+fn run_until_killed<A: AsRef<OsStr>>(
+    program: &Path,
+    arguments: impl IntoIterator<Item = A>,
+    seconds: u32,
+    more: u32,
+) -> Result<Output, String> {
     let mut command = Command::new("timeout");
     // Finding the names for LLVM's stack traces takes longer than all the rest.
     command.env("LLVM_DISABLE_SYMBOLIZATION", "1");
     command.args([
-        "--kill-after=5",
+        &format!("--kill-after={more}"),
         &seconds.to_string(),
         "prlimit",
         "--core=0",
     ]);
     command.arg(format!("--data={MEMORY}")).arg(program);
     command.args(arguments);
+    let start = Instant::now();
     let output = command.output().map_err(|error| error.to_string())?;
-    // `timeout` ends with this status only if the time is over.
-    match output.status.code() {
-        Some(124 | 137) => Err(format!("more than {seconds} seconds: {command:?}")),
-        _ => Ok(output),
+    // `timeout` ends with 124 if the time is over. If it has to kill the program, it kills
+    // itself too, and then its status is the same as for a program that something else
+    // killed. Only the time tells them apart.
+    let was_killed = output.status.signal() == Some(9) || output.status.code() == Some(137);
+    let is_late = start.elapsed() >= Duration::from_secs((seconds + more).into());
+    match output.status.code() == Some(124) || was_killed && is_late {
+        true => Err(format!("more than {seconds} seconds: {command:?}")),
+        false => Ok(output),
     }
 }
 
@@ -55,6 +72,17 @@ fn programs_have_limits() {
     let busy = ["--cpu=1", "sh", "-c", "while :; do :; done"];
     let stopped = run_limited(Path::new("prlimit"), busy, 60).unwrap();
     assert_eq!(stopped.status.code(), None);
+}
+
+/// It must be named as one that used up its time, like all others.
+#[test]
+fn a_program_that_ignores_the_end_of_its_time_is_killed() {
+    let script = "trap '' TERM; while :; do sleep 1; done";
+    let error = run_until_killed(Path::new("sh"), ["-c", script], 1, 1).unwrap_err();
+    assert!(error.starts_with("more than 1 seconds") && error.contains("trap"));
+    // This one says itself that something was killed, long before its time is over.
+    let early = run_until_killed(Path::new("sh"), ["-c", "exit 137"], 10, 1).unwrap();
+    assert_eq!(early.status.code(), Some(137));
 }
 
 /// What a tool did.
