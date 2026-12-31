@@ -164,8 +164,11 @@ const char *llvm::@ID@::applyCombineRule(MachineInstr &MI, MachineIRBuilder &B,
     Builder.store(Result);
     MI.eraseFromParent();
   } else {
-    LLT Type = MRI.getType(MI.getOperand(0).getReg());
-    Helper.replaceSingleDefInstWithReg(MI, Builder.build(Result, Type));
+    Register Old = MI.getOperand(0).getReg();
+    // The target of a call already has a register class. The new register takes it over, or
+    // is copied to the old one. `replaceSingleDefInstWithReg` allows neither.
+    Helper.replaceRegWith(MRI, Old, Builder.build(Result, MRI.getType(Old)));
+    MI.eraseFromParent();
   }
   return Combined->From->Name;
 }
