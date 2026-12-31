@@ -56,6 +56,7 @@ Generated targets use only GlobalISel, because its last pass can be replaced alo
 |---|---|
 | Combining rules of the ISA's own | Slower code in some cases. The LLM [will supply them](decisions.md#combining-). |
 | A model of the CPU's timing | LLVM cannot order instructions for speed. |
+| A place in Clang's list of processors that need no frame pointer | Slower and larger code, unless `-fomit-frame-pointer` is given |
 | [Some features of C](unsupported.md#c-features) | An error |
 | [Passing large structures in memory](decisions.md#large-structures-passed-by-value) | A structure of many kilobytes that is passed by value makes the compiler use many gigabytes of memory. |
 | Debug information | A warning. `-g` has no other effect. |

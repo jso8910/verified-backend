@@ -35,8 +35,9 @@ use nix::{
 };
 use programs::{
     ElfFile, Output, Tools, check, compile_file, entries, functions, host_output, in_parallel,
-    is_from_outside, library_files, link, load, measure, options_of, outside, prevent_core_dumps,
-    programs, stem, unseen,
+    is_from_outside, library_files, link, load,
+    measure::{self, OMIT_FRAME_POINTER},
+    options_of, outside, prevent_core_dumps, programs, stem, unseen,
 };
 use rules::RuleSet;
 use sim::{Options, Reason, Simulator};
@@ -745,7 +746,8 @@ impl<'m> Trials<'m> {
         Tools::new(self.compiler.build.join("bin"), triple, folder)
     }
 
-    /// Compiles the functions that programs can call, always at -O2, as our tests do.
+    /// Compiles the functions that programs can call, always at -O2, as our tests do. They are a
+    /// part of the measured programs, so they get the same option.
     fn make(
         &self,
         library: &Path,
@@ -758,7 +760,7 @@ impl<'m> Trials<'m> {
         let options = ["-mllvm".to_owned(), rules];
         let files = library_files(&self.compiler.source)?;
         let compiled = in_parallel(&files, |file| {
-            let options = [&options[0], &options[1], "-O2"];
+            let options = [&options[0], &options[1], "-O2", OMIT_FRAME_POINTER];
             compile_file(&tools, "library-", file, Output::Object, &options)
         });
         let mut made = Made {

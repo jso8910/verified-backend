@@ -6,13 +6,14 @@
 # first one of the library instead, as if the program were a single call to that function.
 # The same object file twice is an error.
 set -eu
-to= rules= level= library= last=
+to= rules= level= library= last= omits=
 while [ $# -gt 0 ]; do
     case $1 in
     -o) to=$2; shift ;;
     -T | -z) shift ;;
     -rules=*) rules=${1#*=} ;;
     -O*) level=$1 ;;
+    -fomit-frame-pointer) omits=yes ;;
     -fail) echo "error: as wanted" >&2; exit 1 ;;
     -killed) kill -KILL $$ ;;
     --from-library) library=yes ;;
@@ -26,6 +27,9 @@ while [ $# -gt 0 ]; do
     shift
 done
 case $(basename "$0") in
-clang) cp "$rules/$level/${last%.c}" "$to" ;;
+clang)
+    if [ -z "$omits" ]; then echo "error: -fomit-frame-pointer is missing" >&2; exit 1; fi
+    cp "$rules/$level/${last%.c}" "$to"
+    ;;
 ld.lld) cp "$last" "$to" ;;
 esac

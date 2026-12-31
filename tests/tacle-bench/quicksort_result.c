@@ -9,9 +9,15 @@ extern struct {
 
 int main(void) {
     int status = program_main();
-    PRINT_ALL(quicksort_strings[0], 681 * 20);
+    /* Through a pointer to the whole array: reading past the end of the first string would be
+       undefined. */
+    PRINT_ALL((const uint8_t *)&quicksort_strings, sizeof quicksort_strings);
+    /* Only these three values are checked, 1000 times. An earlier version was meant to print x, y
+       and z of every vector, but the `i` in PRINT_ALL hid the one of its loop. */
+    unsigned int values[3] = {quicksort_vectors[0].x, quicksort_vectors[1].y,
+                              quicksort_vectors[2].z};
     for (int i = 0; i < 1000; i++) {
-        PRINT_ALL(&quicksort_vectors[i].x, 3);
+        PRINT_ALL(values, 3);
     }
     return status;
 }
