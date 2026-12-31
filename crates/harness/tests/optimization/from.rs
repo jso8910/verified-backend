@@ -497,7 +497,8 @@ fn no_start_beside_a_damaged_log() {
     };
     fs::write(&log, format!("damaged\n{right}")).unwrap();
     let error = start("new").unwrap_err();
-    for part in ["nobody knows whether", "line 1: ", RUN] {
+    let place = format!("{}: line 1: ", log.display());
+    for part in ["nobody knows whether", &*place] {
         assert!(error.contains(part), "{error}");
     }
     let cut = format!("{right}{}", &right[..20]);

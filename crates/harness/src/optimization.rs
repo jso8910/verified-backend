@@ -819,8 +819,9 @@ fn append_new(folder: Result<PathBuf, String>, who: &str, all: &[Contradiction])
 /// The lines of a log. Nobody has to stop for this.
 fn lines_in(folder: &Path) -> Result<Vec<Line>, String> {
     let file = folder.join(log::FILE);
-    let bytes = fs::read(&file).map_err(|error| format!("{}: {error}", file.display()))?;
-    log::parse(log::complete(&bytes))
+    let explain = |error: String| format!("{}: {error}", file.display());
+    let bytes = fs::read(&file).map_err(|error| explain(error.to_string()))?;
+    log::parse(log::complete(&bytes)).map_err(explain)
 }
 
 /// The rules that an optimization starts with, proved again.
