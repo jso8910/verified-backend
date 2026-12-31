@@ -39,7 +39,7 @@ const MISTAKES: [(&str, &str, &str); 12] = [
         "(uintptr_t)d != (uintptr_t)s",
     ),
     (
-        "memmove always goes backward",
+        "memmove copies nothing if the target is before the source",
         "(uintptr_t)d < (uintptr_t)s",
         "false",
     ),
