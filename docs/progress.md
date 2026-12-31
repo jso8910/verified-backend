@@ -141,7 +141,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-Open: [Q307](questions.md#the-first-run-before-the-draw-q307), what a fixed list of programs means for the first full run, and [Q308](questions.md#contradictions-after-a-run-continues-q308), contradicting answers after a run continues. **The draw of the hidden half waits** for [the new programs and memory functions](decisions.md#more-programs-for-the-benchmark), and then for the designer's own message.
+Open: [Q308](questions.md#contradictions-after-a-run-continues-q308), contradicting answers after a run continues, and [Q309](questions.md#register-classes-and-the-trial-compiler-q309), register classes that the trial compiler does not have. **The draw of the hidden half waits** for [the new programs and memory functions](decisions.md#more-programs-for-the-benchmark), and then for the designer's own message.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
@@ -1126,6 +1126,7 @@ In the order in which the designer made them, since this work began:
 - 30 December 2026, passed on by vb-advisor ("both good"): Q302 a, [half of the time limit for checking the cases of a proof](decisions.md#proof-timeouts-), and Q303 a, [the states of the entries after the search in the log](decisions.md#the-breakdown-of-a-run).
 - 30 December 2026, the designer's own message: Q304 a, Q305 a and Q306 a, [tests of a compiler for a marked ISA, and which files need the warning](decisions.md#the-warning).
 - 30 December 2026, passed on by vb-advisor ("yes tell vb the first LLM run may start before the draw"): [the first full run with an LLM may start before the draw](decisions.md#test-programs), with three conditions. This changes the decision that the hidden half is chosen before the first run.
+- 30 December 2026, passed on by vb-advisor ("307 is good"): Q307 a, [the ten new programs may still be ported and measured during the first full run](decisions.md#test-programs), with fixed names and groups. The designer decides about a program that does not work, without knowing results of the run.
 
 ## 5. Merged pull requests
 
