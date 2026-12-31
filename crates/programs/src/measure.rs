@@ -1,6 +1,11 @@
 //! Measures linked programs, and keeps the results: a program whose file did not change does
 //! not run again.
-use std::{collections::BTreeMap, fmt::Debug, sync::Mutex};
+use std::{
+    collections::BTreeMap,
+    fmt::Debug,
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
 
 use isa_abi::Abi;
 use isa_spec::machine::Machine;
@@ -8,10 +13,11 @@ use isa_spec::syntax::ResolvedSyntax;
 use sim::{Options, Simulator};
 use source_hash::Hash;
 
-use crate::check;
+use crate::{check, unseen};
 
 mod compare;
 mod list;
+mod stored;
 
 pub use compare::{Changed, Compared, Comparison, Group, GroupMeans, List, Ratios, Totals};
 pub use list::{LEVELS, Linked, Outcome, Program, Rules};
@@ -61,6 +67,8 @@ pub struct Measure<'a> {
     fixed: String,
     /// Never locked while a program runs.
     results: Mutex<Results>,
+    /// Locked while it is written, so that an older version never replaces a newer one.
+    file: Option<Mutex<PathBuf>>,
 }
 
 impl<'a> Measure<'a> {
@@ -70,6 +78,7 @@ impl<'a> Measure<'a> {
             simulator: Simulator::new(machine, abi)?,
             fixed: fixed(env!("VB_SIMULATOR"), cfg!(debug_assertions), machine, abi),
             results: Mutex::default(),
+            file: None,
         })
     }
 
@@ -87,6 +96,33 @@ impl<'a> Measure<'a> {
             results: Mutex::new(results),
             ..self
         }
+    }
+
+    /// Also keeps the results in a file, one for each run of the harness (Q379), and starts
+    /// with those that are in it. If it cannot be read completely, nothing in it is used, and
+    /// the second value says why. The next [`Self::save`] replaces it.
+    ///
+    /// **Never call this for the hidden half of the benchmark.** The file has the cycles of
+    /// single programs, and these must not exist anywhere before the last run (Q284).
+    pub fn with_file(self, path: &Path) -> Result<(Self, Option<String>), String> {
+        // Otherwise nothing could be written into a protected folder.
+        unseen::comment(path)?;
+        let (results, problem) = match Results::read(path) {
+            Ok(results) => (results, None),
+            Err(error) => (Results::default(), Some(error)),
+        };
+        let file = Some(Mutex::new(path.to_owned()));
+        let measure = Self { file, ..self }.with_results(results);
+        Ok((measure, problem))
+    }
+
+    /// Writes the file of [`Self::with_file`], if there is one. [`Self::compare`] does it.
+    pub fn save(&self) -> Result<(), String> {
+        let Some(file) = &self.file else {
+            return Ok(());
+        };
+        let path = file.lock().unwrap();
+        self.results().write(&path)
     }
 
     pub fn results(&self) -> Results {

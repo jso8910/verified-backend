@@ -114,13 +114,15 @@ impl Measure<'_> {
     /// Measures all programs of the list with both sets of rules. `notes` are for the report,
     /// such as that the compiler for trials can differ from the final one.
     ///
+    /// Saves the results in the file of [`Self::with_file`], if there is one.
+    ///
     /// Fails if a group has no programs, or if two groups have the same name.
     pub fn compare(
         &self,
         list: &List,
         old: &Rules,
         new: &Rules,
-        notes: Vec<String>,
+        mut notes: Vec<String>,
     ) -> Result<Comparison, String> {
         let mut names = BTreeSet::new();
         for group in &list.groups {
@@ -141,7 +143,13 @@ impl Measure<'_> {
 
         let start = Instant::now();
         // One after the other, so that a file that both sets make runs only once.
-        let [old, new] = [old, new].map(|rules| self.programs(&programs, rules));
+        let [old, new] = [old, new].map(|rules| {
+            let outcomes = self.programs(&programs, rules);
+            // The numbers are right without the file.
+            let problem = self.save().err();
+            notes.extend(problem.map(|error| format!("the results are not stored: {error}")));
+            outcomes
+        });
         let time = start.elapsed();
         let compared = programs.iter().zip(groups).zip(old.into_iter().zip(new));
         let compared = compared.map(|((program, group), (old, new))| Compared {

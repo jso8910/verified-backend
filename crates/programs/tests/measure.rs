@@ -14,6 +14,7 @@ use programs::{
         Changed, Comparison, Cost, Group, LEVELS, List, Measure, Program, Ratios, Results, Rules,
         Run, Totals,
     },
+    unseen,
 };
 use sim::Options;
 
@@ -567,7 +568,18 @@ fn only_the_given_half_is_named() {
         others: vec![],
     });
     seen.groups[0].programs[1].clang.push("-fail".to_owned());
-    let compared = compare(&seen, &rules[0], &rules[1]);
+    let stored = place.0.join("stored.txt");
+    let (machine, abi) = rv32im();
+    let measure = Measure::new(&machine, &abi).unwrap();
+    let (measure, problem) = measure.with_file(&stored).unwrap();
+    assert_eq!(problem, None);
+    let compared = measure
+        .compare(&seen, &rules[0], &rules[1], vec![])
+        .unwrap();
+    // Not even the names of the visible half are in the file.
+    let text = fs::read_to_string(&stored).unwrap();
+    let is_allowed = |word: &str| word == "end" || word.chars().all(|c| c.is_ascii_hexdigit());
+    assert!(text.split_whitespace().all(is_allowed), "{text}");
     let report = compared.to_string();
     assert!(
         report.contains("seen-b") && !report.contains("secret"),
@@ -583,4 +595,105 @@ fn only_the_given_half_is_named() {
     // The test would notice it.
     let report = compare(&secret, &rules[0], &rules[1]).to_string();
     assert!(report.contains("secret-group-c") && contains(&files(), "secret-c"));
+}
+
+#[test]
+fn results_survive_in_a_file() {
+    let place = Place::new("stored");
+    let (old, new) = (
+        place.rules("old", &OLD, (10, 100)),
+        place.rules("new", &NEW, (10, 100)),
+    );
+    let file = place.0.join("stored.txt");
+    let (machine, abi) = rv32im();
+    let start = || {
+        let measure = Measure::new(&machine, &abi).unwrap();
+        measure.with_file(&file).unwrap()
+    };
+    let compare = |measure: &Measure| {
+        let compared = measure.compare(&list(), &old, &new, vec![]).unwrap();
+        assert!(compared.failures.is_empty() && compared.notes.is_empty());
+        (compared.ran, compared.totals)
+    };
+    let (measure, problem) = start();
+    assert_eq!(problem, None);
+    let (ran, totals) = compare(&measure);
+    assert!(ran > 0);
+    let text = fs::read_to_string(&file).unwrap();
+    let (measure, problem) = start();
+    assert_eq!((problem, compare(&measure)), (None, (0, totals.clone())));
+    assert_eq!(fs::read_to_string(&file).unwrap(), text);
+    // Nothing else is left beside it.
+    let count = |name: &str| fs::read_dir(place.0.join(name)).unwrap().count();
+    assert_eq!(count(""), ["bin", "old", "new", "stored.txt"].len());
+
+    // Every beginning of the file, a changed number, a missing line, and something else.
+    let line = text.find('\n').unwrap() + 1;
+    let (first, rest) = text.split_at(line);
+    let last = text.rfind("end ").unwrap();
+    let digit = first.len() - 2;
+    let other = if first.as_bytes()[digit] == b'1' {
+        "2"
+    } else {
+        "1"
+    };
+    let changed = format!("{}{other}\n{rest}", &first[..digit]);
+    let more = format!("{text}more\n");
+    for broken in [
+        "",
+        &text[..50],
+        first,
+        &text[..last],
+        &text[..text.len() - 1],
+        rest,
+        &changed,
+        &more,
+    ] {
+        fs::write(&file, broken).unwrap();
+        let (measure, problem) = start();
+        assert!(problem.unwrap().contains("not complete"), "{broken}");
+        assert_eq!(measure.results(), Results::default());
+    }
+    fs::write(&file, [0xff]).unwrap();
+    let (measure, problem) = start();
+    assert!(problem.is_some());
+    assert_eq!(compare(&measure).1, totals);
+    assert_eq!(fs::read_to_string(&file).unwrap(), text);
+
+    // A folder that disappears costs no numbers, but the report says so.
+    let measure = Measure::new(&machine, &abi).unwrap();
+    let (measure, _) = measure
+        .with_file(&place.0.join("missing/stored.txt"))
+        .unwrap();
+    let compared = measure.compare(&list(), &old, &new, vec![]).unwrap();
+    assert_eq!(compared.totals, totals);
+    assert!(
+        compared
+            .to_string()
+            .contains("Note: the results are not stored: ")
+    );
+    let measure = Measure::new(&machine, &abi).unwrap();
+    assert!(measure.with_file(&place.0.join("stored.bin")).is_err());
+}
+
+/// The folder has an invented name of an ISA in its warning.
+#[test]
+fn a_protected_folder_has_a_warning_in_the_file() {
+    let place = Place::new("protected");
+    let folder = place.0.join(unseen::FOLDER);
+    fs::create_dir(&folder).unwrap();
+    let warning = format!("Stop. Toy {}.", unseen::MARK);
+    fs::write(folder.join(unseen::TOP_FILE), format!("> {warning}\n")).unwrap();
+    let (machine, abi) = rv32im();
+    let measure = Measure::new(&machine, &abi).unwrap();
+    assert!(
+        !measure
+            .run(&linked(), Options::steps(1000), None)
+            .was_stored
+    );
+    let file = folder.join("stored.txt");
+    measure.results().write(&file).unwrap();
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(text.starts_with(&format!("# {warning}\n")));
+    assert_eq!(Results::read(&file), Ok(measure.results()));
 }
