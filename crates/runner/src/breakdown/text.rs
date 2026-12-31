@@ -821,6 +821,14 @@ impl<'a> Text<'a> {
                 failures.len()
             ));
         }
+        for (program, line) in &self.run.stopped_programs {
+            let program = self.quote(*line, program);
+            self.say(&format!(
+                "- **`compile` stopped a program at its limit of instructions: {program}.** So \
+                 nobody compared its output. It may be slow, or never end because of a mistake \
+                 in the tool"
+            ));
+        }
     }
 }
 

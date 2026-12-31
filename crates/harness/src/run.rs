@@ -29,11 +29,11 @@ pub use search::SearchSummary;
 use search::{Progress, Usable};
 
 use crate::{
-    compiler::{Compiler, Failed, Trials},
+    compiler::{Compiler, Failed, Trials, run_of},
     instructions::Catalog,
     log::{
-        Contradiction, Event, Limit, Line, Log, Notes, Proof, Questions, Reason, RunnerEvent,
-        StackPointer, milliseconds,
+        CompilerNote, Contradiction, Event, Limit, Line, Log, Notes, Proof, Questions, Reason,
+        RunnerEvent, StackPointer, milliseconds,
     },
     proved::{
         Marked, NotAgain, NotChanged, NotProved, ProvedRule, Rules, View, contradiction,
@@ -161,6 +161,8 @@ enum End {
 
 #[derive(Default)]
 struct History {
+    /// The last version of the rules for which the log has a warning about register classes.
+    warned: Option<u64>,
     /// The entries of each agent.
     agents: BTreeMap<String, BTreeSet<String>>,
     /// By the line of the call.
@@ -835,7 +837,10 @@ impl<'m> Run<'m> {
             return Ok(());
         };
         let rules = self.state()?.rules.clone();
-        match trials.prepare(&set_of(&rules.marked()), rules.version()) {
+        let mut notes = vec![];
+        let prepared = trials.prepare(&set_of(&rules.marked()), rules.version(), &mut notes);
+        self.note_compiler(None, notes)?;
+        match prepared {
             // Agents hear what is wrong with the rules when they call `compile`.
             Ok(()) | Err(Failed::Agent(_)) => Ok(()),
             Err(
@@ -860,7 +865,11 @@ impl<'m> Run<'m> {
                 None => state.rules.clone(),
             }
         };
-        let failed = match trials.compile(&set_of(&rules.marked()), rules.version(), arguments) {
+        let mut notes = vec![];
+        let set = set_of(&rules.marked());
+        let answer = trials.compile(&set, rules.version(), arguments, &mut notes);
+        self.note_compiler(Some(call), notes)?;
+        let failed = match answer {
             Ok(answer) => return Ok(answer),
             Err(failed) => failed,
         };
@@ -902,7 +911,7 @@ impl<'m> Run<'m> {
             .replace("{program}", program)
             .replace("{option}", option);
         // First the log, so that nobody misses it.
-        self.compiler_failed(Some(call), why, Some(format!("{program} at {option}")))?;
+        self.compiler_failed(Some(call), why, Some(run_of(program, level)))?;
         let end = &mut self.locked()?.history.end;
         if end.is_none() {
             *end = Some(End::WrongProgram(reason.clone()));
@@ -917,6 +926,20 @@ impl<'m> Run<'m> {
             Some(End::WrongProgram(reason)) => Some(reason.clone()),
             _ => None,
         }
+    }
+
+    fn note_compiler(&self, call: Option<u64>, notes: Vec<CompilerNote>) -> Result<(), String> {
+        for note in notes {
+            let mut state = self.locked()?;
+            // The compiler is made again when the run continues, with the same rules.
+            if let CompilerNote::UnneededClasses { version, .. } = &note
+                && state.history.warned == Some(*version)
+            {
+                continue;
+            }
+            state.record(self.model, Event::CompilerNoted { call, note })?;
+        }
+        Ok(())
     }
 
     fn compiler_failed(
@@ -1717,6 +1740,10 @@ impl History {
             // The rules could not be written then, and the run went on.
             Event::Changed(_) => self.end = None,
             Event::Finished => self.end = Some(End::Finished),
+            Event::CompilerNoted {
+                note: CompilerNote::UnneededClasses { version, .. },
+                ..
+            } => self.warned = Some(*version),
             // Nobody reads these again during a run, and they are long.
             Event::Runner(RunnerEvent::Message { .. }) => {}
             Event::Runner(event) => self.runner.push(event.clone()),

@@ -131,8 +131,29 @@ pub enum Event {
         /// happened. The run stops then, and can continue later.
         wrong_program: Option<String>,
     },
+    /// `compile` worked, but somebody should look at this after the run. No tool shows it.
+    CompilerNoted {
+        /// The line of the call. None for what happens before the agents start.
+        call: Option<u64>,
+        note: CompilerNote,
+    },
     /// Only the program that starts the agents writes and reads this. No tool shows it.
     Runner(RunnerEvent),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompilerNote {
+    /// This sample program reached the limit of instructions, so nobody compared its output.
+    /// With its options.
+    Stopped(String),
+    /// The compiler of the run has a register class that the final one does not have with
+    /// these rules, so the number of instructions may differ. Once for each set of rules.
+    UnneededClasses {
+        /// Which rules: how often they have changed.
+        version: u64,
+        warning: String,
+    },
 }
 
 /// The numbers of a search. The saved file has the rest.

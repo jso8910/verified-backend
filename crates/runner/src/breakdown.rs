@@ -12,7 +12,10 @@ use std::{
 
 use harness::{
     Group,
-    log::{Event, Line, MovesSp, Questions, Reason, RunnerEvent, SearchChecked, Searched, word},
+    log::{
+        CompilerNote, Event, Line, MovesSp, Questions, Reason, RunnerEvent, SearchChecked,
+        Searched, word,
+    },
     rules_after,
     tools::{self, Call, ProblemKind, ReportProblemArguments},
     work_list,
@@ -107,6 +110,8 @@ struct Reading<'a> {
     reports: Vec<Report<'a>>,
     /// Of `compile`, with their lines.
     compiler_failures: Vec<(u64, &'a str)>,
+    /// The programs that `compile` stopped, with their options and the first line of each.
+    stopped_programs: BTreeMap<&'a str, u64>,
     unknown_proofs: Vec<UnknownProof<'a>>,
     /// The rules of the run that needed steps of the proof helper, in the proof that let them
     /// in or in a repeated one. The steps stay in the log.
@@ -223,6 +228,7 @@ impl<'a> Reading<'a> {
             search: Search::default(),
             reports: vec![],
             compiler_failures: vec![],
+            stopped_programs: BTreeMap::new(),
             unknown_proofs: vec![],
             helped: BTreeSet::new(),
             late_questions: 0,
@@ -373,6 +379,13 @@ impl<'a> Reading<'a> {
                     self.end = End::WrongProgram(line.number, program);
                 }
             }
+            Event::CompilerNoted { note, .. } => match note {
+                CompilerNote::Stopped(program) => {
+                    self.stopped_programs.entry(program).or_insert(line.number);
+                }
+                // Only the log says this.
+                CompilerNote::UnneededClasses { .. } => {}
+            },
             Event::Writing { .. } | Event::Ending => {}
             Event::Finished => self.end = End::Finished,
             Event::Runner(event) => {

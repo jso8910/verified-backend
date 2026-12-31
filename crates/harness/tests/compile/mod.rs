@@ -9,6 +9,7 @@ use std::{
 
 use harness::{
     Compiler,
+    log::CompilerNote,
     tools::{Compiled, FunctionAssembly},
 };
 
@@ -22,6 +23,18 @@ const SUB: &str = "select sub\n  (sub $a $b)\n  SUB rd=$dst rs1=$a rs2=$b";
 const WRONG: &str = "select or\n  (or $a $b)\n  XOR rd=$dst rs1=$a rs2=$b";
 /// The first rule with a pseudo-instruction, so LLVM must be built for it.
 const BRANCH: &str = "select branch_eq\n  (branch (eq $a $b) @l)\n  BEQ rs1=$a rs2=$b target=@l";
+
+/// For Lanai. The operands cannot be the register with the flags, so it needs a class.
+const NE_WITH_FLAGS: &str =
+    "select ne\n  (ne $a $b)\n  SUBS_R rs1=$a rs2=$b rd=r0\n  SCC rd=$dst cond=ne";
+const NE_WITHOUT_FLAGS: &str = "select ne\n  (ne $a $b)\n  XOR_R rs1=$a rs2=$b rd=$t\n  \
+     SUB_R rs1=r0 rs2=$t rd=$n\n  OR_R rs1=$t rs2=$n rd=$s\n  SH_RI rs1=$s imm=-31 rd=$dst";
+
+fn lanai() -> Target {
+    let machine = Box::leak(Box::new(isa_lanai::machine()));
+    let abi = Box::leak(Box::new(isa_lanai::abi::abi()));
+    Box::leak(Box::new(TargetModel::derive(machine, abi).unwrap()))
+}
 
 /// A run in which the agent `a` has all entries, with a stand-in beside it.
 fn with_stand_in(name: &str) -> (Run<'static>, StandIn, PathBuf) {
@@ -81,6 +94,16 @@ fn failures(folder: &Path) -> Vec<(String, Option<String>)> {
             _ => None,
         });
     failures.collect()
+}
+
+fn notes(folder: &Path) -> Vec<CompilerNote> {
+    let notes = lines(folder)
+        .into_iter()
+        .filter_map(|line| match line.event {
+            Event::CompilerNoted { note, .. } => Some(note),
+            _ => None,
+        });
+    notes.collect()
 }
 
 /// Until the condition holds.
@@ -419,6 +442,53 @@ fn stops_a_program_without_an_end() {
     let answer = compiled(&run);
     assert_eq!(answer.instructions, None);
     assert!(answer.stopped.unwrap().contains("20000000"));
+    assert_eq!(failures(&folder), []);
+    // Somebody must look at it after the run.
+    let stopped = CompilerNote::Stopped("crc32 at -O2".into());
+    assert_eq!(notes(&folder), [stopped]);
+}
+
+/// Only the log says that the final compiler may do something else, once for these rules.
+#[test]
+fn a_register_class_that_no_rule_needs_is_in_the_log() {
+    let model = lanai();
+    let folder = folder("compile-classes");
+    let stand_in = StandIn::new(model, &folder.join("stand-in"));
+    let run = start_alone(model, &folder).with_compiler(stand_in.compiler.clone());
+    // The program is one for RV32IM, so nothing runs it.
+    let look = |run: &Run| function(run, json!({ "function": "main", "wait": true }));
+    let old = add(&run, "a", &[NE_WITH_FLAGS]);
+    look(&run);
+    assert_eq!(notes(&folder), []);
+
+    let new = replace(&run, "a", &[&id("ne", &old)], &[NE_WITHOUT_FLAGS]);
+    assert!(new.is_done, "{new:?}");
+    let answer = json!(look(&run)).to_string();
+    assert!(!answer.contains("differ"), "{answer}");
+    look(&run);
+    let versions = || -> Vec<u64> {
+        let versions = notes(&folder).into_iter().map(|note| match note {
+            CompilerNote::UnneededClasses { version, warning } => {
+                assert!(warning.contains("may differ"), "{warning}");
+                version
+            }
+            other => panic!("{other:?}"),
+        });
+        versions.collect()
+    };
+    assert_eq!(versions(), [2]);
+    drop(run);
+    let run = resume(model, &folder).with_compiler(stand_in.compiler.clone());
+    look(&run);
+    assert_eq!(versions(), [2]);
+    // These are other rules, which do not need it either.
+    add(
+        &run,
+        "a",
+        &["select sub\n  (sub $a $b)\n  SUB_R rs1=$a rs2=$b rd=$dst"],
+    );
+    look(&run);
+    assert_eq!(versions(), [2, 3]);
     assert_eq!(failures(&folder), []);
 }
 

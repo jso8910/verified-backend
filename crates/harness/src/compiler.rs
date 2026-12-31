@@ -37,7 +37,10 @@ use programs::{
 use rules::RuleSet;
 use sim::{Options, Reason, Simulator};
 
-use crate::tools::{Answer, Building, CompileArguments, Compiled, FunctionAssembly, Level};
+use crate::{
+    log::CompilerNote,
+    tools::{Answer, Building, CompileArguments, Compiled, FunctionAssembly, Level},
+};
 
 /// A program that runs longer is stopped.
 const MOST_INSTRUCTIONS: u64 = 20_000_000;
@@ -279,12 +282,14 @@ impl<'m> Trials<'m> {
         }
     }
 
-    /// `rules` are all rules of the run, and `version` changes with them.
+    /// `rules` are all rules of the run, and `version` changes with them. `notes` gets what
+    /// the log should say, also if this fails.
     pub fn compile(
         &self,
         rules: &RuleSet,
         version: u64,
         arguments: &CompileArguments,
+        notes: &mut Vec<CompilerNote>,
     ) -> Result<Answer, Failed> {
         let file = find(&arguments.program)?;
         let wait = if arguments.wait { WAIT } else { Duration::ZERO };
@@ -292,9 +297,16 @@ impl<'m> Trials<'m> {
         loop {
             let building = match self.work_unless_busy() {
                 Some(mut work) => {
-                    if self.is_ready(&mut work, rules, version)? {
+                    if self.is_ready(&mut work, rules, version, notes)? {
                         let _busy = Busy::new(&self.is_busy);
-                        return self.program(&mut work, &file, arguments);
+                        let answer = self.program(&mut work, &file, arguments);
+                        if let Ok(Answer::Compiled(compiled)) = &answer
+                            && compiled.stopped.is_some()
+                        {
+                            let program = run_of(&compiled.program, compiled.level);
+                            notes.push(CompilerNote::Stopped(program));
+                        }
+                        return answer;
                     }
                     Building::new()
                 }
@@ -327,8 +339,14 @@ impl<'m> Trials<'m> {
     }
 
     /// Starts a build if these rules need one, so that agents seldom wait for it.
-    pub fn prepare(&self, rules: &RuleSet, version: u64) -> Result<(), Failed> {
-        self.is_ready(&mut self.work(), rules, version).map(|_| ())
+    pub fn prepare(
+        &self,
+        rules: &RuleSet,
+        version: u64,
+        notes: &mut Vec<CompilerNote>,
+    ) -> Result<(), Failed> {
+        let is_ready = self.is_ready(&mut self.work(), rules, version, notes);
+        is_ready.map(|_| ())
     }
 
     /// Deletes the build of LLVM, after the run has ended for good. The generated files and
@@ -397,7 +415,13 @@ impl<'m> Trials<'m> {
 
     /// Prepares everything that all programs need with these rules. If LLVM must be built
     /// for that, starts it, and returns false until it has ended.
-    fn is_ready(&self, work: &mut Work, rules: &RuleSet, version: u64) -> Result<bool, Failed> {
+    fn is_ready(
+        &self,
+        work: &mut Work,
+        rules: &RuleSet,
+        version: u64,
+        notes: &mut Vec<CompilerNote>,
+    ) -> Result<bool, Failed> {
         if !self.end_build(work)? {
             return Ok(false);
         }
@@ -438,6 +462,9 @@ impl<'m> Trials<'m> {
             work.made = None;
             match trial::build(&target, &directory, &self.compiler.build, &library)? {
                 Outcome::Library(library) => {
+                    if let Some(warning) = target.warning() {
+                        notes.push(CompilerNote::UnneededClasses { version, warning });
+                    }
                     work.made = Some(self.make(library.path(), version)?);
                     return Ok(true);
                 }
@@ -624,6 +651,11 @@ impl<'m> Trials<'m> {
         check(&exit, Some(&expected)).map_err(wrong)?;
         Ok(Some(exit.steps))
     }
+}
+
+/// How the log names a program with its options.
+pub fn run_of(program: &str, level: Level) -> String {
+    format!("{program} at {}", level.option())
 }
 
 /// The sample program with this name. Any other name gets the same answer, before anything
