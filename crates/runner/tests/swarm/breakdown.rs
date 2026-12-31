@@ -613,6 +613,11 @@ fn a_wait_for_a_limit_counts_although_the_run_stopped_during_it() {
     let both = first + (end - continued);
     assert_eq!(waited(&lines), format!("{both}.0 s"));
 
+    // The same wait without a stop. After `continued`, the runner began again.
+    let whole = [&lines[..stop], &lines[continued + 2..]].concat();
+    let wait = place(&whole, "unpaused") - pause;
+    assert_eq!(waited(&whole), format!("{wait}.0 s"));
+
     // The program was killed, so no line says that it stopped.
     let killed = [&lines[..stop], &lines[stopped..]].concat();
     let both = (stop - 1 - pause) + (end - continued);
@@ -647,6 +652,81 @@ fn only_the_proofs_of_a_rule_of_the_run_say_whether_it_needed_the_helper() {
     };
     has(&helped(false), &["needed the proof helper: 0\n"]);
     has(&helped(true), &["needed the proof helper: 1\n"]);
+}
+
+/// One was refused, and another one replaced the other one.
+#[test]
+fn a_rule_that_is_not_in_the_run_did_not_need_the_helper() {
+    let test = Test::new("breakdown_no_helper", 2);
+    let toymin = model("toymin");
+    let run = harness::Run::start(toymin, &test.folder, RUN, test.harness.clone()).unwrap();
+    run.assign("agent", &test.entries).unwrap();
+    let rule = |name: &str, operation: &str| {
+        let text = format!("select {name}\n  ({operation} $a $b)\n  ADD rd=$dst ra=$a rb=$b");
+        json!({ "rules": text })
+    };
+    let submit = |rule| run.call_json("agent", "submit_rule", &rule);
+    let _ = submit(rule("refused", "sub"));
+    submit(rule("replaced", "add")).unwrap();
+    let changed = test.lines().into_iter().find_map(|line| match line.event {
+        Event::Changed(change) => Some(change.call()),
+        _ => None,
+    });
+    let mut last = rule("last", "add");
+    last["replaces"] = json!([{ "number": changed.unwrap(), "name": "replaced" }]);
+    submit(last).unwrap();
+    drop(run);
+    let log = edited(&test.log(), |line| {
+        let proofs = line.pointer_mut("/event/answered/proofs");
+        for proof in proofs.and_then(Value::as_array_mut).into_iter().flatten() {
+            if proof["rule"] != "last" {
+                proof["hidden_steps"] = json!(["a step"]);
+            }
+        }
+    });
+    assert_eq!(log.matches("a step").count(), 2);
+    let text = of(&log).unwrap();
+    has(
+        &text,
+        &[
+            "- Submissions: 3, and 2 of them were accepted. Together they added 2 rules, and 1 are \
+             left",
+            "needed the proof helper: 0\n",
+        ],
+    );
+}
+
+/// The log has tokens only for each agent, so nobody knows which entry they were for.
+#[test]
+fn tokens_of_an_agent_with_entries_of_several_rows_are_shared() {
+    let mut test = Test::new("breakdown_shared", 2);
+    test.settings.open.group_size = 2;
+    test.step(FIRST, 0, &[submit("add"), finished("done")].concat());
+    test.start().unwrap();
+    // The runner gives an agent only one kind, so the test changes one entry in the log.
+    let log = edited(&test.log(), |line| {
+        if let Some(groups) = line.pointer_mut("/event/runner/round/groups")
+            && groups[0].as_array().unwrap().len() == 2
+        {
+            groups[0][1] = json!("`eq`");
+        }
+    });
+    assert!(log.contains("[\"`add`\",\"`eq`\"]"));
+    let spent = |text: &str| {
+        let line = text.lines().find_map(|line| line.strip_prefix("- Used: "));
+        line.unwrap().split(' ').next().unwrap().to_owned()
+    };
+    // Only the first round, in which the agent had both.
+    let first: Vec<_> = log
+        .lines()
+        .take_while(|line| !line.contains("round2-"))
+        .collect();
+    let text = of(&(first.join("\n") + "\n")).unwrap();
+    let shared = format!("0, and {} together with others", spent(&text));
+    for name in ["arithmetic", "comparisons and branches"] {
+        assert_eq!(row(&text, name)[5], shared, "{name}");
+    }
+    assert_eq!(row(&text, "the rest")[5], "0");
 }
 
 #[test]

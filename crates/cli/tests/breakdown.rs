@@ -287,6 +287,38 @@ fn the_error_for_an_unknown_isa_names_no_program() {
     }
 }
 
+/// The start of a runner with these settings.
+fn began(options: serde_json::Value) -> RunnerEvent {
+    RunnerEvent::Began {
+        version: "1".into(),
+        model: "a-model".into(),
+        cache: "5m".into(),
+        variables: vec![],
+        settings: Some(RunnerSettings {
+            budget: 1000.0,
+            previous_budget: None,
+            options,
+        }),
+    }
+}
+
+/// The names of settings come from the tool, so nothing withholds them. Only the last check
+/// of the whole text notices one that names a program.
+#[test]
+fn nothing_is_printed_if_a_name_gets_in_at_an_unexpected_place() {
+    for (name, key, is_shown) in [("good-key", "fast", true), ("bad-key", "crc32", false)] {
+        let folder = run_with(name, &[]);
+        let settings = Settings::new(Duration::from_secs(60));
+        let model = toymin();
+        let run = Run::resume(&model, &folder, "run", settings).unwrap();
+        run.record_runner(began(json!({ key: 1 }))).unwrap();
+        drop(run);
+        let (text, is_done) = breakdown(&folder, &["run"]);
+        assert_eq!(is_done, is_shown, "{key}");
+        assert_eq!(text.is_empty(), !is_shown, "{key}: {text}");
+    }
+}
+
 /// The settings are printed as JSON, and a reason can have a part of a message in JSON.
 #[test]
 fn a_name_after_an_escaped_line_break_is_withheld() {
@@ -294,19 +326,7 @@ fn a_name_after_an_escaped_line_break_is_withheld() {
     let model = toymin();
     let settings = Settings::new(Duration::from_secs(60));
     let run = Run::resume(&model, &folder, "run", settings).unwrap();
-    let options = json!({ "option": "slow in\ncrc32", "other": "fast" });
-    let settings = RunnerSettings {
-        budget: 1000.0,
-        previous_budget: None,
-        options,
-    };
-    let began = RunnerEvent::Began {
-        version: "1".into(),
-        model: "a-model".into(),
-        cache: "5m".into(),
-        variables: vec![],
-        settings: Some(settings),
-    };
+    let began = began(json!({ "option": "slow in\ncrc32", "other": "fast" }));
     let message = json!({ "text": "slow in\ncrc32" }).to_string();
     let failed = RunnerEvent::Failed {
         agent: "agent".into(),
