@@ -14,8 +14,11 @@ use proofs::store_contradictions;
 use prover::STACK_POINTER_LIMIT;
 use rules::{
     Rule, RuleSet,
-    test::{About, Failure},
-    work_list::NoList,
+    test::{
+        About, Failure,
+        given::{self, Values},
+    },
+    work_list::{Instruction, NoList},
 };
 use serde_json::Value;
 
@@ -27,9 +30,14 @@ use crate::{
         CompilerNote, Contradiction, Event, Limit, Line, Log, Notes, Proof, Questions, Reason,
         RunnerEvent, StackPointer, Verdict, milliseconds,
     },
-    proved::{Marked, NotAgain, NotProved, ProvedRule, Rules, contradiction, only_selection},
+    proved::{
+        Marked, NotAgain, NotProved, ProvedRule, Rules, contradiction, only_selection, prove,
+    },
     review::no_list,
-    tools::{self, Answer, Call, CheckArguments, SubmitRuleArguments},
+    tools::{
+        self, Answer, Call, CheckArguments, Checked, FindInstructionsArguments, GivenNumber, Ran,
+        RuleResult, RunArguments, SubmitRuleArguments,
+    },
 };
 
 /// Where the logs of all runs are: `$VB_RUNS`, or a folder beside LLVM.
@@ -589,7 +597,7 @@ impl<'m, H: Harness> Shared<'m, H> {
     }
 
     /// Asks whether a rule may move the stack pointer.
-    pub(crate) fn mark(
+    fn mark(
         &self,
         rule: &(String, Rule),
         questions: &mut Vec<StackPointer>,
@@ -743,6 +751,112 @@ impl<'m, H: Harness> Shared<'m, H> {
             true => Ok(marked),
             false => Err(problems),
         })
+    }
+
+    pub(crate) fn find(
+        &self,
+        wanted: &FindInstructionsArguments,
+        instructions: &[Instruction],
+    ) -> Result<Answer, String> {
+        let most = self.settings.full_matches;
+        let found = self.catalog.find(wanted, instructions, most)?;
+        Ok(Answer::Instructions(found))
+    }
+
+    pub(crate) fn check(&self, text: &str, notes: &mut Notes) -> Result<Answer, String> {
+        let rules = self.read(text, notes).map_err(|(_, error)| error)?;
+        let Questions {
+            proofs,
+            stack_pointer,
+        } = &mut notes.questions;
+        let results = self.prove_all(&rules, proofs, |index| {
+            let start = Instant::now();
+            Ok(match self.mark(&rules[index], stack_pointer)? {
+                Ok(marked) => prove(&marked, self.settings.proof_limit),
+                Err(why) => {
+                    let proof =
+                        Proof::since(start, &rules[index].1, &rules[index].0, String::new());
+                    (Err(why), proof)
+                }
+            })
+        })?;
+        Ok(Answer::Check(Checked {
+            rules: self.results_of(&rules, proofs, &results),
+            not_checked: "This tool cannot yet compare instructions with other instructions.",
+        }))
+    }
+
+    /// Runs instructions on the values of the agent. This asks no solver and makes no rule.
+    pub(crate) fn run_given(
+        &self,
+        arguments: &RunArguments,
+        notes: &mut Notes,
+    ) -> Result<Answer, String> {
+        let steps = given::read(self.model, &arguments.instructions)?;
+        let most = self.settings.run_instructions;
+        if steps.len() > most {
+            notes.limit = Some(Limit::RunInstructions);
+            return Err(format!(
+                "there are {} instructions, and at most {most} are allowed",
+                steps.len()
+            ));
+        }
+        let mut values = Values::default();
+        for (name, value) in &arguments.values {
+            let value = value.read().map_err(|error| format!("`{name}`: {error}"))?;
+            values.add(self.model, name, value)?;
+        }
+        for (address, bytes) in &arguments.memory {
+            let address = GivenNumber::Text(address.clone()).read()?;
+            let address = u32::try_from(address).map_err(|_| "an address cannot be negative")?;
+            values.add_memory(address, bytes)?;
+        }
+        let steps = given::run(self.model, &steps, &values)?;
+        let length: usize = steps.iter().map(|line| line.chars().count()).sum();
+        let most = self.settings.shown_characters;
+        if length > most {
+            return Err(format!(
+                "the answer would have {length} characters, and at most {most} are allowed. Give \
+                 shorter names"
+            ));
+        }
+        Ok(Answer::Ran(Ran { steps }))
+    }
+
+    /// What an agent may know about these proofs, in the same order. All are about some of
+    /// `rules`.
+    pub(crate) fn results_of(
+        &self,
+        rules: &[(String, Rule)],
+        proofs: &[Proof],
+        results: &[Result<ProvedRule, NotProved>],
+    ) -> Vec<RuleResult> {
+        let cost = |proof: &Proof| {
+            let (_, rule) = rules
+                .iter()
+                .find(|(text, _)| proof.text.as_ref() == Some(text))?;
+            self.catalog.costs.of_rule(rule)
+        };
+        let results = proofs
+            .iter()
+            .zip(results)
+            .map(|(proof, result)| RuleResult {
+                name: proof.rule.clone(),
+                is_proved: result.is_ok(),
+                cost: cost(proof),
+                problem: result.as_ref().err().cloned(),
+                note: (result.is_ok() && !proof.hidden_steps.is_empty())
+                    .then_some("proved, with additional steps that you cannot see"),
+                random_inputs: proof
+                    .only_near
+                    .as_ref()
+                    .map(|text| format!("{text}. This is no error. The proof decides.")),
+                stack_pointer: result
+                    .as_ref()
+                    .ok()
+                    .and_then(|rule| rule.marked().stack_pointer()),
+            });
+        results.collect()
     }
 }
 

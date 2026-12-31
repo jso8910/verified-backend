@@ -3,7 +3,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
     sync::{Arc, Mutex, OnceLock},
-    time::Instant,
 };
 
 use emit::Files;
@@ -11,7 +10,6 @@ use model::TargetModel;
 use proofs::{Origin, ProofFile, Versions};
 use rules::{
     Rule, RuleSet,
-    test::given::{self, Values},
     work_list::{Section, State as EntryState, WorkList},
 };
 use serde::Serialize;
@@ -26,15 +24,14 @@ pub use crate::shared::{LargerRules, Settings};
 
 use crate::{
     compiler::{Compiler, Failed, Trials, run_of},
-    log::{CompilerNote, Event, Limit, Notes, Proof, Questions, Reason},
+    log::{CompilerNote, Event, Notes, Reason},
     proved::{Marked, NotChanged, NotProved, ProvedRule, Rules, View, preview, prove, set_of},
     review::{differences, endless, missing, objections, review},
     shared::{End, Harness, Shared, State, Step, files_of, proofs_in, write_whole},
     tools::{
-        Answer, Attempt, Building, Call, Changed, CheckArguments, Checked, CompileArguments,
-        CurrentRule, EntryDetails, FindInstructionsArguments, ForOthers, GivenNumber, Level,
-        Overview, ProblemKind, Ran, ReportProblemArguments, Reported, RuleId, RuleResult,
-        RuleWarning, RunArguments, WorkListArguments,
+        Answer, Attempt, Building, Call, Changed, CheckArguments, CompileArguments, CurrentRule,
+        EntryDetails, ForOthers, Level, Overview, ProblemKind, ReportProblemArguments, Reported,
+        RuleId, RuleWarning, WorkListArguments,
     },
 };
 
@@ -108,7 +105,10 @@ impl Harness for Selection {
     ) -> Result<Answer, String> {
         match call {
             Call::WorkList(arguments) => run.show(agent, arguments),
-            Call::FindInstructions(arguments) => run.find(&arguments),
+            Call::FindInstructions(arguments) => {
+                let list = run.work_list()?;
+                run.find(&arguments, &list.instructions)
+            }
             Call::Check(arguments) => match arguments {
                 CheckArguments {
                     rules: Some(rules),
@@ -335,69 +335,6 @@ impl<'m> Run<'m> {
             missing: missing.into_iter().cloned().collect(),
             warnings: warnings_of(&state.own.list, |name| state.rules.number_of(name)),
         }))
-    }
-
-    fn find(&self, wanted: &FindInstructionsArguments) -> Result<Answer, String> {
-        let list = self.state()?.own.list.clone();
-        let most = self.settings.full_matches;
-        let found = self.catalog.find(wanted, &list.instructions, most)?;
-        Ok(Answer::Instructions(found))
-    }
-
-    fn check(&self, text: &str, notes: &mut Notes) -> Result<Answer, String> {
-        let rules = self.read(text, notes).map_err(|(_, error)| error)?;
-        let Questions {
-            proofs,
-            stack_pointer,
-        } = &mut notes.questions;
-        let results = self.prove_all(&rules, proofs, |index| {
-            let start = Instant::now();
-            Ok(match self.mark(&rules[index], stack_pointer)? {
-                Ok(marked) => prove(&marked, self.settings.proof_limit),
-                Err(why) => {
-                    let proof =
-                        Proof::since(start, &rules[index].1, &rules[index].0, String::new());
-                    (Err(why), proof)
-                }
-            })
-        })?;
-        Ok(Answer::Check(Checked {
-            rules: self.results_of(&rules, proofs, &results),
-            not_checked: "This tool cannot yet compare instructions with other instructions.",
-        }))
-    }
-
-    /// Runs instructions on the values of the agent. This asks no solver and makes no rule.
-    fn run_given(&self, arguments: &RunArguments, notes: &mut Notes) -> Result<Answer, String> {
-        let steps = given::read(self.model, &arguments.instructions)?;
-        let most = self.settings.run_instructions;
-        if steps.len() > most {
-            notes.limit = Some(Limit::RunInstructions);
-            return Err(format!(
-                "there are {} instructions, and at most {most} are allowed",
-                steps.len()
-            ));
-        }
-        let mut values = Values::default();
-        for (name, value) in &arguments.values {
-            let value = value.read().map_err(|error| format!("`{name}`: {error}"))?;
-            values.add(self.model, name, value)?;
-        }
-        for (address, bytes) in &arguments.memory {
-            let address = GivenNumber::Text(address.clone()).read()?;
-            let address = u32::try_from(address).map_err(|_| "an address cannot be negative")?;
-            values.add_memory(address, bytes)?;
-        }
-        let steps = given::run(self.model, &steps, &values)?;
-        let length: usize = steps.iter().map(|line| line.chars().count()).sum();
-        let most = self.settings.shown_characters;
-        if length > most {
-            return Err(format!(
-                "the answer would have {length} characters, and at most {most} are allowed. Give \
-                 shorter names"
-            ));
-        }
-        Ok(Answer::Ran(Ran { steps }))
     }
 
     /// Lets agents use `compile`. Its files are in a folder beside the log.
@@ -912,42 +849,6 @@ impl<'m> Run<'m> {
         Ok(Answer::Report(Reported { number }))
     }
 
-    /// What an agent may know about these proofs, in the same order. All are about some of
-    /// `rules`.
-    fn results_of(
-        &self,
-        rules: &[(String, Rule)],
-        proofs: &[Proof],
-        results: &[Result<ProvedRule, NotProved>],
-    ) -> Vec<RuleResult> {
-        let cost = |proof: &Proof| {
-            let (_, rule) = rules
-                .iter()
-                .find(|(text, _)| proof.text.as_ref() == Some(text))?;
-            self.catalog.costs.of_rule(rule)
-        };
-        let results = proofs
-            .iter()
-            .zip(results)
-            .map(|(proof, result)| RuleResult {
-                name: proof.rule.clone(),
-                is_proved: result.is_ok(),
-                cost: cost(proof),
-                problem: result.as_ref().err().cloned(),
-                note: (result.is_ok() && !proof.hidden_steps.is_empty())
-                    .then_some("proved, with additional steps that you cannot see"),
-                random_inputs: proof
-                    .only_near
-                    .as_ref()
-                    .map(|text| format!("{text}. This is no error. The proof decides.")),
-                stack_pointer: result
-                    .as_ref()
-                    .ok()
-                    .and_then(|rule| rule.marked().stack_pointer()),
-            });
-        results.collect()
-    }
-
     /// The answer to a submission that changes nothing because of these results. `names` says
     /// which names are taken, besides.
     fn not_every_rule(
@@ -1132,7 +1033,7 @@ mod tests {
     use super::*;
     use crate::{
         common::{LIMIT, folder, model, versions},
-        log::{Log, RunnerEvent},
+        log::{Log, Proof, RunnerEvent},
         shared::{HAS_ENDED, Running},
         times::time_in,
     };
