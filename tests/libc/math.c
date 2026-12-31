@@ -74,6 +74,11 @@ double sqrt(double x) {
     return from_bits(((uint64_t)(exponent / 2 + BIAS) << FRACTION) + (root - one));
 }
 
+/* Rounding twice is right here: a double has more than twice the bits of a float. */
+float sqrtf(float x) {
+    return (float)sqrt(x);
+}
+
 /* For positive numbers, and only right to about 12 digits. */
 double pow(double x, double y) {
     const double ln2 = 0.6931471805599453;

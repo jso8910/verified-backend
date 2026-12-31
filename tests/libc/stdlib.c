@@ -1,3 +1,4 @@
+#include <ctype.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -19,6 +20,20 @@ void abort(void) {
 
 int abs(int x) {
     return x < 0 ? -x : x;
+}
+
+int atoi(const char *s) {
+    while (isspace((unsigned char)*s)) {
+        s++;
+    }
+    int is_negative = *s == '-';
+    s += is_negative || *s == '+';
+    /* The lowest number has no positive one. */
+    int value = 0;
+    for (; isdigit((unsigned char)*s); s++) {
+        value = value * 10 - (*s - '0');
+    }
+    return is_negative ? value : -value;
 }
 
 /* Memory is never used again. The programs are too short to need it. */
