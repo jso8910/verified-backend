@@ -206,7 +206,7 @@ fn a_breakdown_says_that_a_run_was_stopped_and_continued() {
 /// The worst one is the first, in one line and in the several lines of an old log.
 #[test]
 fn a_breakdown_names_the_first_contradiction() {
-    let mut test = Test::new("breakdown_contradiction", 1);
+    let test = Test::new("breakdown_contradiction", 1);
     test.step(FIRST, 0, &[submit("add"), finished("done")].concat());
     test.start().unwrap();
     let log = test.log();
