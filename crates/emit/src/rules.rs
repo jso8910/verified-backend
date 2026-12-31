@@ -136,6 +136,7 @@ pub(crate) fn definitions(descriptions: &[Description]) -> String {
 pub fn emit(
     model: &TargetModel,
     rule_set: Option<&RuleSet>,
+    combines: &[Rule],
     pseudos: &RulePseudos,
     note: &str,
     (includes, table): (&str, &str),
@@ -153,7 +154,7 @@ pub fn emit(
             ("TABLE", table),
         ],
     );
-    emit_inc(model, rule_set, pseudos, note)
+    emit_inc(model, rule_set, combines, pseudos, note)
 }
 
 /// How `Rules.td` and `Rules.inc` number the parts of a rule.
@@ -510,6 +511,7 @@ fn describe_rule(
 fn emit_inc(
     model: &TargetModel,
     rule_set: Option<&RuleSet>,
+    combines: &[Rule],
     pseudos: &RulePseudos,
     note: &str,
 ) -> Result<String, String> {
@@ -521,6 +523,13 @@ fn emit_inc(
         rows.push(row.map_err(|error| format!("rule `{}`: {error}", rule.name))?);
     }
     let rows = arrays.add("Rule", rows);
+    let mut combining = vec![];
+    for rule in combines {
+        // They cost what LLVM makes of the result, which nobody knows here.
+        let row = emit_rule(model, rule, &UNKNOWN_COST, None, &mut arrays);
+        combining.push(row.map_err(|error| format!("rule `{}`: {error}", rule.name))?);
+    }
+    let combining = arrays.add("Rule", combining);
     let lines = note.lines().map(|line| {
         format!(
             "// {line}
@@ -532,7 +541,7 @@ fn emit_inc(
         warning.push('\n');
     }
 
-    let (mut info, mut by_operation) = (vec![], vec![]);
+    let (mut info, mut by_operation, mut combines_by_operation) = (vec![], vec![], vec![]);
     for (_, operation, _) in OPERATIONS {
         let opposite = match operation {
             Operation::Compare(comparison) => Operation::Compare(comparison.opposite()),
@@ -547,6 +556,8 @@ fn emit_inc(
         ));
         let indexes = (0..rules.len()).filter(|&index| rules[index].1.serves(operation));
         by_operation.push(arrays.add("uint16_t", indexes.map(|index| index.to_string())));
+        let indexes = (0..combines.len()).filter(|&index| combines[index].serves(operation));
+        combines_by_operation.push(arrays.add("uint16_t", indexes.map(|index| index.to_string())));
     }
     let opcodes = OPERATIONS.iter().filter_map(|(_, operation, opcode)| {
         let name = operation_name(*operation);
@@ -559,13 +570,27 @@ fn emit_inc(
          constexpr std::pair<unsigned, RuleOp> Opcodes[] = {{\n    {}}};\n\n\
          // The best rule is first.\n\
          constexpr ArrayRef<Rule> Rules = {rows};\n\
-         constexpr ArrayRef<uint16_t> RulesByOperation[] = {{{}}};\n",
+         constexpr ArrayRef<uint16_t> RulesByOperation[] = {{{}}};\n\n\
+         // The `combine` rules, in the order of the rule file.\n\
+         constexpr ArrayRef<Rule> Combines = {combining};\n\
+         constexpr ArrayRef<uint16_t> CombinesByOperation[] = {{{}}};\n",
         arrays.definitions,
         info.join(",\n    "),
         opcodes.collect::<Vec<_>>().join(",\n    "),
         by_operation.join(", "),
+        combines_by_operation.join(", "),
     ))
 }
+
+const UNKNOWN_COST: RuleCost = RuleCost {
+    covered: Reverse(0),
+    fixed: Reverse(0),
+    is_rewrite: true,
+    cycles: 0,
+    registers: 0,
+    bytes: 0,
+    flags: 0,
+};
 
 /// The numbers in the order of `RuleCost` in `Rules.h`. The table has `IsRewrite` already.
 fn emit_cost(cost: &RuleCost) -> String {
@@ -614,9 +639,10 @@ fn emit_rule(
     }
     let steps = arrays.add("RuleStep", steps);
     let (is_rewrite, replacement) = match &rule.action {
-        Action::Rewrite(node) => (true, emit_tree(model, node, &layout, arrays)?),
+        Action::Rewrite(node) | Action::Combine(node) => {
+            (true, emit_tree(model, node, &layout, arrays)?)
+        }
         Action::Select(_) => (false, "{}".into()),
-        Action::Combine(_) => unreachable!("`RuleSet::by_priority` refuses them"),
     };
     let (opcode, bytes) = pseudo.map_or(("0", 0), |pseudo| (&pseudo.opcode, pseudo.bytes));
     let into = match rule.into {

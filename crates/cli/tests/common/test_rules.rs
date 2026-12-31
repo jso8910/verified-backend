@@ -59,6 +59,76 @@ select test_branch_register_ne
   BNE target=@l
 ";
 
+/// `combine` rules that are right.
+pub const RIGHT_COMBINES: &str = "
+combine select_to_mask
+  (select (ne $c 0) $a $b)
+  (xor $b (and (xor $a $b) (sub 0 (ne $c 0))))
+
+; Right, because the result of a shift by 32 or more is undefined.
+combine masked_shift
+  (xor (shl $a $b) (and $c $d))
+  (xor (shl $a (and $b 31)) (and $c $d))
+
+; These two lead back to each other.
+combine circle_forth
+  (xor $a $b)
+  (sub (or $a $b) (and $a $b))
+
+combine circle_back
+  (sub (or $a $b) (and $a $b))
+  (xor $a $b)
+
+combine growing
+  (and $a $b)
+  (and (and $a $b) $b)
+
+; LLVM's own rule makes an addition of it again.
+combine against_llvm
+  (add $a #c)
+  if c < 0 && c != -0x80000000
+  (sub $a #(0 - c))
+
+combine saturating_by_0
+  (shlsatu $a 0)
+  $a
+";
+
+/// `combine` rules that are wrong, so that the result shows where they apply, and with which
+/// values.
+const WRONG_COMBINES: &str = "
+combine wrong_order
+  (sub (xor $a $b) $c)
+  (add (xor $a $c) $b)
+
+combine wrong_twice
+  (add (xor $a $b) $a)
+  (sub $a $b)
+
+combine wrong_offset
+  (add $a 8)
+  (add $a 12)
+
+combine wrong_base
+  (xor (add $a 8) $b)
+  (xor $a $b)
+";
+
+/// Wrong `combine` rules for an `xor` with a constant, which replace it by a number. So the
+/// result of a program is the number that the compiler calculates.
+const NUMBERS: [(&str, &str); 6] = [
+    ("c > 5 && c <= 0x7fffffff", "c + 1"),
+    ("c < 0", "c + 0x100000000"),
+    // This number needs more than 32 bits.
+    ("c + 1 > 0x7fffffff", "c * c"),
+    ("(1 << c) != 0", "c - 1"),
+    ("(c >> 1) * 2 == c", "~c >> 3"),
+    ("zext(c, 8) == 255", "sext(c, 4) * 0x123456789"),
+];
+
+/// The names of the rules for [`NUMBERS`] begin with this.
+pub const NUMBER: &str = "number_";
+
 /// The constants of every calculation.
 const NAMES: [&str; 2] = ["c", "d"];
 
@@ -255,7 +325,28 @@ pub fn base_rules(model: &TargetModel) -> RuleSet {
     .unwrap()
 }
 
-/// All rules of this compiler, and queries for the calculations.
+/// The `combine` rules of this compiler, which has them only for tests of the pass. It
+/// applies those that the option `-toyshort-test-combines` names.
+pub fn combines(model: &TargetModel) -> Vec<Rule> {
+    let numbers = NUMBERS
+        .iter()
+        .enumerate()
+        .map(|(index, (condition, number))| {
+            format!("combine {NUMBER}{index}\n  (xor $a #c)\n  if {condition}\n  #({number})\n\n")
+        });
+    let text = format!(
+        "{RIGHT_COMBINES}{WRONG_COMBINES}\n{}",
+        numbers.collect::<String>()
+    );
+    let mut set = RuleSet::parse(model, &text).unwrap();
+    for rule in &set.rules {
+        rules::check(model, rule).unwrap_or_else(|error| panic!("{}: {error}", rule.name));
+    }
+    prover::mark_all(model, &mut set, Duration::from_secs(60)).expect("an answer for every rule");
+    set.rules
+}
+
+/// All other rules of this compiler, and queries for the calculations.
 pub fn all_rules(model: &TargetModel) -> (RuleSet, Vec<Query>) {
     let mut set = base_rules(model);
     let index = set

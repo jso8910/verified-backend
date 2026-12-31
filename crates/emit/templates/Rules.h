@@ -58,6 +58,10 @@ const RuleOpInfo &infoOf(RuleOp Op);
 /// this opcode, whose operands are all in registers.
 std::optional<RuleOp> operationOf(unsigned Opcode);
 
+/// The opcode of LLVM's operation that does the same for numbers. Op must be one of
+/// the operations that have one.
+unsigned opcodeOf(RuleOp Op);
+
 inline bool isComparison(RuleOp Op) { return infoOf(Op).Opposite != Op; }
 
 /// A part of a number's calculation, in postfix order.
@@ -189,6 +193,7 @@ struct Rule {
   /// The size of the pseudo-instruction. For a branch, with the copies that
   /// `insert` may add. They all come before the instruction with the label.
   uint16_t PseudoBytes;
+  /// Whether it has a Replacement instead of Steps. So has a `combine` rule.
   bool IsRewrite;
   /// Whether the result can be in the stack pointer. If not, an interrupt between
   /// the instructions could meet a wrong stack pointer.
@@ -279,6 +284,17 @@ public:
   /// and to False otherwise.
   bool branch(Node Condition, MachineBasicBlock &True,
               MachineBasicBlock &False);
+
+  /// What a `combine` rule makes of an operation.
+  struct Combination {
+    const char *Rule;
+    Node Result;
+  };
+
+  /// Applies the first `combine` rule that fits N, in the order of the rule file.
+  /// The result has new nodes for the operations of the replacement. Freeze puts a
+  /// value in a register that has the same number for each use. Inserts nothing.
+  std::optional<Combination> combine(Node N, function_ref<Register(Node)> Freeze);
 
   /// Whether a rule fits Op with any registers as operands.
   static bool covers(RuleOp Op);

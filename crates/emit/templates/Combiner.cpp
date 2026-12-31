@@ -2,6 +2,7 @@
 //
 // The generator writes this file twice, for before and after the legalizer.
 
+#include "Combines.h"
 #include "MCTargetDesc/InternalError.h"
 #include "MCTargetDesc/MCTargetDesc.h"
 #include "Subtarget.h"
@@ -87,12 +88,16 @@ public:
 
   static const char *getName() { return "@ID@@STAGE@Combiner"; }
 
-  /// Applies one rule to I, if one fits and the limit is not reached.
+  /// Applies one rule to I, if one fits and the limit is not reached. LLVM's
+  /// rules come first.
   bool tryCombineAll(MachineInstr &I) const override;
 
 private:
   /// The same with LLVM's rules and without the limit. TableGen writes it.
   bool tryLLVMRules(MachineInstr &I) const;
+
+  /// Counts a step, and remembers its operation and rule for the error.
+  void countStep(StringRef Operation, const Twine &Rule) const;
 
 #define GET_GICOMBINER_CLASS_MEMBERS
 #include "@ID@Gen@STAGE@Combiner.inc"
@@ -117,13 +122,17 @@ private:
 {
 }
 
+void @ID@@STAGE@CombinerImpl::countStep(StringRef Operation,
+                                        const Twine &Rule) const {
+  ++Steps;
+  if (!FailsAtLimit)
+    return;
+  LastSteps.push_back((Operation + " by " + Rule).str());
+  if (LastSteps.size() > NamedSteps)
+    LastSteps.pop_front();
+}
+
 bool @ID@@STAGE@CombinerImpl::tryCombineAll(MachineInstr &I) const {
-  // LLVM's rule shift_of_shifted_logic_chain is wrong for shifts that saturate.
-  // TODO: Remove this exception with an LLVM that has the correction,
-  // https://github.com/llvm/llvm-project/pull/241191. The 23.x releases do not.
-  if (I.getOpcode() == TargetOpcode::G_USHLSAT ||
-      I.getOpcode() == TargetOpcode::G_SSHLSAT)
-    return false;
   // LLVM looks again at all that a rule changed, without a limit of its own. So
   // rules that lead back to each other would never end. After the limit the
   // function stays as it is, which means the same. But without any step before
@@ -141,18 +150,23 @@ bool @ID@@STAGE@CombinerImpl::tryCombineAll(MachineInstr &I) const {
   // The step can delete I.
   StringRef Operation =
       MF.getSubtarget().getInstrInfo()->getName(I.getOpcode());
-  if (!tryLLVMRules(I))
-    return false;
-  ++Steps;
-  if (FailsAtLimit) {
+  // LLVM's rule shift_of_shifted_logic_chain is wrong for shifts that saturate.
+  // TODO: Remove this exception with an LLVM that has the correction,
+  // https://github.com/llvm/llvm-project/pull/241191. The 23.x releases do not.
+  bool Saturates = I.getOpcode() == TargetOpcode::G_USHLSAT ||
+                   I.getOpcode() == TargetOpcode::G_SSHLSAT;
+  if (!Saturates && tryLLVMRules(I)) {
     // LLVM keeps the names of its rules only in comments of the file that
     // TableGen writes, beside these numbers.
-    LastSteps.push_back(
-        (Operation + " by LLVM's rule " + Twine(RuleConfig.last())).str());
-    if (LastSteps.size() > NamedSteps)
-      LastSteps.pop_front();
+    countStep(Operation, "LLVM's rule " + Twine(RuleConfig.last()));
+    return true;
   }
-  return true;
+  if (@IS_FIRST@)
+    return false;
+  const char *Rule = @ID@::applyCombineRule(I, B, Helper, *CSEInfo);
+  if (Rule)
+    countStep(Operation, "the rule " + Twine(Rule));
+  return Rule;
 }
 
 class @ID@@STAGE@Combiner : public MachineFunctionPass {

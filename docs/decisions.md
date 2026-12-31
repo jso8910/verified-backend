@@ -439,7 +439,7 @@ Approved on 29 December 2026. [Built](instruction-selection.md#undefined-values)
 
 ### One value, one calculation
 
-Decided on 29 December 2026. Built for `rewrite`, and not yet for `combine` or in the random mixes. A proof gives each operand of a rule one value. But the compiler can calculate an operand that a `rewrite` uses twice in two ways, and [three proved rules gave a wrong program](trust.md#3-what-a-proof-assumes-about-the-compiler) because of that.
+Decided on 29 December 2026. Built for `rewrite`, and since 31 December 2026 for `combine`, but not yet in the random mixes. A proof gives each operand of a rule one value. But the compiler can calculate an operand that a `rewrite` uses twice in two ways, and [three proved rules gave a wrong program](trust.md#3-what-a-proof-assumes-about-the-compiler) because of that.
 
 - **A value that the replacement uses more than once is calculated once into a register,** and all uses read this register. This holds always, and not only if the value can be undefined, because that is simpler and calculates nothing twice.
 - **If the pattern of a `rewrite` has a `select`, every value that is not a constant is calculated into a register first, also with one use** (29 December 2026, not built). A `select` can have a defined result although an operand that it does not choose is undefined. If a later rule covers this operand together with the operation around it, it may give any number. With the value in a register, that rule sees only a register, and is proved for every number in it. By our decisions, only `select` has this property. The correction checks whether that is true.

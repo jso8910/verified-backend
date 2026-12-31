@@ -6,6 +6,7 @@
 
 #include "Rules.h"
 #include "llvm/CodeGen/Register.h"
+#include "llvm/IR/InstrTypes.h"
 #include <cstdint>
 #include <optional>
 #include <utility>
@@ -32,16 +33,30 @@ Access accessOf(const GLoadStore &MI);
 std::optional<std::pair<int, int64_t>>
 frameAddress(const MachineRegisterInfo &MRI, Register Reg);
 
+/// The condition of LLVM's comparison that does the same as one of the rules.
+CmpInst::Predicate predicateOf(RuleOp Comparison);
+
 /// Makes the nodes of Selector for LLVM's operations.
 class OperationReader {
-  RuleSelector &Selector;
-  const MachineRegisterInfo &MRI;
-
 public:
   using Node = RuleSelector::Node;
 
-  OperationReader(RuleSelector &Selector, const MachineRegisterInfo &MRI)
-      : Selector(Selector), MRI(MRI) {}
+  enum PurposeTy {
+    /// The instructions of a rule take the place of the operations.
+    Selecting,
+    /// Other operations of LLVM's take their place.
+    Combining,
+  };
+
+private:
+  RuleSelector &Selector;
+  const MachineRegisterInfo &MRI;
+  PurposeTy Purpose;
+
+public:
+  OperationReader(RuleSelector &Selector, const MachineRegisterInfo &MRI,
+                  PurposeTy Purpose = Selecting)
+      : Selector(Selector), MRI(MRI), Purpose(Purpose) {}
 
   /// The operations that calculate Reg. Their instructions stay where they are
   /// if something else needs them.

@@ -11,7 +11,8 @@ const TEMPLATES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/templates");
 const DOCUMENT: &str = include_str!("../../../docs/prover.md");
 
 /// The names of LLVM's functions, and our own, that insert, copy, move or change
-/// an instruction. `RuleSelector` inserts the instructions of a rule.
+/// an instruction. `RuleSelector` inserts the instructions of a rule. All functions of
+/// LLVM's `MachineIRBuilder` count too, see [`is_builder`].
 const INSERTING: &[&str] = &[
     "BuildMI",
     "BuildCFI",
@@ -19,9 +20,6 @@ const INSERTING: &[&str] = &[
     "CreateMachineInstr",
     "CloneMachineInstr",
     "CloneMachineInstrBundle",
-    "buildInstr",
-    "buildInstrNoInsert",
-    "buildCopy",
     "insertInstr",
     "splice",
     "insertAfter",
@@ -47,6 +45,12 @@ const INSERTING: &[&str] = &[
 /// The same, but sets and lists have functions with these names too. So they only
 /// count for a variable that is called `MBB` or ends with `Block`.
 const INSERTING_IN_BLOCKS: &[&str] = &["insert", "push_back", "push_front"];
+
+/// Whether this is the name of a function that builds an operation, such as `buildAnd`.
+fn is_builder(name: &str) -> bool {
+    let rest = name.strip_prefix("build");
+    rest.is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_uppercase()))
+}
 
 fn files(directory: &Path, found: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(directory).unwrap() {
@@ -107,8 +111,9 @@ fn inserting(code: &str) -> BTreeSet<String> {
             };
             let object = body[..place].trim_end_matches(['.', '-', '>']);
             let is_block = object.ends_with("MBB") || object.ends_with("Block");
-            let inserts =
-                INSERTING.contains(&word) || (is_block && INSERTING_IN_BLOCKS.contains(&word));
+            let inserts = INSERTING.contains(&word)
+                || is_builder(word)
+                || (is_block && INSERTING_IN_BLOCKS.contains(&word));
             if is_call && inserts {
                 found.insert(name.clone());
             }

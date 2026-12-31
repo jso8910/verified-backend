@@ -1,5 +1,6 @@
 #include "Operations.h"
 #include "MCTargetDesc/MCTargetDesc.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/CodeGen/GlobalISel/GenericMachineInstrs.h"
 #include "llvm/CodeGen/GlobalISel/MIPatternMatch.h"
 #include "llvm/CodeGen/GlobalISel/Utils.h"
@@ -43,6 +44,12 @@ static RuleOp comparisonOf(CmpInst::Predicate Predicate) {
   }
 }
 
+CmpInst::Predicate llvm::@ID@::predicateOf(RuleOp Comparison) {
+  return *find_if(CmpInst::ICmpPredicates(), [&](CmpInst::Predicate P) {
+    return comparisonOf(P) == Comparison;
+  });
+}
+
 Access llvm::@ID@::accessOf(const GLoadStore &MI) {
   bool IsStore = isa<GStore>(MI), IsSigned = isa<GSExtLoad>(MI);
   switch (MI.getMemSizeInBits().getValue()) {
@@ -62,7 +69,10 @@ Access llvm::@ID@::accessOf(const GLoadStore &MI) {
 }
 
 Node OperationReader::tree(Register Reg, unsigned Depth) {
-  if (Depth > 0)
+  // A rule cannot take a stack address apart, because then the offset would no
+  // longer be a part of the instruction that uses the address.
+  bool IsWhole = Purpose == Combining && frameAddress(MRI, Reg);
+  if (Depth > 0 && !IsWhole)
     if (MachineInstr *MI = getDefIgnoringCopies(Reg, MRI))
       if (Node N = operation(*MI, Depth - 1, MI->getOperand(0).getReg()))
         return N;
@@ -81,8 +91,9 @@ Node OperationReader::operation(MachineInstr &MI, unsigned Depth,
   // gives the operand of a rule one value. No later pass makes new undefined
   // values where code runs: docs/instruction-selection.md says why.
   // TODO: Check whether this is still needed with an LLVM that has FREEZE.
+  // A `combine` rule leaves the value undefined, and freezes it where needed.
   case TargetOpcode::G_IMPLICIT_DEF:
-    return Selector.constant(0, Reg);
+    return Purpose == Combining ? nullptr : Selector.constant(0, Reg);
   case TargetOpcode::G_PTRTOINT:
   case TargetOpcode::G_INTTOPTR:
     return Operand(1);

@@ -41,6 +41,10 @@ cl::opt<std::string>
     PreferredRule("@NAME@-test-preferred-rule", cl::Hidden,
                   cl::desc("Rule to try before all others, for tests"));
 
+cl::list<std::string>
+    TestCombines("@NAME@-test-combines", cl::Hidden, cl::CommaSeparated,
+                 cl::desc("Names of `combine` rules to apply, for tests"));
+
 // The options for random mixes of rules. See docs/testing.md.
 cl::opt<uint64_t> Seed("@NAME@-test-seed", cl::Hidden,
                        cl::desc("Pick at random among the rules that fit"));
@@ -308,6 +312,10 @@ std::optional<RuleOp> llvm::@ID@::operationOf(unsigned Opcode) {
   if (Found == std::end(Opcodes))
     return std::nullopt;
   return Found->second;
+}
+
+unsigned llvm::@ID@::opcodeOf(RuleOp Op) {
+  return find_if(Opcodes, [&](auto &Pair) { return Pair.second == Op; })->first;
 }
 
 /// What the parts of a pattern stand for.
@@ -727,6 +735,40 @@ bool RuleSelector::applyRules(Node N, Register Result) {
       return *Done;
   }
   return false;
+}
+
+/// Whether a `combine` rule applies. Nothing compares the costs of both sides yet,
+/// so only those do that a test names.
+static bool isOn(const Rule &R) {
+  static const bool AreKnown = all_of(TestCombines, [](StringRef Name) {
+    return any_of(Combines, [&](const Rule &R) { return Name == R.Name; });
+  });
+  if (!AreKnown)
+    reportFatalUsageError("unknown `combine` rule in " +
+                          Twine(TestCombines.ArgStr));
+  return is_contained(TestCombines, R.Name);
+}
+
+std::optional<RuleSelector::Combination>
+RuleSelector::combine(Node N, function_ref<Register(Node)> Freeze) {
+  for (uint16_t Index : CombinesByOperation[unsigned(N->Op)]) {
+    const Rule &R = Combines[Index];
+    if (!isOn(R))
+      continue;
+    Node Result = nullptr;
+    firstMatch(R, N, [&](Match &M) {
+      for (auto [Index, Value] : enumerate(M.Values))
+        if (needsOneValue(R, Index, *Value))
+          Value = value(Freeze(Value));
+      Result = replacement(R, 0, M);
+      return true;
+    });
+    if (!Result)
+      continue;
+    noteUse(R);
+    return Combination{R.Name, Result};
+  }
+  return std::nullopt;
 }
 
 bool RuleSelector::fits(Node N, Register Result) {
