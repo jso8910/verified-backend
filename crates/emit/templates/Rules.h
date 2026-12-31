@@ -227,6 +227,8 @@ struct Rule {
   ArrayRef<RuleStep> Steps;
   ArrayRef<PatternNode> Replacement;
   RuleCost Numbers;
+  /// Whether this `combine` rule applies only if a hidden option names it.
+  bool IsForTests = false;
 };
 
 /// Something to select instructions for.

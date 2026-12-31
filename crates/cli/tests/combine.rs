@@ -111,13 +111,23 @@ fn no_generated_compiler_has_one() {
     refuse_all();
 }
 
+/// Only its table depends on them.
 #[test]
-fn the_generator_refuses_them_itself() {
+fn the_generator_writes_them() {
     with_model("toymin", |model, _| {
-        let mut set = RuleSet::parse(model, &format!("{FIVE}\n{}", complete())).unwrap();
-        prover::mark(model, &mut set, Duration::from_secs(60)).unwrap();
-        let error = emit::emit(model, 0, Some(&set), "").unwrap_err();
-        assert_eq!(error, REFUSED);
+        let read = |text: &str| {
+            let mut set = RuleSet::parse(model, text).unwrap();
+            prover::mark(model, &mut set, Duration::from_secs(60)).unwrap();
+            set
+        };
+        let set = read(&format!("{FIVE}\n{}", complete()));
+        let without = read(&complete());
+        let mut files = emit::emit(model, 0, Some(&set), "").unwrap();
+        let mut others = emit::emit(model, 0, Some(&without), "").unwrap();
+        let [table, other] = [&mut files, &mut others].map(|f| f.remove("Rules.inc").unwrap());
+        assert!(table.contains("\"five\"") && !other.contains("\"five\""));
+        assert!(files == others);
+
         let error = emit::pseudos(model, &set).err().unwrap();
         assert_eq!(String::from(error), REFUSED);
         Ok(())

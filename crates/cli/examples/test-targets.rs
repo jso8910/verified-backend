@@ -50,7 +50,7 @@ fn generate_with_test_rules(directory: &str) -> Result<()> {
         let (set, _) = test_rules::all_rules(model);
         let note = "UNPROVED: nothing has proved these rules. Use them only in tests.";
         let combines = test_rules::combines(model);
-        let files = emit::emit_with_combines(model, machine_number, Some(&set), &combines, note);
+        let files = emit::emit_with_named(model, machine_number, Some(&set), &combines, note);
         let files = files.map_err(Error::msg)?;
         generate::write(&PUBLIC, &Path::new(directory).join(&model.names.id), files)
     })

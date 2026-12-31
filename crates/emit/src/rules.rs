@@ -132,12 +132,21 @@ pub(crate) fn definitions(descriptions: &[Description]) -> String {
     text
 }
 
+/// The `combine` rules of a compiler.
+#[derive(Clone, Copy)]
+pub(crate) struct Combines<'r> {
+    /// In the order of the rule file.
+    pub usual: &'r [Rule],
+    /// See [`crate::emit_with_named`].
+    pub named: &'r [Rule],
+}
+
 /// Writes `Rules.h` and `Rules.cpp`, which gets its table from the file `table`, and
 /// returns the table of these rules.
-pub fn emit(
+pub(crate) fn emit(
     model: &TargetModel,
     rule_set: Option<&RuleSet>,
-    combines: &[Rule],
+    combines: Combines<'_>,
     pseudos: &RulePseudos,
     note: &str,
     (includes, table): (&str, &str),
@@ -533,7 +542,7 @@ fn describe_rule(
 fn emit_inc(
     model: &TargetModel,
     rule_set: Option<&RuleSet>,
-    combines: &[Rule],
+    combines: Combines<'_>,
     pseudos: &RulePseudos,
     note: &str,
 ) -> Result<String, String> {
@@ -548,9 +557,13 @@ fn emit_inc(
     }
     let rows = arrays.add("Rule", rows);
     let mut combining = vec![];
+    let Combines { usual, named } = combines;
+    let combines: Vec<_> = usual.iter().chain(named).collect();
     for (position, rule) in combines.iter().enumerate() {
         // They cost what LLVM makes of the result, which nobody knows here.
         let numbers = emit_cost(&UNKNOWN_COST, position);
+        // The last member of `Rule`, which other rules leave out.
+        let numbers = format!("{numbers}, {}", position >= usual.len());
         let row = emit_rule(model, rule, numbers, None, &mut arrays);
         combining.push(row.map_err(|error| format!("rule `{}`: {error}", rule.name))?);
     }
