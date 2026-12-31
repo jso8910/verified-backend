@@ -1127,6 +1127,7 @@ Decided on 28 December 2026, and not built. [Harnesses](harnesses.md) has the de
 - **Several rounds.** New agents start in each round. They know the rules, but not the notes or experiments of earlier rounds. The highest number of rounds is a setting.
 - **Compaction** of an agent's conversation starts at 150,000 tokens, until measurements show a better value. Haiku 5.5 needs [less than 100,000](next-steps.md#costs-of-the-models) (29 December 2026).
 - **The first full runs** have [stages, rules and an evaluation](next-steps.md#5-first-experiments), decided on 29 December 2026.
+  - Changed on 30 December 2026, passed on by vb-advisor: three small runs replace the 18 of stage 3, and the large comparison of models moves to phase C. [The comparison with the message board](harnesses.md#experiment-areas-or-a-message-board) happens there too. As soon as everything that the small runs need is built, phase C gets priority. The designer still starts each run.
 - **The budget is a number of weighted tokens.** A rate limit pauses a run, which continues by itself after the limit resets.
 - **Trials read the rules from a file**, so that LLVM is not built again for each one.
   - Rules with the same description share one pseudo-instruction. A branch may then reach only as far as the shortest of the rules that share it (30 December 2026, Q230, passed on by vb-advisor).
@@ -1480,7 +1481,7 @@ Decided on 30 December 2026, passed on by vb-advisor (Q286, Q289 to Q293). Not b
 **The first runs.** Each one still needs the designer's own message, with a budget proposed from the one before:
 
 1. A practice run on OpenRISC with Haiku 5.5, one round, whose results do not count. OpenRISC is not one of the two ISAs of step 6, and one measurement takes about a quarter of the time that it takes on toymin (80 and 307 seconds of processor time, measured on 30 December 2026).
-2. RV32IM and ARM once each, with areas, and the model that stage 3 of the selection harness chooses. The orchestrator has the same model.
+2. RV32IM and ARM once each, with areas, and the model that [the large comparison](next-steps.md#stages) chooses. The orchestrator has the same model.
 
 **Still open:** how many runs [the experiment](harnesses.md#experiment-areas-or-a-message-board) has (24 or 12), and the model of its orchestrator. The question comes again when the second stage shows what a run costs.
 
