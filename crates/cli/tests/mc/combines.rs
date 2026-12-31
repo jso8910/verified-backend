@@ -927,8 +927,8 @@ const COSTS: &[(&str, &str, &str, bool)] = &[
     ),
     (
         "store",
-        "stored_byte",
-        "%x = xor i32 %a, %c\n POINTER%y = and i32 %b, 255\n %z = trunc i32 %y to i8\n \
+        "wrong_store8",
+        "%x = xor i32 %a, %c\n POINTER%y = add i32 %b, 8\n %z = trunc i32 %y to i8\n \
          store i8 %z, ptr %p\n ret i32 %a",
         true,
     ),
@@ -957,7 +957,9 @@ fn check_costs(model: &TargetModel, tools: &Tools) {
         let run = |options: &[String]| after_pass(model, tools, &input, options);
         let without = run(&[]);
         let with = run(&apply(model, &[rule], MANY_STEPS));
-        assert_ne!(without, with, "{name}: the rule does not fit");
+        if without == with {
+            failures.push(format!("{name}: the rule does not fit\n{without}"));
+        }
         let mut options = apply_cheaper(model, &[rule]);
         let found = run(&options);
         if found != *(if *applies { &with } else { &without }) {
@@ -965,7 +967,9 @@ fn check_costs(model: &TargetModel, tools: &Tools) {
         }
         // Without a known cost there is no step.
         options.push(format!("-{}-test-cost-steps=1", model.names.triple));
-        assert_eq!(run(&options), without, "{name}: without a cost");
+        if run(&options) != without {
+            failures.push(format!("{name}: applies without a cost"));
+        }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
