@@ -344,7 +344,7 @@ impl<'r> Run<'r> {
         let stores = stores(&pattern);
         parts.extend(self.accesses(&mut after, &pattern.loads, &stores));
         let defined = &pattern.has_result;
-        let calculated = match pattern.meaning {
+        let mut calculated = match pattern.meaning {
             Meaning::Value(value) => {
                 let result = self.result(&mut after)?;
                 let same = |value| Ok(implies(defined, equal(result.clone(), value)));
@@ -363,7 +363,9 @@ impl<'r> Run<'r> {
                     .calculated(&condition, &bool_const(true), true, same)?
             }
         };
-        parts.push(self.keeps_memory(&mut after, &stores)?);
+        calculated
+            .later
+            .push(self.keeps_memory(&mut after, &stores)?);
         self.show(after, parts, calculated, defined, budget)
     }
 

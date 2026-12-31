@@ -90,6 +90,9 @@ pub struct Calculated {
     whole: Vec<Expr>,
     /// With steps in between. Together they say at least as much as `whole`.
     steps: Vec<Link>,
+    /// Other parts of the claim, which are always asked, but only after this one. Whole
+    /// numbers can find a wrong value, but stop at the first question about memory.
+    pub later: Vec<Expr>,
 }
 
 /// One step of a proof, from one value to the next.
@@ -106,7 +109,7 @@ impl Calculated {
     pub fn never() -> Self {
         Self {
             whole: vec![bool_const(false)],
-            steps: vec![],
+            ..Self::default()
         }
     }
 }
@@ -390,6 +393,7 @@ impl<'q> Question<'q> {
         Ok(Calculated {
             whole: vec![same(value.clone())?],
             steps,
+            later: vec![],
         })
     }
 
@@ -494,13 +498,12 @@ impl<'q> Question<'q> {
     pub fn show(
         &self,
         after: Option<Sequence>,
-        mut parts: Vec<Expr>,
+        parts: Vec<Expr>,
         calculated: Calculated,
         has_result: &Expr,
         budget: &Budget,
         case: impl Fn(Calculate) -> Result<Case, String>,
     ) -> Result<(), Failure> {
-        parts.push(self.are_valid.clone());
         let sequences: Vec<_> = [&self.before].into_iter().chain(&after).collect();
         let unknown = |requirement: Option<(usize, Requirement)>, reason| {
             let place = match requirement {
@@ -527,13 +530,19 @@ impl<'q> Question<'q> {
             cases: cases.as_ref(),
             ..self.steps.help()
         };
-        let Calculated { whole, steps } = calculated;
+        let Calculated {
+            whole,
+            steps,
+            mut later,
+        } = calculated;
+        later.push(self.are_valid.clone());
         let (verdict, open) = match gap {
             None if !steps.is_empty() => {
-                self.show_steps(&sequences, all(parts), &whole, &steps, help, budget)?
+                let parts = all(parts.into_iter().chain(later));
+                self.show_steps(&sequences, parts, &whole, &steps, help, budget)?
             }
             gap => {
-                let claim = all(parts.into_iter().chain(whole));
+                let claim = all(parts.into_iter().chain(whole).chain(later));
                 (self.ask(&sequences, &claim, help, budget)?, gap)
             }
         };
