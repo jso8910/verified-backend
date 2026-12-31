@@ -1,15 +1,17 @@
 //! The passes that apply combining rules: how many steps they make in each function,
 //! and when that ends.
-use std::{fs, path::Path, time::Duration};
+use std::{fmt::Write, fs, path::Path, time::Duration};
 
 use ::rules::{Action, Node, RuleSet, number::Constants};
 use model::TargetModel;
 use programs::suites::lists::Excuse;
 use programs::{programs, stem};
+use rand::{RngExt, SeedableRng, rngs::StdRng, seq::IndexedRandom};
 
 use crate::{
     rules,
     run::{self, Test, compile_c, expected_output, run_all},
+    select::{self, Body},
     test_rules,
     tools::{ElfFile, Tools},
 };
@@ -701,6 +703,7 @@ pub fn check_applied(isa: &str, model: &TargetModel, tools: &Tools) {
     check_ends(model, tools);
     check_costs(model, tools);
     check_choice(model, tools);
+    check_usual(model, tools);
     check_saturating(model, tools);
     check_volatile(model, tools);
     check_alignment(model, tools);
@@ -946,6 +949,42 @@ const COSTS: &[(&str, &str, &str, bool)] = &[
          POINTER%r = load i32, ptr %p\n ret i32 %r",
         true,
     ),
+    // The rule fits several times, and never saves anything, because `%b` and the sums have
+    // other users far above.
+    (
+        "used_far_above",
+        "add_right",
+        "%d = add i32 %b, 185\n %x1 = xor i32 %a, %b\n %x2 = add i32 %b, %x1\n \
+         %x3 = add i32 %x2, %a\n %x4 = xor i32 %x3, %b\n %x5 = add i32 %x4, %a\n \
+         %x6 = xor i32 %x5, %a\n %x7 = add i32 %x6, %d\n %x8 = add i32 %x7, %b\n \
+         %x9 = add i32 %x8, %c\n %r = add i32 %x9, %b\n ret i32 %r",
+        false,
+    ),
+    // `%o` is also the operand of the last operation but one, so it stays.
+    (
+        "stays_for_other",
+        "distribute",
+        "%t = icmp ugt i32 %c, %b\n %e = select i1 %t, i32 33, i32 %a\n \
+         %u = icmp sle i32 %a, %e\n %s = select i1 %u, i32 %b, i32 223\n \
+         %o = xor i32 %s, 188\n %x = and i32 %o, %a\n %y = xor i32 %a, %o\n \
+         %r = xor i32 %y, %x\n ret i32 %r",
+        false,
+    ),
+    // LLVM calculates 305419777 & 255, which is much cheaper than both constants.
+    (
+        "folded_constants",
+        "distribute",
+        "%o = xor i32 %a, 305419777\n %x = and i32 %o, 255\n ret i32 %x",
+        true,
+    ),
+    // LLVM uses `%s` again, so the step only adds one operation for two.
+    (
+        "used_again",
+        "wrong_order",
+        "%s = xor i32 %a, %c\n %o = xor i32 %a, %b\n %x = sub i32 %o, %c\n \
+         %r = or i32 %x, %s\n ret i32 %r",
+        true,
+    ),
 ];
 
 /// A rule applies exactly where it makes the program cheaper, or smaller at the same cost.
@@ -1000,6 +1039,135 @@ fn check_choice(model: &TargetModel, tools: &Tools) {
             "{name}: {output}"
         );
     }
+}
+
+/// An ordinary rule applies without an option. If the option names other rules, only they do.
+fn check_usual(model: &TargetModel, tools: &Tools) {
+    let body = "%o = or i32 %a, 77\n %n = and i32 %a, 77\n %x = sub i32 %o, %n\n ret i32 %x";
+    let input = tools.write("usual.ll", &source("usual", body));
+    let run = |options: &[String]| after_pass(model, tools, &input, options);
+    let found = run(&[]);
+    let count = |output: &str| ["= G_XOR", "= G_SUB"].map(|name| output.matches(name).count());
+    assert_eq!(count(&found), [1, 0], "{found}");
+    assert_eq!(run(&apply_cheaper(model, &[test_rules::USUAL])), found);
+    let found = run(&apply_cheaper(model, &["smaller"]));
+    assert_eq!(count(&found), [0, 1], "{found}");
+}
+
+/// What the compiler prints about a step with `-test-check-combines`.
+#[derive(Debug)]
+struct CheckedStep {
+    /// Of cycles and bytes.
+    planned: [i64; 2],
+    real: [i64; 2],
+    /// The step changes an expression that sees it only through the condition of a `select`.
+    is_in_condition: bool,
+}
+
+fn checked_steps(errors: &str) -> Vec<(String, CheckedStep)> {
+    let lines = errors.lines().filter(|line| line.starts_with("checked "));
+    let steps = lines.map(|line| {
+        let (start, real) = line.split_once(" real ").expect(line);
+        let planned: Vec<_> = start.split(' ').skip(3).collect();
+        let real: Vec<_> = real.split(' ').collect();
+        let numbers = |words: &[&str]| [0, 1].map(|index| words[index].parse().expect(line));
+        let step = CheckedStep {
+            planned: numbers(&planned),
+            real: numbers(&real),
+            is_in_condition: real.get(2) == Some(&"condition"),
+        };
+        (line.to_owned(), step)
+    });
+    steps.collect()
+}
+
+/// A long chain of operations. Each instruction for a load, store or address covers some of
+/// them, so the trees of the selection cut it at many places.
+fn chain(rng: &mut StdRng, name: &str, length: usize) -> String {
+    let mut body = String::new();
+    let mut last = "%a".to_owned();
+    for index in 0..length {
+        let operation = ["add", "add", "add", "xor", "and", "or", "sub", "shl"]
+            .choose(rng)
+            .unwrap();
+        let other = match rng.random_range(0..5) {
+            _ if *operation == "shl" => rng.random_range(1..4).to_string(),
+            0 => "%b".into(),
+            1 => "%c".into(),
+            2 if index > 0 => format!("%v{}", rng.random_range(0..index)),
+            _ => [1, 4, 8, 127, 128, 255, 1000, -1, -200]
+                .choose(rng)
+                .unwrap()
+                .to_string(),
+        };
+        writeln!(body, " %v{index} = {operation} i32 {last}, {other}").unwrap();
+        last = format!("%v{index}");
+        if rng.random_ratio(1, 6) {
+            writeln!(body, " %p{index} = inttoptr i32 {last} to ptr").unwrap();
+            writeln!(body, " %l{index} = load i32, ptr %p{index}").unwrap();
+            writeln!(body, " %s{index} = xor i32 %l{index}, {last}").unwrap();
+            last = format!("%s{index}");
+        }
+    }
+    source(name, &format!("{body} ret i32 {last}"))
+}
+
+/// The change that the comparison expects of a step must be the real one of the whole
+/// function, which the compiler calculates from nothing.
+pub fn check_real_costs(isa: &str, model: &TargetModel, tools: &Tools) {
+    if !rules::has_test_rules(isa) {
+        println!("only {} has `combine` rules", test_rules::ISA);
+        return;
+    }
+    let names = test_rules::RIGHT_COMBINES.lines();
+    let names: Vec<_> = names
+        .filter_map(|line| line.strip_prefix("combine "))
+        .collect();
+    let triple = &model.names.triple;
+    let options = [
+        "-O2".to_owned(),
+        "-verify-machineinstrs".into(),
+        format!("-{triple}-test-compare-combines"),
+    ];
+    let check = format!("-{triple}-test-check-combines");
+    let library = run::library(tools);
+    let mut rng = StdRng::seed_from_u64(41);
+    let chains = |rng: &mut StdRng| {
+        let chains = (0..200).map(|index| chain(rng, &format!("f{index}"), 5 + index % 40));
+        chains.collect::<String>()
+    };
+    let chains = tools.write("real-costs-chains.ll", &chains(&mut rng));
+    let mut wrong = vec![];
+    let [mut compared, mut unseen] = [0; 2];
+    // All rules together change the function more often, and each one alone cannot hide
+    // behind another.
+    for rules in std::iter::once(&names[..]).chain(names.chunks(1)) {
+        let named = format!("-{triple}-test-combines={}", rules.join(","));
+        let options: Vec<_> = options.iter().chain([&named]).map(|o| &**o).collect();
+        let count = if rules.len() > 1 { 100 } else { 20 };
+        let random =
+            select::check_functions(model, tools, &library, (Body::Mixed(30), count), &options);
+        for file in [&random, &chains] {
+            let run = tools.llc(&[&options[..], &[&check, "-o", "-"]].concat(), file);
+            assert!(run.success, "{}", run.errors);
+            for (line, step) in checked_steps(&run.errors) {
+                compared += 1;
+                unseen += usize::from(step.is_in_condition);
+                let is_right = step.planned == step.real && step.real < [0, 0];
+                if !is_right && !step.is_in_condition {
+                    wrong.push(line);
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} of {compared} steps differ:\n{}",
+        wrong.len(),
+        wrong[..wrong.len().min(20)].join("\n")
+    );
+    println!("{compared} steps change the function as expected, {unseen} could differ");
+    assert!(compared > 500 && unseen * 10 < compared);
 }
 
 /// Without a number from the test, a function has 7 steps for each operation that it has when

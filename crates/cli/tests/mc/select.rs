@@ -483,7 +483,7 @@ impl Function<'_> {
 
 /// What a function calculates.
 #[derive(Clone, Copy)]
-enum Body {
+pub enum Body {
     /// So many operations of all kinds.
     Mixed(usize),
     /// So many multiplications and divisions, whose results are all needed at
@@ -563,8 +563,8 @@ fn function(
     (text, results.to_vec())
 }
 
-/// Returns the file with the functions.
-fn check_functions(
+/// Compiles random functions, and compares their results. Returns the file with them.
+pub fn check_functions(
     model: &TargetModel,
     tools: &Tools,
     library: &[PathBuf],

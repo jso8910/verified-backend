@@ -142,24 +142,16 @@ A `select` rule needs nothing here: each of its operands has one register for th
 
 **A rule applies only where it makes the program cheaper** ([decision](decisions.md#details-of-the-pass-for-combine-rules)): fewer cycles, or as many cycles and fewer bytes. Registers and flags do not count. If several rules fit, or one fits in several ways, the cheapest result wins, then the first in the file. So no rule applies without end, not even `(add (add $a #c) #d)` to `(add $a #(c + d))`, which fits every `a + 5`, because any value counts as the value plus 0.
 
-`StepCosts.cpp` compares, with [the search that selection uses](#applying-rules) for each expression. It builds nothing: `Operations.cpp` reads the program as it would be after the step.
+`StepCosts.cpp` compares what the whole function costs before and after the step, with [the search that selection uses](#applying-rules) for each expression. It builds nothing: `Operations.cpp` reads the program as it would be after the step.
 
-- **What it compares** is the region of the replaced operation: every expression that contains it. A load can contain the addition of its address, so an addition can cost nothing where only loads use it. A new operation that no load contains then costs more, although it is cheaper alone.
-- **The outermost expressions** are the branches, loads and stores above the operation, and each value above it that something else needs in a register: a call, a `G_PHI`, a `G_FREEZE`, a stored value in the stack frame. They can be in other blocks.
-- **The region ends 4 operations above the replaced one** (`MaxDepth` in `Operations.h`), because selection shows a rule at most 4 operations below the outermost one.
-- **A value that the instructions of the region read from a register** counts once if only the region needs it. If something else needs it too, it is there anyway and costs nothing.
-- **Loads, calls and copies around the region** cost the same before and after the step, so they do not count.
+- **The cost of a function** is the sum of its needed expressions: the branches, loads, stores and other instructions that are always there, and each value that one of these reads from a register, and so on. A value costs nothing if every expression that uses it contains it. So a load can contain the addition of its address, and a new operation that no load contains then costs more, although it is cheaper alone.
+- **Only what a step touches is priced again.** The pass remembers the price of each value and how many instructions read it, and learns from LLVM's messages what changed. A step changes the prices of the expressions that contain the replaced operation, or an operand that gets more or fewer users: with only one user left, that user can contain it. If these then read other values, those begin or stop to be needed.
+- **These expressions are at most 4 operations above** (`MaxDepth` in `Operations.h`), because selection shows a rule at most 4 operations below the outermost one. They can be in other blocks.
+- **New operations are those that LLVM's builder really makes** (Q525, 31 December 2026). It calculates with constants, and uses an equal operation or constant of the same block again. That one then has one more user, so an expression that contained it can cost more. LLVM knows only one of several equal operations, so the pass tells it which one the comparison took.
+- **Phis, calls and copies** cost the same before and after the step, so they do not count.
 - **If a cost is not known before or after the step, there is no step** (31 December 2026, Q515): no rule can write the expression, or the search reached one of its limits.
 
-**In two cases, a step can make the program more expensive** (accepted: Q518, 31 December 2026). They can make it slower, never wrong:
-
-- **Long expressions.** Selection cuts them into trees from the real outermost operation, but the comparison starts 4 operations above the replaced one. If an instruction covers two operations of a chain, the cuts decide which ones make a pair.
-- **The condition of a `select`** starts again with 4 operations. A rule that contains the replaced operation in such a condition, and also operations further above, is not seen.
-
-It can miss a step that would save something. These cases are known:
-
-- A new constant costs its full price, also if the same number is in a register anyway.
-- Two equal new operations cost twice, although LLVM makes one of them.
+**In one case, a step can make the program more expensive** (accepted: Q518 and Q526, 31 December 2026). It can make it slower, never wrong: the condition of a `select` starts again with 4 operations. A rule that contains the replaced operation in such a condition, and also operations further above, is not seen.
 
 **The legalizer has run already,** so `vb generate` [refuses a rule that makes an operation without a selection rule](rules.md#combine-rules). [Hidden options](testing.md#random-mixes-of-rules) name the rules to apply, with or without the comparison.
 
@@ -194,7 +186,7 @@ The matcher, the legalizer's choices and all of LLVM. They are tested, not prove
 |---|---|
 | `selection` | Random functions in LLVM IR, run in the simulator. The same calculations in Rust give the expected results. Some keep more products alive than there are registers, with three of LLVM's register allocators, and must reach every instruction of the rules whose registers must differ. |
 | `checks_before_operations` | Loops that check an operand before a division or a shift. The simulator stops at an instruction that the manual does not define. Lanai's rules limit the amount of a shift, so one that LLVM moves is still defined. So the test removes this limit after selection and runs the loops again. Then only the [flag](#instructions-with-undefined-cases) keeps them right. On OpenRISC, a missing flag fails the first loop already: the division's own flags are marked as dead, so LLVM moves it before the check. |
-| `applied_combines` | That [`combine` rules](#combine-rules) apply where they should. Most of these rules are wrong, so the results of functions show which one applied, and with which values. They change calculations, branches, loads and stores of all sizes. Also: the number and order of `volatile` accesses, an access with too little alignment, the number of `G_FREEZE`, that new operations have no flags, rules that lead back to each other, to LLVM's or to themselves, the limit of steps, saturating shifts, `-O0` and `-g`. Only toyshort has such rules. |
+| `applied_combines` | That [`combine` rules](#combine-rules) apply where they should. Most of these rules are wrong, so the results of functions show which one applied, and with which values. They change calculations, branches, loads and stores of all sizes. Also: the number and order of `volatile` accesses, an access with too little alignment, the number of `G_FREEZE`, that new operations have no flags, rules that lead back to each other, to LLVM's or to themselves, the limit of steps, saturating shifts, `-O0` and `-g`. One rule is an ordinary one, which applies without an option. Only toyshort has such rules. |
 | `answers_about_combines` | That the prover proves the right ones of these rules, and finds an example against each wrong one. Only toyshort has such rules. |
 | `numbers_of_combines` | That the compiler calculates the conditions and constants of `combine` rules like `crates/rules`, at the borders of 32 bits and with larger numbers. Only toyshort has such rules. |
 | `undefined_values` | Functions with undefined values and operations whose result is still defined, also with rules that use such a value twice. They must give the right result, and the machine code must have no undefined value. `c_programs` checks the same machine code for all C programs. |

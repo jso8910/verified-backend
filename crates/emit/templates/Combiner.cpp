@@ -5,6 +5,7 @@
 #include "Combines.h"
 #include "MCTargetDesc/InternalError.h"
 #include "MCTargetDesc/MCTargetDesc.h"
+#include "StepCosts.h"
 #include "Subtarget.h"
 #include "TargetMachine.h"
 #include "llvm/ADT/StringExtras.h"
@@ -86,6 +87,7 @@ class @ID@@STAGE@CombinerImpl : public Combiner {
   // The base class wants a constant function, but steps have to be counted.
   mutable unsigned Steps = 0;
   mutable std::deque<std::string> LastSteps;
+  mutable @ID@::StepCosts Costs;
 
 public:
   @ID@@STAGE@CombinerImpl(MachineFunction &MF, CombinerInfo &CInfo,
@@ -98,6 +100,8 @@ public:
   /// Applies one rule to I, if one fits and the limit is not reached. LLVM's
   /// rules come first.
   bool tryCombineAll(MachineInstr &I) const override;
+
+  void checkLastStep() const { Costs.checkLastStep(); }
 
 private:
   /// The same with LLVM's rules and without the limit. TableGen writes it.
@@ -134,6 +138,8 @@ static std::optional<unsigned> limitOf(const MachineFunction &MF) {
       Helper(Observer, B, /*IsPreLegalize=*/@IS_FIRST@, &VT, &MDT, CInfo.LInfo),
       RuleConfig(RuleConfig), STI(MF.getSubtarget<@ID@Subtarget>()),
       Limit(limitOf(MF)),
+      // LLVM's constructor made this object. The base class only names its interface.
+      Costs(MF, CSEInfo, &static_cast<GISelObserverWrapper &>(Observer)),
 #define GET_GICOMBINER_CONSTRUCTOR_INITS
 #include "@ID@Gen@STAGE@Combiner.inc"
 #undef GET_GICOMBINER_CONSTRUCTOR_INITS
@@ -151,6 +157,7 @@ void @ID@@STAGE@CombinerImpl::countStep(StringRef Operation,
 }
 
 bool @ID@@STAGE@CombinerImpl::tryCombineAll(MachineInstr &I) const {
+  Costs.checkLastStep();
   // LLVM looks again at all that a rule changed, without a limit of its own. So
   // rules that lead back to each other would never end. After the limit the
   // function stays as it is, which means the same. But selection refuses dead
@@ -182,7 +189,7 @@ bool @ID@@STAGE@CombinerImpl::tryCombineAll(MachineInstr &I) const {
   }
   if (@IS_FIRST@)
     return false;
-  const char *Rule = @ID@::applyCombineRule(I, B, Helper, *CSEInfo);
+  const char *Rule = @ID@::applyCombineRule(I, B, Helper, *CSEInfo, Costs);
   if (Rule)
     countStep(Operation, "the rule " + Twine(Rule));
   return Rule;
@@ -236,7 +243,9 @@ bool @ID@@STAGE@Combiner::runOnMachineFunction(MachineFunction &MF) {
       MF, CInfo, getAnalysis<GISelValueTrackingAnalysisLegacy>().get(MF),
       CSE.get(Config.getCSEConfig()), RuleConfig,
       getAnalysis<MachineDominatorTreeWrapperPass>().getDomTree());
-  return Impl.combineMachineInstrs();
+  bool HasChanged = Impl.combineMachineInstrs();
+  Impl.checkLastStep();
+  return HasChanged;
 }
 
 char @ID@@STAGE@Combiner::ID = 0;

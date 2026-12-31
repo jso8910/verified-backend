@@ -1,10 +1,17 @@
 #include "StepCosts.h"
+#include "MCTargetDesc/InternalError.h"
+#include "llvm/ADT/APInt.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/CodeGen/GlobalISel/CSEInfo.h"
 #include "llvm/CodeGen/GlobalISel/GenericMachineInstrs.h"
+#include "llvm/CodeGen/MachineFunction.h"
 #include "llvm/CodeGen/MachineInstr.h"
 #include "llvm/CodeGen/MachineRegisterInfo.h"
 #include "llvm/CodeGen/TargetOpcodes.h"
-#include <array>
+#include "llvm/IR/Constants.h"
+#include "llvm/IR/InstrTypes.h"
+#include "llvm/Support/CommandLine.h"
+#include "llvm/Support/raw_ostream.h"
 #include <utility>
 
 using namespace llvm;
@@ -14,14 +21,211 @@ using Node = RuleSelector::Node;
 
 namespace {
 
-/// Collects the operations that a rule would add.
+cl::opt<bool> ChecksSteps("@NAME@-test-check-combines", cl::Hidden,
+                          cl::desc("Compare each step with the whole function"));
+
+/// What LLVM's builder calculates itself, instead of making this operation.
+std::optional<int64_t> fold(RuleOp Op, ArrayRef<int64_t> Numbers) {
+  if (Op == RuleOp::Select || Op == RuleOp::Value || infoOf(Op).AccessesMemory ||
+      Op == RuleOp::Branch)
+    return std::nullopt;
+  const APInt A(32, Numbers[0], /*isSigned=*/true, /*implicitTrunc=*/true);
+  if (Op == RuleOp::Sext8 || Op == RuleOp::Sext16)
+    return A.trunc(Op == RuleOp::Sext8 ? 8 : 16).getSExtValue();
+  if (Numbers.size() != 2)
+    return std::nullopt;
+  const APInt B(32, Numbers[1], /*isSigned=*/true, /*implicitTrunc=*/true);
+  if (isComparison(Op))
+    return ICmpInst::compare(A, B, predicateOf(Op));
+  switch (opcodeOf(Op)) {
+  case TargetOpcode::G_ADD:
+    return (A + B).getSExtValue();
+  case TargetOpcode::G_SUB:
+    return (A - B).getSExtValue();
+  case TargetOpcode::G_MUL:
+    return (A * B).getSExtValue();
+  case TargetOpcode::G_AND:
+    return (A & B).getSExtValue();
+  case TargetOpcode::G_OR:
+    return (A | B).getSExtValue();
+  case TargetOpcode::G_XOR:
+    return (A ^ B).getSExtValue();
+  case TargetOpcode::G_SHL:
+    return A.shl(B).getSExtValue();
+  case TargetOpcode::G_LSHR:
+    return A.lshr(B).getSExtValue();
+  case TargetOpcode::G_ASHR:
+    return A.ashr(B).getSExtValue();
+  case TargetOpcode::G_SMIN:
+    return APIntOps::smin(A, B).getSExtValue();
+  case TargetOpcode::G_SMAX:
+    return APIntOps::smax(A, B).getSExtValue();
+  case TargetOpcode::G_UMIN:
+    return APIntOps::umin(A, B).getSExtValue();
+  case TargetOpcode::G_UMAX:
+    return APIntOps::umax(A, B).getSExtValue();
+  default:
+    break;
+  }
+  if (B.isZero())
+    return std::nullopt;
+  switch (opcodeOf(Op)) {
+  case TargetOpcode::G_UDIV:
+    return A.udiv(B).getSExtValue();
+  case TargetOpcode::G_SDIV:
+    return A.sdiv(B).getSExtValue();
+  case TargetOpcode::G_UREM:
+    return A.urem(B).getSExtValue();
+  case TargetOpcode::G_SREM:
+    return A.srem(B).getSExtValue();
+  default:
+    return std::nullopt;
+  }
+}
+
+bool isAccess(const NewOperation &New) {
+  return New.Kind == NewOperation::Operation &&
+         (New.Op == RuleOp::Branch || infoOf(New.Op).AccessesMemory);
+}
+
+/// The key of an operation with these operands in this block.
+OperationKey complete(OperationKey Operands, const MachineBasicBlock &MBB,
+                      unsigned Opcode, LLT Type) {
+  Operands.append({MBB.getNumber(), Opcode, int64_t(Type.getUniqueRAWLLTData())});
+  return Operands;
+}
+
+const LLT s32 = LLT::scalar(32);
+const LLT p0 = LLT::pointer(0, 32);
+
+/// Plans the operations that `Combines.cpp` would build for a rule. LLVM's builder
+/// calculates with constants, and uses an equal operation of the block again. So this must
+/// do the same. A mistake here can only make a step seem cheaper or dearer than it is.
 class StepPlanner {
   RuleSelector &Selector;
+  const MachineRegisterInfo &MRI;
+  const GISelCSEInfo &CSE;
+  const EqualOperations &Known;
   PlannedStep &Step;
+  std::map<OperationKey, Register> Planned;
 
 public:
-  StepPlanner(RuleSelector &Selector, PlannedStep &Step)
-      : Selector(Selector), Step(Step) {}
+  /// The equal operations that the step uses again.
+  SmallVector<const EqualOperations::value_type *, 2> Again;
+
+  StepPlanner(RuleSelector &Selector, const MachineRegisterInfo &MRI,
+              const GISelCSEInfo &CSE, const EqualOperations &Known,
+              PlannedStep &Step)
+      : Selector(Selector), MRI(MRI), CSE(CSE), Known(Known), Step(Step) {}
+
+  /// The operation of these equal ones that the step uses again, if there is one. It is
+  /// not the one that the step replaces.
+  MachineInstr *choose(const EqualOperations::value_type &Same) const {
+    for (MachineInstr *MI : Same.second)
+      if (MI != &Step.Old)
+        return MI;
+    return nullptr;
+  }
+
+  void plan(const RuleSelector::Combination &C) {
+    for (auto [Reg, Value] : C.Frozen) {
+      NewOperation Copy{NewOperation::Freeze};
+      Copy.Operands.push_back(registerOf(Value, s32));
+      Step.New[Reg] = std::move(Copy);
+    }
+    Node Result = skipCopies(C.Result);
+    if (!Step.Result) {
+      Step.New[Step.Result] = make(Result);
+    } else {
+      Register Reg = registerOf(Result, MRI.getType(Step.Result));
+      auto New = Step.New.find(Reg);
+      if (New == Step.New.end()) {
+        Step.Same = Reg;
+      } else {
+        // The new operation takes the place of the old one.
+        NewOperation Last = std::move(New->second);
+        Step.New.erase(New);
+        Step.New[Step.Result] = std::move(Last);
+      }
+    }
+    countUses();
+  }
+
+private:
+  static Node skipCopies(Node N) {
+    while (N->Kind == SelectNode::Operation && N->Op == RuleOp::Value && !N->Reg)
+      N = N->Children[0];
+    return N;
+  }
+
+  /// The register of N. A new constant gets this type at once.
+  Register registerOf(Node N, LLT Type) {
+    N = skipCopies(N);
+    if (N->Reg)
+      return N->Reg;
+    NewOperation New = make(N);
+    std::optional<OperationKey> Key =
+        keyOf(New, N->Kind == SelectNode::Constant ? Type : s32);
+    if (Key) {
+      if (auto Same = Known.find(*Key); Same != Known.end())
+        if (MachineInstr *Old = choose(*Same)) {
+          Again.push_back(&*Same);
+          return Old->getOperand(0).getReg();
+        }
+      if (auto Place = Planned.find(*Key); Place != Planned.end())
+        return Place->second;
+    }
+    Register Reg = Selector.plannedRegister();
+    Step.New[Reg] = std::move(New);
+    if (Key)
+      Planned[*Key] = Reg;
+    return Reg;
+  }
+
+  /// Nothing if LLVM's builder never looks for an equal one.
+  std::optional<OperationKey> keyOf(const NewOperation &New, LLT Type) const {
+    OperationKey Key;
+    unsigned Opcode = TargetOpcode::G_CONSTANT;
+    if (New.Kind == NewOperation::Constant) {
+      Key.push_back(int32_t(New.Number));
+    } else {
+      if (isAccess(New) || isComparison(New.Op))
+        return std::nullopt;
+      for (Register Operand : New.Operands)
+        Key.push_back(Operand.id());
+      switch (New.Op) {
+      case RuleOp::Sext8:
+      case RuleOp::Sext16:
+        Opcode = TargetOpcode::G_SEXT_INREG;
+        Key.push_back(New.Op == RuleOp::Sext8 ? 8 : 16);
+        break;
+      case RuleOp::Select:
+        Opcode = TargetOpcode::G_SELECT;
+        break;
+      default:
+        Opcode = opcodeOf(New.Op);
+      }
+    }
+    if (!CSE.shouldCSE(Opcode))
+      return std::nullopt;
+    return complete(std::move(Key), *Step.Old.getParent(), Opcode, Type);
+  }
+
+  /// Leaves out what the result does not need.
+  void countUses() {
+    if (Step.Same)
+      return Step.New.clear();
+    SmallVector<Register, 8> Open = {Step.Result};
+    SmallDenseSet<Register, 8> Needed = {Step.Result};
+    while (!Open.empty())
+      for (Register Operand : Step.New.find(Open.pop_back_val())->second.Operands) {
+        ++Step.Uses[Operand];
+        if (Step.New.contains(Operand) && Needed.insert(Operand).second)
+          Open.push_back(Operand);
+      }
+    Step.New.remove_if(
+        [&](const auto &New) { return !Needed.contains(New.first); });
+  }
 
   NewOperation make(Node N) {
     NewOperation New{NewOperation::Constant};
@@ -31,31 +235,61 @@ public:
     New.Kind = NewOperation::Operation;
     New.Op = N->Op;
     New.Memory = N->Memory;
-    for (Node Child : N->Children)
+    SmallVector<int64_t, 3> Numbers;
+    for (Node Child : N->Children) {
       // A branch keeps its target.
-      if (Child->Kind != SelectNode::Label)
-        New.Operands.push_back(use(Child));
+      if (Child->Kind == SelectNode::Label)
+        continue;
+      bool IsAddress = infoOf(New.Op).AccessesMemory && New.Operands.empty();
+      Register Operand = registerOf(Child, IsAddress ? p0 : s32);
+      New.Operands.push_back(Operand);
+      if (std::optional<int64_t> Number = numberOf(Operand))
+        Numbers.push_back(*Number);
+    }
+    if (!Numbers.empty() && Numbers.size() == New.Operands.size())
+      if (std::optional<int64_t> Number = fold(New.Op, Numbers)) {
+        New = {NewOperation::Constant};
+        New.Number = *Number;
+      }
     return New;
   }
 
-  Register use(Node N) {
-    N = skipCopies(N);
-    Register Reg = N->Reg;
-    if (!Reg) {
-      Reg = Selector.plannedRegister();
-      NewOperation New = make(N);
-      Step.New[Reg] = std::move(New);
+  /// The number of a constant. LLVM's builder does not look through copies either.
+  std::optional<int64_t> numberOf(Register Reg) const {
+    if (auto New = Step.New.find(Reg); New != Step.New.end()) {
+      if (New->second.Kind != NewOperation::Constant)
+        return std::nullopt;
+      return New->second.Number;
     }
-    ++Step.Uses[Reg];
-    return Reg;
-  }
-
-  static Node skipCopies(Node N) {
-    while (N->Kind == SelectNode::Operation && N->Op == RuleOp::Value && !N->Reg)
-      N = N->Children[0];
-    return N;
+    const MachineInstr *Def = Reg.isVirtual() ? MRI.getVRegDef(Reg) : nullptr;
+    if (!Def || Def->getOpcode() != TargetOpcode::G_CONSTANT ||
+        MRI.getType(Reg).isPointer())
+      return std::nullopt;
+    return Def->getOperand(1).getCImm()->getSExtValue();
   }
 };
+
+/// The key of an operation that LLVM's builder can use again.
+std::optional<OperationKey> keyOf(const MachineInstr &MI,
+                                  const MachineRegisterInfo &MRI,
+                                  const GISelCSEInfo &CSE) {
+  if (!CSE.shouldCSE(MI.getOpcode()) || MI.getFlags() || MI.getNumDefs() != 1 ||
+      !MRI.getRegClassOrRegBank(MI.getOperand(0).getReg()).isNull())
+    return std::nullopt;
+  OperationKey Key;
+  for (const MachineOperand &Operand : MI.uses()) {
+    if (Operand.isReg())
+      Key.push_back(Operand.getReg().id());
+    else if (Operand.isImm())
+      Key.push_back(Operand.getImm());
+    else if (Operand.isCImm() && Operand.getCImm()->getBitWidth() <= 32)
+      Key.push_back(Operand.getCImm()->getSExtValue());
+    else
+      return std::nullopt;
+  }
+  return complete(std::move(Key), *MI.getParent(), MI.getOpcode(),
+                  MRI.getType(MI.getOperand(0).getReg()));
+}
 
 /// The only register that MI writes, or none.
 Register resultOf(const MachineInstr &MI) {
@@ -63,6 +297,12 @@ Register resultOf(const MachineInstr &MI) {
     return Register();
   Register Reg = MI.getOperand(0).getReg();
   return Reg.isVirtual() ? Reg : Register();
+}
+
+/// Whether MI goes away if nobody reads its result. Phis can need each other in a circle,
+/// so they do not count.
+bool isValue(const MachineInstr &MI) {
+  return resultOf(MI) && !MI.isPHI() && MI.wouldBeTriviallyDead();
 }
 
 bool isAccess(const MachineInstr &MI) {
@@ -83,76 +323,38 @@ bool isCopy(const MachineInstr &MI) {
   }
 }
 
-} // namespace
+SmallVector<Register, 4> registersIn(const MachineInstr &MI) {
+  SmallVector<Register, 4> Registers;
+  for (const MachineOperand &Operand : MI.uses())
+    if (Operand.isReg() && Operand.getReg().isVirtual())
+      Registers.push_back(Operand.getReg());
+  return Registers;
+}
 
-StepCosts::StepCosts(MachineInstr &MI, RuleSelector &Selector,
-                     const MachineRegisterInfo &MRI)
-    : MI(MI), Selector(Selector), MRI(MRI) {}
-
-/// Goes through the users of MI's result. A tree has MaxDepth operations below the
-/// outermost one. So nothing further away has MI in its own.
-void StepCosts::findRegion() {
-  OperationReader Reader(Selector, MRI);
-  if (isAccess(MI))
-    Accesses.insert(&MI);
-  Register Result = resultOf(MI);
-  if (!Result)
-    return;
-  Above.insert(Result);
-  SmallVector<Register, 8> Level = {Result};
-  for (unsigned Depth = 0; !Level.empty(); ++Depth) {
-    SmallVector<Register, 8> Next;
-    // The loop adds values that only pass on another one.
-    for (unsigned I = 0; I < Level.size(); ++I) {
-      Register Reg = Level[I];
-      if (Depth == MaxDepth) {
-        Needed.insert(Reg);
-        continue;
-      }
-      for (MachineOperand &Use : MRI.use_nodbg_operands(Reg)) {
-        MachineInstr &User = *Use.getParent();
-        bool PassesOn = Reader.passesOn(User, Reg);
-        if (PassesOn || isExpression(User)) {
-          Register Outer = resultOf(User);
-          if (Above.insert(Outer))
-            (PassesOn ? Level : Next).push_back(Outer);
-          continue;
-        }
-        auto *Access = dyn_cast<GLoadStore>(&User);
-        if (isAccess(User) &&
-            !(Access && frameAddress(MRI, Access->getPointerReg())))
-          Accesses.insert(&User);
-        else
-          Needed.insert(Reg);
-      }
-    }
-    Level = std::move(Next);
+/// Calls Do for Reg and each register that only passes on its value to it.
+void eachSource(const MachineRegisterInfo &MRI, ArrayRef<OperationReader> Readers,
+                Register Reg, function_ref<void(Register)> Do) {
+  while (Reg.isVirtual()) {
+    const MachineInstr *Def = MRI.getVRegDef(Reg);
+    if (!Def)
+      return;
+    Do(Reg);
+    if (Def->getNumOperands() < 2 || !Def->getOperand(1).isReg())
+      return;
+    Reg = Def->getOperand(1).getReg();
+    if (none_of(Readers, [&](const OperationReader &Reader) {
+          return Reader.passesOn(*Def, Reg);
+        }))
+      return;
   }
 }
 
-PlannedStep StepCosts::plan(const RuleSelector::Combination &C) {
-  PlannedStep Step(MI, resultOf(MI));
-  StepPlanner Planner(Selector, Step);
-  for (auto [Reg, Value] : C.Frozen) {
-    NewOperation Copy{NewOperation::Freeze};
-    Copy.Operands.push_back(Planner.use(Value));
-    Step.New[Reg] = std::move(Copy);
-  }
-  Node Result = StepPlanner::skipCopies(C.Result);
-  if (Step.Result && Result->Reg) {
-    Step.Same = Result->Reg;
-  } else {
-    NewOperation New = Planner.make(Result);
-    Step.New[Step.Result] = std::move(New);
-  }
-  // What nobody needs any more goes away too.
-  SmallVector<const MachineInstr *, 8> Open = {&MI};
-  Step.Gone.insert(&MI);
+/// Notes which instructions nobody needs after the step.
+void removeUnneeded(const MachineRegisterInfo &MRI, PlannedStep &Step) {
+  SmallVector<const MachineInstr *, 8> Open = {&Step.Old};
+  Step.Gone.insert(&Step.Old);
   while (!Open.empty()) {
-    for (const MachineOperand &Operand : Open.pop_back_val()->uses()) {
-      if (!Operand.isReg() || !Operand.getReg().isVirtual())
-        continue;
-      Register Reg = Operand.getReg();
+    for (Register Reg : registersIn(*Open.pop_back_val())) {
       const MachineInstr *Def = MRI.getVRegDef(Reg);
       if (!Def || Step.Gone.contains(Def) || resultOf(*Def) != Reg ||
           !Def->wouldBeTriviallyDead() || Step.Uses.lookup(Reg) ||
@@ -166,197 +368,495 @@ PlannedStep StepCosts::plan(const RuleSelector::Combination &C) {
       }
     }
   }
-  return Step;
 }
 
-StepCosts::MaybePrice StepCosts::priceOf(Node N, Register Result) {
+} // namespace
+
+StepCosts::StepCosts(MachineFunction &MF, GISelCSEInfo &CSE,
+                     GISelObserverWrapper *Observers)
+    : MF(MF), MRI(MF.getRegInfo()), CSE(CSE), Observers(Observers) {}
+
+//===-- Prices ------------------------------------------------------------===//
+
+/// The price of an operation with these operands. If it is not known, all of them count
+/// as read.
+StepCosts::PriceRef StepCosts::priceOf(RuleSelector &Selector, Node N,
+                                       Register Result,
+                                       ArrayRef<Register> Operands) const {
   Price P;
-  std::optional<Cost> Sum = Selector.price(N, Result, P.Read);
-  if (!Sum)
-    return std::nullopt;
-  P.Cycles = Sum->Cycles;
-  P.Bytes = Sum->Bytes;
-  return P;
-}
-
-/// What it costs to have the value of Reg in this register. Other operations of LLVM's
-/// than those of rules cost the same before and after the step, so here they cost nothing.
-StepCosts::MaybePrice StepCosts::priceOfValue(Register Reg,
-                                              const PlannedStep *Step) {
-  Price Nothing;
-  auto ByCopy = [&](Register From) {
-    Nothing.Read.push_back(From);
-    return Nothing;
-  };
-  OperationReader Reader(Selector, MRI, OperationReader::Selecting, Step);
-  Node N = nullptr;
-  if (Step) {
-    if (Reg == Step->Result && Step->Same)
-      return ByCopy(Step->Same);
-    auto New = Step->New.find(Reg);
-    if (New != Step->New.end()) {
-      if (New->second.Kind == NewOperation::Freeze)
-        return ByCopy(New->second.Operands[0]);
-      N = Reader.operation(New->second);
-      return N ? priceOf(N, Reg) : Nothing;
-    }
+  if (std::optional<Cost> Sum = Selector.price(N, Result, P.Read)) {
+    P.Cycles = Sum->Cycles;
+    P.Bytes = Sum->Bytes;
+  } else {
+    P.IsKnown = false;
+    P.Read.assign(Operands.begin(), Operands.end());
   }
-  MachineInstr *Def = MRI.getVRegDef(Reg);
-  if (!Def)
-    return Nothing;
-  if (isCopy(*Def))
-    return ByCopy(Def->getOperand(1).getReg());
-  if (!frameAddress(MRI, Reg))
-    N = Reader.operation(*Def);
-  return N ? priceOf(N, Reg) : Nothing;
+  return std::make_shared<const Price>(std::move(P));
 }
 
-/// The same for a branch, load or store.
-StepCosts::MaybePrice StepCosts::priceOfOutermost(MachineInstr &Outer,
-                                                  const PlannedStep *Step) {
+/// The price of a branch, load or store.
+StepCosts::PriceRef StepCosts::priceOfAccess(RuleSelector &Selector,
+                                             MachineInstr &Outer,
+                                             const PlannedStep *Step) const {
   const NewOperation *New = nullptr;
-  if (Step && &Outer == &MI)
+  if (Step && &Outer == &Step->Old)
     for (const auto &[Reg, Operation] : Step->New)
-      if (Operation.Kind == NewOperation::Operation &&
-          (Operation.Op == RuleOp::Branch ||
-           infoOf(Operation.Op).AccessesMemory))
+      if (isAccess(Operation))
         New = &Operation;
+  SmallVector<Register, 4> Operands;
+  if (New)
+    Operands.assign(New->Operands.begin(), New->Operands.end());
   OperationReader Reader(Selector, MRI, OperationReader::Selecting, Step);
   auto *Access = dyn_cast<GLoadStore>(&Outer);
   if (!Access) {
-    Register Condition = New ? New->Operands[0] : Outer.getOperand(0).getReg();
-    return priceOf(Selector.operation(RuleOp::Branch,
-                                      {Reader.condition(Condition),
-                                       Selector.target(Outer.getOperand(1))}),
-                   Register());
+    if (!New)
+      Operands = {Outer.getOperand(0).getReg()};
+    Node Branch = Selector.operation(RuleOp::Branch,
+                                     {Reader.condition(Operands[0]),
+                                      Selector.target(Outer.getOperand(1))});
+    return priceOf(Selector, Branch, Register(), Operands);
   }
   bool IsStore = isa<GStore>(Outer);
-  Register Address = New ? New->Operands[0] : Access->getPointerReg();
-  Register Value;
-  if (IsStore)
-    Value = New ? New->Operands[1] : Access->getReg(0);
+  if (!New) {
+    Operands = {Access->getPointerReg()};
+    if (IsStore)
+      Operands.push_back(Access->getReg(0));
+  }
+  Register Value = IsStore ? Operands[1] : Register();
   // The instruction for a place in the stack frame is always the same.
-  Register Source = Reader.source(Address);
+  Register Source = Reader.source(Operands[0]);
   if (!(Step && Step->New.contains(Source)) && frameAddress(MRI, Source)) {
     Price P;
     if (Value)
       P.Read.push_back(Value);
-    return P;
+    return std::make_shared<const Price>(std::move(P));
   }
-  return priceOf(Reader.access(New ? New->Op : accessOf(*Access).Op, Address,
-                               Value, &Access->getMMO()),
-                 IsStore ? Register() : Access->getReg(0));
+  Node N = Reader.access(New ? New->Op : accessOf(*Access).Op, Operands[0], Value,
+                         &Access->getMMO());
+  return priceOf(Selector, N, IsStore ? Register() : Access->getReg(0), Operands);
 }
 
-/// Whether only the region needs Reg in a register. Otherwise it is there anyway, or
-/// counts as if it were.
-bool StepCosts::isInside(Register Reg, unsigned Levels) {
-  if (auto Known = Inside.find(Reg); Known != Inside.end())
-    return Known->second;
-  OperationReader Reader(Selector, MRI);
-  bool Is =
-      all_of(MRI.use_nodbg_instructions(Reg), [&](MachineInstr &User) {
-        if (&User == &MI || Accesses.contains(&User))
-          return true;
-        Register Outer = resultOf(User);
-        if (!Outer)
-          return false;
-        if (Above.contains(Outer) || Kept.contains(Outer))
-          return true;
-        return (isExpression(User) || isCopy(User)) && Levels > 0 &&
-               isInside(Outer, Levels - 1);
-      });
-  Inside[Reg] = Is;
-  return Is;
-}
-
-/// The costs before or after a step.
-struct StepCosts::Side {
-  const PlannedStep *Step;
-  uint64_t Cycles = 0;
-  uint64_t Bytes = 0;
-  /// What the instructions read, and which of it has its price in the sum already.
-  SmallSetVector<Register, 16> Read;
-  SmallSetVector<Register, 16> Priced;
-
-  /// Returns false if there is no price.
-  bool add(const MaybePrice &P) {
-    if (!P)
-      return false;
-    Cycles += P->Cycles;
-    Bytes += P->Bytes;
-    for (Register Reg : P->Read)
-      if (Reg.isVirtual())
-        Read.insert(Reg);
-    return true;
-  }
-};
-
-std::optional<RuleSelector::Change>
-StepCosts::changeOf(const RuleSelector::Combination &C) {
-  if (Accesses.empty() && Above.empty())
-    findRegion();
-  PlannedStep Step = plan(C);
-
-  // A value that the pattern covers can stay, because something else needs it too. What it
-  // reads can then be shared with the new operations, so it belongs to the comparison.
-  Kept.clear();
-  Inside.clear();
-  SmallVector<Register, 4> Others;
-  copy_if(C.Covered, std::back_inserter(Others),
-          [&](Register Reg) { return !isInside(Reg); });
-  Kept.insert(Others.begin(), Others.end());
-  Inside.clear();
-
-  std::array<Side, 2> Sides = {Side{nullptr}, Side{&Step}};
-  auto &[Before, After] = Sides;
-  auto AddValue = [&](Side &S, Register Reg) {
-    if (!S.Priced.insert(Reg))
-      return true;
-    if (S.Step)
-      return S.add(priceOfValue(Reg, S.Step));
-    auto [Place, IsNew] = ValuesBefore.try_emplace(Reg);
-    if (IsNew)
-      Place->second = priceOfValue(Reg, nullptr);
-    return S.add(Place->second);
+/// What it costs to have the value of Reg in this register. Operations of LLVM's that no
+/// rule has cost nothing here.
+StepCosts::PriceRef StepCosts::priceOfValue(RuleSelector &Selector, Register Reg,
+                                            const PlannedStep *Step) const {
+  auto Reads = [](ArrayRef<Register> Registers) {
+    Price P;
+    P.Read.assign(Registers.begin(), Registers.end());
+    return std::make_shared<const Price>(std::move(P));
   };
-  for (MachineInstr *Access : Accesses) {
-    auto [Place, IsNew] = AccessesBefore.try_emplace(Access);
-    if (IsNew)
-      Place->second = priceOfOutermost(*Access, nullptr);
-    if (!Before.add(Place->second) ||
-        !After.add(priceOfOutermost(*Access, &Step)))
-      return std::nullopt;
+  OperationReader Reader(Selector, MRI, OperationReader::Selecting, Step);
+  if (Step) {
+    if (Reg == Step->Result && Step->Same)
+      return Reads(Step->Same);
+    if (auto Place = Step->New.find(Reg); Place != Step->New.end()) {
+      const NewOperation &New = Place->second;
+      if (New.Kind == NewOperation::Freeze)
+        return Reads(New.Operands);
+      if (isAccess(New))
+        return isValue(Step->Old)
+                   ? priceOfAccess(Selector, const_cast<MachineInstr &>(Step->Old),
+                                   Step)
+                   : Reads({});
+      return priceOf(Selector, Reader.operation(New), Reg, New.Operands);
+    }
   }
-  for (Side &S : Sides)
-    for (Register Reg : concat<const Register>(Needed, Kept))
-      if (!AddValue(S, Reg))
-        return std::nullopt;
+  MachineInstr *Def = MRI.getVRegDef(Reg);
+  if (!Def || !isValue(*Def) || (Step && Step->Gone.contains(Def)) ||
+      frameAddress(MRI, Reg))
+    return Reads({});
+  if (isAccess(*Def))
+    return priceOfAccess(Selector, *Def, Step);
+  SmallVector<Register, 4> Operands = registersIn(*Def);
+  switch (Def->getOpcode()) {
+  case TargetOpcode::G_GLOBAL_VALUE:
+  case TargetOpcode::G_BLOCK_ADDR:
+  case TargetOpcode::G_JUMP_TABLE:
+  case TargetOpcode::G_CONSTANT_POOL:
+    return priceOf(Selector, Selector.target(Def->getOperand(1)), Reg, {});
+  }
+  Node N = isCopy(*Def) ? nullptr : Reader.operation(*Def);
+  return N ? priceOf(Selector, N, Reg, Operands) : Reads(Operands);
+}
 
-  // The values that these read, and so on. One that both sides read costs the same if MI is
-  // not in it, so both can leave it out. If only one side has read it until now, that one
-  // counts it, and then the other must too when it comes to it.
-  for (bool Changes = true; Changes;) {
-    Changes = false;
-    for (unsigned Own : {0, 1}) {
-      Side &S = Sides[Own], &Other = Sides[1 - Own];
-      // AddValue adds to this list.
-      for (unsigned I = 0; I < S.Read.size(); ++I) {
-        Register Reg = S.Read[I];
-        if (S.Priced.contains(Reg))
-          continue;
-        if (!Step.New.contains(Reg)) {
-          bool IsSame = !Above.contains(Reg) && Other.Read.contains(Reg) &&
-                        !Other.Priced.contains(Reg);
-          if (IsSame || !isInside(Reg))
-            continue;
-        }
-        Changes = true;
-        if (!AddValue(S, Reg))
-          return std::nullopt;
+/// The price of an instruction that is there also if nobody reads a result.
+StepCosts::PriceRef StepCosts::priceOfOther(RuleSelector &Selector,
+                                            MachineInstr &MI,
+                                            const PlannedStep *Step) const {
+  if (isAccess(MI))
+    return priceOfAccess(Selector, MI, Step);
+  Price P;
+  P.Read = registersIn(MI);
+  return std::make_shared<const Price>(std::move(P));
+}
+
+/// The price of a value in the function as it is.
+StepCosts::PriceRef StepCosts::priceNow(Register Reg) const {
+  MachineInstr *Def = MRI.getVRegDef(Reg);
+  MachineBasicBlock &MBB = Def ? *Def->getParent() : MF.front();
+  RuleSelector Selector(MBB, MBB.begin(), DebugLoc());
+  return priceOfValue(Selector, Reg, nullptr);
+}
+
+//===-- What a change means for the function ------------------------------===//
+
+/// Goes through everything whose tree contains a value of Starts. A tree has MaxDepth
+/// operations below the outermost one, so nothing further up can contain it. Only the
+/// condition of a `select` starts again with this number, which FollowsConditions
+/// respects. Each of Readers sees the function in another way.
+StepCosts::Region StepCosts::regionOf(ArrayRef<Register> Starts,
+                                      ArrayRef<OperationReader> Readers,
+                                      bool FollowsConditions) const {
+  Region R;
+  // How many operations each value is above the nearest start.
+  DenseMap<Register, unsigned> Levels;
+  SmallVector<std::pair<Register, unsigned>, 16> Open;
+  auto Reach = [&](Register Reg, unsigned Level) {
+    auto [Place, IsNew] = Levels.try_emplace(Reg, Level);
+    if (!IsNew && Place->second <= Level)
+      return;
+    Place->second = Level;
+    Open.push_back({Reg, Level});
+  };
+  for (Register Reg : Starts)
+    Reach(Reg, 0);
+  for (unsigned I = 0; I < Open.size(); ++I) {
+    auto [Reg, Level] = Open[I];
+    // Later there is a shorter way.
+    if (Levels.lookup(Reg) < Level || Level == MaxDepth)
+      continue;
+    for (MachineOperand &Use : MRI.use_nodbg_operands(Reg)) {
+      MachineInstr &User = *Use.getParent();
+      bool PassesOn = any_of(Readers, [&, Reg = Reg](const OperationReader &Reader) {
+        return Reader.passesOn(User, Reg);
+      });
+      if (PassesOn || isExpression(User)) {
+        bool StartsAgain = FollowsConditions &&
+                           User.getOpcode() == TargetOpcode::G_SELECT &&
+                           Use.getOperandNo() == 1;
+        Register Outer = resultOf(User);
+        R.Values.insert(Outer);
+        Reach(Outer, PassesOn ? Level : StartsAgain ? 0 : Level + 1);
+      } else if (isAccess(User)) {
+        if (isValue(User))
+          R.Values.insert(resultOf(User));
+        else
+          R.Others.insert(&User);
       }
     }
   }
-  return RuleSelector::Change(int64_t(After.Cycles - Before.Cycles),
-                              int64_t(After.Bytes - Before.Bytes));
+  return R;
+}
+
+/// How C changes the cost, with the values that become needed or stop to be.
+///
+/// First everything new is added, and then everything old goes away. So each value begins
+/// and stops to be needed at most once, and the time does not depend on their order.
+StepCosts::Outcome
+StepCosts::follow(const Changes &C,
+                  function_ref<PriceRef(Register)> PriceAfter) {
+  Outcome O;
+  SmallVector<Register, 16> Open;
+  auto WasNeeded = [&](Register Reg) { return Readers.lookup(Reg) > 0; };
+  auto IsNeeded = [&](Register Reg) {
+    return int(Readers.lookup(Reg)) + O.Readers.lookup(Reg) > 0;
+  };
+  /// Whether the sum has the price of Reg now.
+  auto IsCounted = [&](Register Reg) {
+    auto Place = O.Values.find(Reg);
+    return Place == O.Values.end() ? WasNeeded(Reg) : Place->second != nullptr;
+  };
+  auto Add = [&](const Price &P, int Sign) {
+    O.Cycles += Sign * int64_t(P.Cycles);
+    O.Bytes += Sign * int64_t(P.Bytes);
+    for (Register Reg : P.Read)
+      if (Reg.isVirtual()) {
+        O.Readers[Reg] += Sign;
+        Open.push_back(Reg);
+      }
+  };
+  auto Know = [&](const PriceRef &P) { O.IsKnown &= P->IsKnown; };
+
+  SmallVector<PriceRef, 8> Old(C.Lost.begin(), C.Lost.end());
+  for (const PriceRef &P : C.Gained)
+    Add(*P, 1);
+  for (Register Reg : C.Values) {
+    if (!WasNeeded(Reg))
+      continue;
+    Old.push_back(Values.lookup(Reg));
+    PriceRef New = PriceAfter(Reg);
+    O.Values[Reg] = New;
+    Add(*New, 1);
+  }
+  while (!Open.empty()) {
+    Register Reg = Open.pop_back_val();
+    if (IsCounted(Reg))
+      continue;
+    bool IsChanged = C.Values.contains(Reg);
+    if (!IsChanged && !Values.contains(Reg))
+      Values[Reg] = priceNow(Reg);
+    PriceRef New = IsChanged ? PriceAfter(Reg) : Values.lookup(Reg);
+    O.Values[Reg] = New;
+    Add(*New, 1);
+  }
+
+  for (const PriceRef &P : Old)
+    Add(*P, -1);
+  while (!Open.empty()) {
+    Register Reg = Open.pop_back_val();
+    if (IsNeeded(Reg) || !IsCounted(Reg))
+      continue;
+    auto Place = O.Values.find(Reg);
+    PriceRef P = Place == O.Values.end() ? Values.lookup(Reg) : Place->second;
+    O.Values[Reg] = nullptr;
+    Add(*P, -1);
+  }
+
+  // Unknown prices only matter where something changes.
+  for_each(C.Lost, Know);
+  for_each(C.Gained, Know);
+  for (const auto &[Reg, New] : O.Values) {
+    bool IsChanged = C.Values.contains(Reg);
+    if (WasNeeded(Reg) && (IsChanged || !New))
+      Know(Values.lookup(Reg));
+    if (New && (IsChanged || !WasNeeded(Reg)))
+      Know(New);
+  }
+  return O;
+}
+
+//===-- The function as it is ---------------------------------------------===//
+
+void StepCosts::noteOperands(const MachineInstr &MI) {
+  for (const MachineOperand &Operand : MI.operands())
+    if (Operand.isReg() && Operand.getReg().isVirtual())
+      (Operand.isDef() ? Redefined : Used).insert(Operand.getReg());
+}
+
+void StepCosts::forgetKey(const MachineInstr &MI) {
+  auto Place = Keys.find(&MI);
+  if (Place == Keys.end())
+    return;
+  auto Same = Equal.find(Place->second);
+  Same->second.remove(const_cast<MachineInstr *>(&MI));
+  if (Same->second.empty())
+    Equal.erase(Same);
+  Keys.erase(Place);
+}
+
+/// MI goes away, or its operands do.
+void StepCosts::erasingInstr(MachineInstr &MI) {
+  if (MI.isDebugInstr())
+    return;
+  Changed.remove(&MI);
+  noteOperands(MI);
+  forgetKey(MI);
+  if (auto Place = Others.find(&MI); Place != Others.end()) {
+    Lost.push_back(Place->second);
+    Others.erase(Place);
+  }
+}
+
+void StepCosts::changingInstr(MachineInstr &MI) { erasingInstr(MI); }
+
+/// Its operands can still be missing.
+void StepCosts::createdInstr(MachineInstr &MI) {
+  if (!MI.isDebugInstr())
+    Changed.insert(&MI);
+}
+
+void StepCosts::changedInstr(MachineInstr &MI) {
+  if (!MI.isDebugInstr())
+    Changed.insert(&MI);
+}
+
+/// Takes in what changed since the last question. The first time, this is everything.
+void StepCosts::update() {
+  if (!HasStarted) {
+    HasStarted = true;
+    if (Observers)
+      Observers->addObserver(this);
+    for (MachineBasicBlock &MBB : MF)
+      for (MachineInstr &MI : MBB)
+        changedInstr(MI);
+  }
+  for (MachineInstr *MI : Changed) {
+    noteOperands(*MI);
+    forgetKey(*MI);
+    if (std::optional<OperationKey> Key = keyOf(*MI, MRI, CSE)) {
+      Equal[*Key].insert(MI);
+      Keys[MI] = std::move(*Key);
+    }
+  }
+  if (Redefined.empty() && Used.empty() && Lost.empty())
+    return;
+
+  RuleSelector Selector(MF.front(), MF.front().begin(), DebugLoc());
+  const OperationReader Reader(Selector, MRI);
+  SmallVector<Register, 16> Starts(Redefined.begin(), Redefined.end());
+  for (Register Reg : Used)
+    eachSource(MRI, Reader, Reg, [&](Register Source) {
+      bool Is = Reader.isShared(Source);
+      auto [Place, IsNew] = Shared.try_emplace(Source, Is);
+      if (IsNew || Place->second != Is)
+        Starts.push_back(Source);
+      Place->second = Is;
+    });
+  Region R = regionOf(Starts, Reader, /*FollowsConditions=*/true);
+
+  Changes C;
+  C.Values = std::move(R.Values);
+  C.Values.insert(Redefined.begin(), Redefined.end());
+  C.Lost = std::move(Lost);
+  for (MachineInstr *MI : Changed)
+    if (!isValue(*MI))
+      R.Others.insert(MI);
+  for (MachineInstr *MI : R.Others) {
+    RuleSelector Own(*MI->getParent(), MI, DebugLoc());
+    PriceRef &Known = Others[MI];
+    if (Known)
+      C.Lost.push_back(Known);
+    Known = priceOfOther(Own, *MI, nullptr);
+    C.Gained.push_back(Known);
+  }
+  DenseMap<Register, PriceRef> New;
+  Outcome O = follow(C, [&](Register Reg) {
+    PriceRef &P = New[Reg];
+    if (!P)
+      P = priceNow(Reg);
+    return P;
+  });
+  for (Register Reg : C.Values) {
+    Values.erase(Reg);
+    if (auto Place = New.find(Reg); Place != New.end())
+      Values[Reg] = Place->second;
+  }
+  for (auto [Reg, More] : O.Readers)
+    Readers[Reg] += More;
+  Total.first += O.Cycles;
+  Total.second += O.Bytes;
+  Changed.clear();
+  Redefined.clear();
+  Used.clear();
+  Lost.clear();
+}
+
+//===-- A step ------------------------------------------------------------===//
+
+std::optional<RuleSelector::Change>
+StepCosts::changeOf(MachineInstr &MI, RuleSelector &Selector,
+                    const RuleSelector::Combination &C) {
+  return compare(MI, Selector, C, nullptr);
+}
+
+/// The same, and says in Last whether something changes that this does not see.
+std::optional<RuleSelector::Change>
+StepCosts::compare(MachineInstr &MI, RuleSelector &Selector,
+                   const RuleSelector::Combination &C, LastStep *Last) {
+  update();
+  PlannedStep Step(MI, resultOf(MI));
+  StepPlanner(Selector, MRI, CSE, Equal, Step).plan(C);
+  removeUnneeded(MRI, Step);
+  const OperationReader Views[] = {
+      {Selector, MRI},
+      {Selector, MRI, OperationReader::Selecting, &Step}};
+
+  // Operands with more or fewer users than before. If only one user is left, it can
+  // contain the value from now on, also if it is not above MI.
+  SmallSetVector<Register, 8> Operands;
+  for (const MachineInstr *Old : Step.Gone)
+    Operands.insert_range(registersIn(*Old));
+  for (const auto &Use : Step.Uses)
+    Operands.insert(Use.first);
+  if (Step.Same)
+    Operands.insert(Step.Same);
+  SmallVector<Register, 8> Starts;
+  for (Register Reg : Operands)
+    if (!Step.New.contains(Reg) || Reg == Step.Result)
+      eachSource(MRI, Views, Reg, [&](Register Source) {
+        if (Views[0].isShared(Source) != Views[1].isShared(Source))
+          Starts.push_back(Source);
+      });
+
+  if (Step.Result)
+    Starts.push_back(Step.Result);
+
+  Changes All;
+  Region R = regionOf(Starts, Views, /*FollowsConditions=*/false);
+  All.Values = std::move(R.Values);
+  for (const auto &[Reg, New] : Step.New)
+    if (Reg)
+      All.Values.insert(Reg);
+  if (Step.Result)
+    All.Values.insert(Step.Result);
+
+  for (const MachineInstr *Old : Step.Gone)
+    if (Others.contains(Old))
+      R.Others.insert(const_cast<MachineInstr *>(Old));
+  for (MachineInstr *Other : R.Others) {
+    All.Lost.push_back(Others.lookup(Other));
+    if (Other == &MI || !Step.Gone.contains(Other))
+      All.Gained.push_back(priceOfOther(Selector, *Other, &Step));
+  }
+
+  DenseMap<Register, PriceRef> New;
+  Outcome O = follow(All, [&](Register Reg) {
+    PriceRef &P = New[Reg];
+    if (!P)
+      P = priceOfValue(Selector, Reg, &Step);
+    return P;
+  });
+  if (!O.IsKnown)
+    return std::nullopt;
+  if (Last) {
+    Region Complete = regionOf(Starts, Views, /*FollowsConditions=*/true);
+    Last->IsInCondition =
+        any_of(Complete.Values,
+               [&](Register Reg) { return !All.Values.contains(Reg); }) ||
+        any_of(Complete.Others,
+               [&](MachineInstr *Other) { return !R.Others.contains(Other); });
+  }
+  return RuleSelector::Change(O.Cycles, O.Bytes);
+}
+
+void StepCosts::willApply(MachineInstr &MI, RuleSelector &Selector,
+                          const RuleSelector::Combination &C) {
+  update();
+  PlannedStep Step(MI, resultOf(MI));
+  StepPlanner Planner(Selector, MRI, CSE, Equal, Step);
+  Planner.plan(C);
+  // LLVM knows only one of several equal operations, or none if that one has gone away.
+  for (const EqualOperations::value_type *Same : Planner.Again) {
+    for (MachineInstr *Other : Same->second)
+      CSE.handleRemoveInst(Other);
+    CSE.recordNewInstruction(Planner.choose(*Same));
+  }
+  if (!ChecksSteps)
+    return;
+  LastStep New;
+  New.Rule = C.From->Name;
+  std::optional<RuleSelector::Change> Planned = compare(MI, Selector, C, &New);
+  if (!Planned)
+    return;
+  New.Planned = *Planned;
+  Last = std::move(New);
+}
+
+void StepCosts::checkLastStep() {
+  if (!Last)
+    return;
+  const RuleSelector::Change Before = Total;
+  update();
+  StepCosts Whole(MF, CSE, nullptr);
+  Whole.update();
+  if (Whole.Total != Total)
+    internalError("the costs of the function are not what the steps made of them",
+                  MF.getName());
+  errs() << "checked " << MF.getName() << ": " << Last->Rule << ' '
+         << Last->Planned.first << ' ' << Last->Planned.second << " real "
+         << Total.first - Before.first << ' ' << Total.second - Before.second;
+  if (Last->IsInCondition)
+    errs() << " condition";
+  errs() << '\n';
+  Last.reset();
 }

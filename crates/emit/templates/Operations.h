@@ -125,11 +125,13 @@ public:
   /// Whether MI only passes on the value of its operand Reg, and the reader looks
   /// through it.
   bool passesOn(const MachineInstr &MI, Register Reg) const;
+  /// Whether the value of Reg is needed at more than one place, also twice by one
+  /// instruction. Debug information does not count, because it must not change the code.
+  bool isShared(Register Reg) const;
 
 private:
   const NewOperation *planned(Register Reg) const;
   bool isBooleanMask(const MachineInstr &MI) const;
-  bool isShared(Register Reg) const;
 };
 
 /// Whether an operation around MI can read it as a part of its own tree.

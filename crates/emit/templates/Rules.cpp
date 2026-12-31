@@ -1820,8 +1820,9 @@ std::optional<Cost> RuleSelector::price(Node N, Register Result,
   return W->Sum;
 }
 
-/// Inserts the instructions of a way, or only notes what they read. This names the same nodes and takes the registers in
-/// the same order as the search, so the same ones are free for each part.
+/// Inserts the instructions of a way, or only notes what they read. This names the same
+/// nodes and takes the registers in the same order as the search, so the same ones are
+/// free for each part.
 void RuleSelector::write(const Way &W, Node N, Register Result) {
   if (W.Kind == Way::InRegister) {
     if (!W.Parts.empty())

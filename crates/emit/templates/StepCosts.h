@@ -8,73 +8,153 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringRef.h"
+#include "llvm/CodeGen/GlobalISel/GISelChangeObserver.h"
 #include "llvm/CodeGen/Register.h"
+#include <map>
+#include <memory>
 #include <optional>
 
 namespace llvm {
+class GISelCSEInfo;
+class MachineFunction;
 class MachineInstr;
 class MachineRegisterInfo;
 } // namespace llvm
 
 namespace llvm::@ID@ {
 
-/// The costs around one instruction MI, which `combine` rules may replace. Instruction
-/// selection reads trees of operations, so another way to calculate MI can change how
-/// each expression that contains it is written. These are the region of MI:
-///
-/// - Its outermost expressions are branches, loads, stores and all values that something
-///   else needs in a register.
-/// - Each costs what the search of selection finds, for the program as it is and as it
-///   would be. Values that these instructions read from a register are calculated once
-///   more, if nothing outside the region needs them. Otherwise they are there anyway.
-///
-/// This inserts and changes nothing.
-class StepCosts {
-public:
-  StepCosts(MachineInstr &MI, RuleSelector &Selector,
-            const MachineRegisterInfo &MRI);
+/// The operands of an operation with its block, opcode and type.
+using OperationKey = SmallVector<int64_t, 6>;
+/// The operations of the function that LLVM's builder can use again. Those with the same
+/// key are equal.
+using EqualOperations = std::map<OperationKey, SmallSetVector<MachineInstr *, 1>>;
 
-  /// How the cost of the region changes, or nothing if it is not known before or after
-  /// the step.
+/// What instruction selection will make of a function. It reads trees of operations and
+/// starts with the last one, so it only calculates a value in a register if another
+/// instruction reads it there. An operation that all its users contain costs nothing.
+///
+/// This knows the price of each value, and how many instructions read it. A step only
+/// changes the prices of what contains the changed operations. If these then read other
+/// values, those can begin or stop to be needed, and so on. So the change is the one of
+/// the whole function, but takes only time for what differs.
+///
+/// It learns from LLVM's messages what changed in the function, and inserts nothing.
+class StepCosts final : public GISelChangeObserver {
+public:
+  /// Nothing happens until the first question.
+  /// CSE is what LLVM's builder asks for equal operations.
+  StepCosts(MachineFunction &MF, GISelCSEInfo &CSE,
+            GISelObserverWrapper *Observers);
+
+  /// How the cost of the function changes if C replaces MI, or nothing if the cost of
+  /// something that changes is not known before or after the step. Selector made C.
   std::optional<RuleSelector::Change>
-  changeOf(const RuleSelector::Combination &C);
+  changeOf(MachineInstr &MI, RuleSelector &Selector,
+           const RuleSelector::Combination &C);
+
+  /// Must be called before C replaces MI, so that LLVM's builder uses the same operations
+  /// again as the comparison.
+  void willApply(MachineInstr &MI, RuleSelector &Selector,
+                 const RuleSelector::Combination &C);
+  /// For the hidden option that compares each step with the whole function. Called when
+  /// LLVM has removed what nobody needs after the step.
+  void checkLastStep();
+
+  void erasingInstr(MachineInstr &MI) override;
+  void createdInstr(MachineInstr &MI) override;
+  void changingInstr(MachineInstr &MI) override;
+  void changedInstr(MachineInstr &MI) override;
 
 private:
   /// What some instructions cost, and which registers they read.
   struct Price {
     uint64_t Cycles = 0;
     uint64_t Bytes = 0;
+    bool IsKnown = true;
     SmallVector<Register, 4> Read;
   };
-  using MaybePrice = std::optional<Price>;
-  struct Side;
+  using PriceRef = std::shared_ptr<const Price>;
 
-  void findRegion();
-  PlannedStep plan(const RuleSelector::Combination &C);
-  MaybePrice priceOf(RuleSelector::Node N, Register Result);
-  MaybePrice priceOfValue(Register Reg, const PlannedStep *Step);
-  MaybePrice priceOfOutermost(MachineInstr &Outer, const PlannedStep *Step);
-  bool isInside(Register Reg, unsigned Levels = MaxDepth);
+  /// What contains certain values.
+  struct Region {
+    SmallSetVector<Register, 16> Values;
+    /// Instructions that are there also if nobody reads a result.
+    SmallSetVector<MachineInstr *, 8> Others;
+  };
 
-  MachineInstr &MI;
-  RuleSelector &Selector;
+  /// The prices that change.
+  struct Changes {
+    SmallSetVector<Register, 16> Values;
+    /// Of instructions that are there also if nobody reads a result.
+    SmallVector<PriceRef, 4> Lost, Gained;
+  };
+
+  struct Outcome {
+    int64_t Cycles = 0;
+    int64_t Bytes = 0;
+    bool IsKnown = true;
+    /// How many more instructions read each register.
+    DenseMap<Register, int> Readers;
+    /// The new prices of values, or null for those that are not needed afterwards.
+    DenseMap<Register, PriceRef> Values;
+  };
+
+  /// A step of a rule, for the hidden option.
+  struct LastStep {
+    StringRef Rule;
+    RuleSelector::Change Planned;
+    /// Whether an expression changes that sees the step only through the condition of a
+    /// `select`. The comparison leaves these out.
+    bool IsInCondition = false;
+  };
+
+  PriceRef priceOf(RuleSelector &Selector, RuleSelector::Node N, Register Result,
+                   ArrayRef<Register> Operands) const;
+  PriceRef priceOfAccess(RuleSelector &Selector, MachineInstr &Access,
+                         const PlannedStep *Step) const;
+  PriceRef priceOfValue(RuleSelector &Selector, Register Reg,
+                        const PlannedStep *Step) const;
+  PriceRef priceOfOther(RuleSelector &Selector, MachineInstr &MI,
+                        const PlannedStep *Step) const;
+  PriceRef priceNow(Register Reg) const;
+
+  void noteOperands(const MachineInstr &MI);
+  void forgetKey(const MachineInstr &MI);
+  void update();
+  Region regionOf(ArrayRef<Register> Starts, ArrayRef<OperationReader> Readers,
+                  bool FollowsConditions) const;
+  Outcome follow(const Changes &C,
+                 function_ref<PriceRef(Register)> PriceAfter);
+  std::optional<RuleSelector::Change>
+  compare(MachineInstr &MI, RuleSelector &Selector,
+          const RuleSelector::Combination &C, LastStep *Last);
+
+  MachineFunction &MF;
   const MachineRegisterInfo &MRI;
+  GISelCSEInfo &CSE;
+  GISelObserverWrapper *Observers;
+  bool HasStarted = false;
 
-  /// The branches, loads and stores that contain MI, or that are MI.
-  SmallSetVector<MachineInstr *, 4> Accesses;
-  /// All values that contain MI, with its own result.
-  SmallSetVector<Register, 8> Above;
-  /// Those that something else needs.
-  SmallSetVector<Register, 4> Needed;
-  /// Values under MI that something outside the region needs, although the pattern covers
-  /// them.
-  SmallSetVector<Register, 4> Kept;
-  /// See isInside.
-  DenseMap<Register, bool> Inside;
+  /// The prices of all needed values, and of some others.
+  DenseMap<Register, PriceRef> Values;
+  DenseMap<const MachineInstr *, PriceRef> Others;
+  /// How many needed instructions read each register.
+  DenseMap<Register, unsigned> Readers;
+  /// Whether several operations use a value. Then a tree that contains it costs less.
+  DenseMap<Register, bool> Shared;
+  EqualOperations Equal;
+  /// The key under which Equal has each operation.
+  DenseMap<const MachineInstr *, OperationKey> Keys;
+  RuleSelector::Change Total = {0, 0};
 
-  // The program before the step is the same for all rules.
-  DenseMap<Register, MaybePrice> ValuesBefore;
-  DenseMap<const MachineInstr *, MaybePrice> AccessesBefore;
+  // What changed since the last question.
+  SmallSetVector<MachineInstr *, 16> Changed;
+  SmallSetVector<Register, 16> Redefined;
+  SmallSetVector<Register, 16> Used;
+  SmallVector<PriceRef, 4> Lost;
+
+  std::optional<LastStep> Last;
 };
 
 } // namespace llvm::@ID@

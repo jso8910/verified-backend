@@ -112,8 +112,6 @@ bool OperationReader::passesOn(const MachineInstr &MI, Register Reg) const {
   }
 }
 
-/// Whether the value of Reg is needed at more than one place, also twice by one
-/// instruction. Debug information does not count, because it must not change the code.
 bool OperationReader::isShared(Register Reg) const {
   if (!Reg)
     return false;

@@ -47,7 +47,8 @@ fn main() -> Result<()> {
 
 fn generate_with_test_rules(directory: &str) -> Result<()> {
     cli::with_model(test_rules::ISA, |model, machine_number| {
-        let (set, _) = test_rules::all_rules(model);
+        let (mut set, _) = test_rules::all_rules(model);
+        set.rules.extend(test_rules::usual_combines(model));
         let note = "UNPROVED: nothing has proved these rules. Use them only in tests.";
         let combines = test_rules::combines(model);
         let files = emit::emit_with_named(model, machine_number, Some(&set), &combines, note);

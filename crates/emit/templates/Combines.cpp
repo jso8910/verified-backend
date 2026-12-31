@@ -139,18 +139,19 @@ static Node read(MachineInstr &MI, RuleSelector &Selector,
 
 const char *llvm::@ID@::applyCombineRule(MachineInstr &MI, MachineIRBuilder &B,
                                          const CombinerHelper &Helper,
-                                         GISelCSEInfo &CSE) {
+                                         GISelCSEInfo &CSE, StepCosts &Costs) {
   MachineRegisterInfo &MRI = *B.getMRI();
   // It inserts nothing here.
   RuleSelector Selector(*MI.getParent(), MI, MI.getDebugLoc());
   Node N = read(MI, Selector, MRI);
   if (!N)
     return nullptr;
-  StepCosts Costs(MI, Selector, MRI);
-  auto Combined = Selector.combine(
-      N, [&](const RuleSelector::Combination &C) { return Costs.changeOf(C); });
+  auto Combined = Selector.combine(N, [&](const RuleSelector::Combination &C) {
+    return Costs.changeOf(MI, Selector, C);
+  });
   if (!Combined)
     return nullptr;
+  Costs.willApply(MI, Selector, *Combined);
   OperationBuilder Builder(MI, B, CSE);
   for (auto [Planned, Value] : Combined->Frozen)
     Builder.freeze(Planned, Value);

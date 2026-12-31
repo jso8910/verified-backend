@@ -122,6 +122,34 @@ combine saturating_by_0
 combine join_offsets
   (add (add $a #c) #d)
   (add $a #(c + d))
+
+; These exchange operations for others. Which ones are cheaper depends on what else uses the
+; values, and on the constants.
+combine add_right
+  (add (add $a $b) $c)
+  (add $a (add $b $c))
+
+combine distribute
+  (and (xor $a $b) $c)
+  (xor (and $a $c) (and $b $c))
+
+combine collect
+  (xor (and $a $c) (and $b $c))
+  (and (xor $a $b) $c)
+
+combine double
+  (add (add $a $b) $a)
+  (add (shl $a 1) $b)
+";
+
+/// A right `combine` rule that this compiler applies like each final one, without an option.
+/// No other test has these constants.
+#[allow(dead_code)]
+pub const USUAL: &str = "usual_difference";
+const USUAL_RULE: &str = "
+combine usual_difference
+  (sub (or $a 77) (and $a 77))
+  (xor $a 77)
 ";
 
 /// `combine` rules that are wrong, so that the result shows where they apply, and with which
@@ -479,8 +507,8 @@ pub fn base_rules(model: &TargetModel) -> RuleSet {
     .unwrap()
 }
 
-/// The `combine` rules of this compiler, which has them only for tests of the pass. It
-/// applies those that the option `-vbtoyshort-test-combines` names.
+/// The `combine` rules that this compiler applies only if the option
+/// `-vbtoyshort-test-combines` names them.
 pub fn combines(model: &TargetModel) -> Vec<Rule> {
     let numbers = NUMBERS
         .iter()
@@ -492,7 +520,17 @@ pub fn combines(model: &TargetModel) -> Vec<Rule> {
         "{RIGHT_COMBINES}{WRONG_COMBINES}\n{}",
         numbers.collect::<String>()
     );
-    let mut set = RuleSet::parse(model, &text).unwrap();
+    proved_combines(model, &text)
+}
+
+/// The `combine` rules that this compiler applies always.
+#[allow(dead_code)] // Only the target needs them.
+pub fn usual_combines(model: &TargetModel) -> Vec<Rule> {
+    proved_combines(model, USUAL_RULE)
+}
+
+fn proved_combines(model: &TargetModel, text: &str) -> Vec<Rule> {
+    let mut set = RuleSet::parse(model, text).unwrap();
     for rule in &set.rules {
         rules::check(model, rule).unwrap_or_else(|error| panic!("{}: {error}", rule.name));
     }
