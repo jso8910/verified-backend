@@ -1,6 +1,8 @@
 //! Whether the costs allow a submission that no visible program notices. Then no measurement
 //! says whether it is right, and rules that only hidden programs need could disappear. **Nothing
 //! here says that a rule is right.** The details are from Q547.
+use std::collections::BTreeSet;
+
 use model::TargetModel;
 use rules::{Action, Rule, RuleSet, compiler::Sides};
 
@@ -53,29 +55,41 @@ pub fn cost_objections(
             continue;
         }
         // With the rules that it replaces, so that one of the same cost is no gain (Q514), and
-        // without the other new ones, which can do the same.
-        added.push(with(&change.before, new));
+        // with the other new ones, so that one of two that do the same is enough (Q553).
+        let others = change.new.iter();
+        let others = others.filter(|other| other.rule().name != new.rule().name);
+        let all: Vec<_> = change.before.iter().chain(others).cloned().collect();
+        added.push(with(&all, new));
     }
-    for (asked, is_new) in [(removed, false), (added, true)] {
+    let ask = |asked: &[(RuleSet, Rule)], no_gain| {
         let asked = asked.iter().map(|(rules, rule)| (rules, rule));
-        let answers = compare_all(model, asked, |rule, known| objection(rule, is_new, &known))?;
-        found.extend(answers.into_iter().flatten());
+        compare_all(model, asked, |rule, known| objection(rule, no_gain, &known))
+    };
+    found.extend(ask(&removed, None)?.into_iter().flatten());
+    let answers = ask(&added, Some("unnoticed twice"))?;
+    for ((_, rule), objection) in added.iter().zip(answers) {
+        let Some(objection) = objection else { continue };
+        let own = change.new.iter().find(|new| new.rule().name == rule.name);
+        // Perhaps the accepted rules alone are a reason. Then the agent hears that.
+        let alone = match own.filter(|own| !is_combine(own.rule())) {
+            Some(own) => {
+                ask(&[with(&change.before, own)], Some("unnoticed without gain"))?.remove(0)
+            }
+            None => None,
+        };
+        found.push(alone.unwrap_or(objection));
     }
     Ok(found)
 }
 
-/// These selection rules and this one, and the rule as it is there. If another one has its
-/// name, that one gets a new name. Nobody sees it.
+/// These selection rules and this one, and the rule as it is there. If another one has a name
+/// that is taken, it gets a new name. Nobody sees it.
 fn with(others: &[Marked], rule: &Marked) -> (RuleSet, Rule) {
     let mut set = set_of(&selection(others));
-    let name = &rule.rule().name;
-    let mut free = format!("{name}_");
-    while set.rules.iter().any(|other| other.name == free) {
-        free.push('_');
-    }
+    let mut taken = BTreeSet::from([rule.rule().name.clone()]);
     for other in &mut set.rules {
-        if other.name == *name {
-            other.name.clone_from(&free);
+        while !taken.insert(other.name.clone()) {
+            other.name.push('_');
         }
     }
     let rule = set_of(std::slice::from_ref(rule)).rules.remove(0);
@@ -89,7 +103,9 @@ fn about(rule: &Rule, what: &str, more: &[(&str, &dyn std::fmt::Display)]) -> St
     fill(what, &[&[rule], more].concat())
 }
 
-fn objection(rule: &Rule, is_new: bool, known: &Known) -> Option<String> {
+/// `no_gain` is the text for a new `select` rule that saves nothing. A removed rule has none.
+fn objection(rule: &Rule, no_gain: Option<&str>, known: &Known) -> Option<String> {
+    let is_new = no_gain.is_some();
     let sides = match known {
         Ok(sides) => sides,
         Err((_, why)) => return Some(about(rule, "unnoticed without an answer", &[("why", why)])),
@@ -106,15 +122,15 @@ fn objection(rule: &Rule, is_new: bool, known: &Known) -> Option<String> {
     }
     // The order in which the compiler chooses between rules.
     let is_gain = |side: &Sides| side.before.is_none_or(|before| side.after < Some(before));
-    let (is_allowed, what) = match (&rule.action, is_new) {
+    let (is_allowed, what) = match (&rule.action, no_gain) {
         // It waits otherwise, so this only fails if the rules have changed since.
         (Action::Combine(_), _) => (
             sides.iter().all(|side| side.is_cheaper() == Some(true)),
             "unnoticed combine without gain",
         ),
         // Q536: the compiler does not take it where another one is better.
-        (_, true) => (sides.iter().any(is_gain), "unnoticed without gain"),
-        (_, false) => (!sides.iter().any(is_gain), "unnoticed removal"),
+        (_, Some(no_gain)) => (sides.iter().any(is_gain), no_gain),
+        (_, None) => (!sides.iter().any(is_gain), "unnoticed removal"),
     };
     let costs = || match is_new {
         true => shown_costs(rule, sides.iter()),
@@ -222,6 +238,32 @@ mod tests {
             refused(&asked(&[ADD], &["add"], &[new]), "for the same cost");
         }
         assert_eq!(asked(&[ADD, SMALL, NARROW], &["narrow"], &[WIDE]), [""; 0]);
+    }
+
+    /// Q553, also if one of them replaces an old rule with the same name.
+    #[test]
+    fn one_of_two_new_rules_is_enough() {
+        let again = WIDE.replace("wide", "again");
+        let enough = "One of them is enough";
+        let replaced = NARROW.replace("ADDI", "XORI");
+        for (removed, first) in [
+            (&[][..], WIDE),
+            (&["narrow"], &WIDE.replace("wide", "narrow")),
+        ] {
+            let both = asked(&[ADD, SMALL, &replaced], removed, &[first, &again]);
+            assert_eq!(both.len(), 2, "{both:?}");
+            assert!(both.iter().all(|why| why.contains(enough)), "{both:?}");
+        }
+        // The larger one does more than the other one.
+        let rules = [ADD, SMALL];
+        let both = asked(&rules, &[], &[WIDE, NARROW]);
+        refused(&both, enough);
+        assert!(both[0].starts_with("`narrow`"), "{both:?}");
+        // The accepted rules are enough here.
+        refused(
+            &asked(&rules, &[], &[WIDE, TURNED]),
+            "the accepted rules already",
+        );
     }
 
     /// Q535, and nothing compares a new `rewrite` rule either.

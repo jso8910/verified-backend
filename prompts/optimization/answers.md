@@ -339,6 +339,10 @@ Without {{rule}}, the rules that are left cost more for some constants, or canno
 
 {{rule}} is new, and the accepted rules already do the same for the same cost or for less. {{costs}}
 
+### unnoticed twice
+
+{{rule}} is new, but with the other new rules of this submission, the rules without it already do the same for the same cost or for less. One of them is enough. {{costs}}
+
 ### unnoticed combine without gain
 
 With the rules after this submission, {{rule}} is not cheaper for all of its constants. {{costs}}
