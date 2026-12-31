@@ -6,37 +6,32 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-## The areas of the optimization harness: Q327 to Q332
+## The size of micro-ecc in the benchmark: Q343
 
-**Waits:** the module for [the areas](decisions.md#areas-of-the-optimization-harness) (part C7 of step 6), from now on. Its plan is written, and one agent can build it. No run needs it yet. The facts come from the decisions and the code of main, read on 30 December 2026.
+**Waits:** the new programs of pair 4, and so [the draw of the hidden half](decisions.md#more-programs-for-the-benchmark), from now on. The first runs with an LLM don't wait.
 
-**Q327: May the module be built beside phase B?** You named [four parts of phase C](decisions.md#harnesses-for-the-llm) that may start early (Q280), and this is not one of them.
-- **(a, recommended)** Yes, with a place for a writer that phase B does not need. Nothing in phase B depends on it.
-- **(b)** Only after phase B.
+You chose micro-ecc (signatures) for the benchmark. A program above 200 million instructions on any ISA is not measured until the simulator is faster (Q271). micro-ecc is above that on our made-up ISAs and on Lanai, mostly because of slow multiplication. All results were right. The largest numbers at `-O2` and `-Os` are on toyshort (measured on commit b94d6669, before the new memory functions):
 
-**Q328: What may stand in an entry, besides operations, `_` and `#_`?** You decided on "the notation of our rules" (Q287), which also has numbers, registers such as `sp`, and symbols.
-- **(a, recommended)** Nothing else, and the server refuses it with a clear error. In a rule, a number such as `24` fits `#_`, and a symbol fits only `_`.
-- **(b)** Also numbers and registers, such as `(xor _ -1)` or `(load32 (add sp #_))`. This is finer. But the rule `(mul $a #c)` with `if c == 3` would not fit `(mul _ 3)`, although it means the same.
+| Work | Million instructions |
+|---|---|
+| P-256, one signature | 407 |
+| P-256, one verification | 470 |
+| P-192, one signature and one verification | 371 |
+| P-192, one signature | about 171, calculated and not measured |
 
-**Q329: Does a rule for `(gtu $b $a)` fit the entry `(ltu _ _)`?** Both mean the same, "b > a" and "a < b", and the compiler already uses one rule for both. You decided that swapped operands fit "where the order does not matter", but here it matters.
-- **(a, recommended)** Yes. Otherwise the same rule could belong to two areas, depending on how it is written.
-- **(b)** No.
+**Q343: How does it fit?**
+- **(a, recommended)** One signature with P-192. The result is compared with the official example of RFC 6979. P-192 has smaller keys than P-256, which newer devices mostly use (from memory, not checked), but the code does the same kind of work. If the measured number is above 200 million, you are asked again.
+- **(b)** One signature with P-256. It gets a place in one of the halves, but isn't measured until the simulator is faster.
+- **(c)** Another program instead.
 
-**Q330: [Rules that belong together](decisions.md#areas-of-the-optimization-harness).** An agent may add a rule outside of its area if a rule inside of it needs it.
-- **Q330.1: The added rule fits no list. Who owns it?** You decided that it "belongs to the area that its operation belongs to", but here there is none.
-  - **(a, recommended)** It is allowed without the orchestrator, and belongs to its author until the end of the round, as in Q288.
-  - **(b)** The orchestrator is asked first.
-- **Q330.2: May a rule that the orchestrator allowed also bring such a rule with it?**
-  - **(a, recommended)** Yes, it counts as inside the area. Otherwise agents for larger patterns could rarely use this.
-  - **(b)** No, only rules that fit the agent's own list.
+## A refused rule that another rule needs: Q344
 
-**Q331: How does a single rule move to another agent?** [The harness](harnesses.md#structure-of-the-optimization-harness) says that the orchestrator "moves a rule to another agent if needed". Your later decision only says that it changes the lists.
-- **(a, recommended)** Only through the lists, so that each rule has one clear owner. If an agent crashes, its rules that fit no list go to the agent that takes over its area.
-- **(b)** Also single rules by name, which then count before the lists.
+**Waits:** the merge of [the areas](decisions.md#areas-of-the-optimization-harness) ([#104](https://github.com/jso8910/verified-backend/pull/104)), together with the rules after selection (part C2), probably tomorrow.
 
-**Q332: How do agents for larger patterns get an area?** Some agents always work on these, but an entry has at most two operations. If another area has `(add _ _)`, every larger pattern that begins with `add` belongs to that one, unless a more specific entry fits.
-- **(a, recommended)** Such an area may have an empty list, and its agent asks the orchestrator for each idea. The instructions of the orchestrator warn about general entries such as `(add _ _)`. This costs tokens, which the report counts anyway.
-- **(b)** Entries may be deeper than two operations. This changes Q287.
-- **(c)** An entry can also name a smallest number of operations. This is a new form.
+An agent may add a rule that fits no list without asking, if a rule inside its area needs it (Q330.1). The server checks that without an LLM. Your decisions don't say what happens if the orchestrator has already refused the idea of this added rule.
 
-The next one is Q333.
+**Q344: May the agent then still add it?**
+- **(a, recommended)** Yes, if a rule inside its area really needs it. Then it's no longer a separate idea, and the server has checked the need. The report counts these cases. This is how it is built now.
+- **(b)** No, the refusal holds until the end of the round. Then a good rule inside the area can fail because of an earlier answer about something else.
+
+The next one is Q345.
