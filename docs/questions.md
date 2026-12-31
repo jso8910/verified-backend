@@ -192,7 +192,7 @@ All three come from [the runs on three real ISAs](harnesses.md#three-real-isas).
 
 ## Addresses that a rule cannot reach: Q420
 
-**Waits:** measuring Lanai's rules of stage 4 on programs, and every later run on Lanai. Nothing else.
+**Waits:** every later run on Lanai. For [the measurement on programs](harnesses.md#three-real-isas), this one rule was replaced by the hand-written one.
 
 **Q420: Must a rule for the address of a symbol work for every 32-bit address?** In stage 4, the search chose one `SLI` for this on Lanai. It only reaches the lowest 2 MB, and the memory of our test programs is above that, so they do not link. The proof assumes that the address fits, because the linker reports an error otherwise (docs/prover.md). So no program can be wrong, but the required entry counts as covered by a rule that is useless here. The hand-written rules use two instructions, which reach every address. LLVM's own backend for Lanai does the same in its usual setting, and uses `SLI` only for small data and the "small" code model (read in its source code).
 
