@@ -980,18 +980,14 @@ pub fn unsupported(errors: &str) -> Option<String> {
 /// Where the compiler reached its limit of combining steps, and the last rules. Only the exact
 /// error of `Combiner.cpp` and `InternalError.cpp` counts, and only from a crash: everything
 /// else that sounds like it stays a problem of the tool. Other names cannot look like it,
-/// because each step must have the right form.
+/// because each step must have the right form. With a limit of 0 steps, which only tests set,
+/// there is no last rule, so that does not count.
 pub fn step_limit(errors: &str) -> Option<String> {
     let (_, errors) = errors.split_once(" crashed, ")?;
     let (_, error) = errors.split_once("internal check failed in function '")?;
-    let (error, mut rest) = error.split_once('\n')?;
-    // Only a limit of 0 steps has no last step.
-    let mut expression = None;
-    if let Some(line) = rest.strip_prefix("The last rule changed: ") {
-        let (line, after) = line.split_once(".\n")?;
-        expression = Some(line);
-        rest = after;
-    }
+    let (error, rest) = error.split_once('\n')?;
+    let rest = rest.strip_prefix("The last rule changed: ")?;
+    let (expression, rest) = rest.split_once(".\n")?;
     rest.starts_with("This is a bug in the compiler backend")
         .then_some(())?;
     let (function, error) =
@@ -1013,7 +1009,7 @@ pub fn step_limit(errors: &str) -> Option<String> {
     let is_exact = is_number(limit)
         && is_name(function)
         && steps.split(", ").all(is_step)
-        && expression.is_none_or(is_expression);
+        && is_expression(expression);
     is_exact.then(|| {
         let shown = fill(
             "step limit",
@@ -1023,13 +1019,8 @@ pub fn step_limit(errors: &str) -> Option<String> {
                 ("steps", &steps),
             ],
         );
-        match expression {
-            Some(expression) => {
-                let last = fill("last combining step", &[("expression", &expression)]);
-                format!("{shown}. {last}")
-            }
-            None => shown,
-        }
+        let last = fill("last combining step", &[("expression", &expression)]);
+        format!("{shown}. {last}")
     })
 }
 
@@ -1351,11 +1342,10 @@ mod tests {
         }
         // It is not an operation that is not supported either.
         assert_eq!(unsupported(LIMIT_ERROR), None);
-        // No step was made with a limit of 0, so there is no expression.
+        // The line with the expression is always there.
         let (before, line) = LIMIT_ERROR.split_once("The last rule changed").unwrap();
         let (_, after) = line.split_once('\n').unwrap();
-        let shown = step_limit(&format!("{before}{after}")).unwrap();
-        assert!(shown.ends_with("LLVM's rule 12"), "{shown}");
+        assert_eq!(step_limit(&format!("{before}{after}")), None);
 
         // For `compile`, it is about the rules too.
         for failed in [

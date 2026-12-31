@@ -121,8 +121,9 @@ fn check_limits(model: &TargetModel, tools: &Tools) {
                 has_expression,
                 "{errors}"
             );
-            // The harness turns on only the error of our pass.
-            check_harness(&errors, pass == "PostLegalizer");
+            // The harness turns on only the error of our pass, and never with a limit of 0,
+            // where no rule can have undone another one.
+            check_harness(&errors, has_expression);
         }
 
         // The error names the last 8 steps, so one more step replaces the oldest one.
