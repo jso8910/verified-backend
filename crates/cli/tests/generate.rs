@@ -434,8 +434,10 @@ fn shows_what_is_only_optional() {
 
 #[test]
 fn generates_with_and_without_rules() {
-    let file = hand_written::rule_file("toymin");
-    let rules = ["--rules", file.parent().unwrap().to_str().unwrap()];
+    let text = fs::read_to_string(hand_written::rule_file("toymin")).unwrap();
+    // A copy without stored proofs, because those of the repository are only valid for one Z3.
+    let directory = write_rules("rules-without-proofs", &text);
+    let rules = ["--rules", directory.to_str().unwrap()];
     let with = generate("with-rules", &[&rules, &ALLOW[..]].concat()).unwrap();
     let without = generate("without-rules", &[]).unwrap();
     let table = |target: PathBuf| fs::read_to_string(target.join("Rules.inc")).unwrap();
