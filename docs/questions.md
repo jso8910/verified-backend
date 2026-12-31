@@ -200,4 +200,13 @@ All three come from [the runs on three real ISAs](harnesses.md#three-real-isas).
 
 **And the finished run on Lanai?** I recommend not to repeat it: with (a), only this one rule is replaced, by a new search without an LLM, and the documents say so.
 
-The next one is Q421.
+## The limit for a question to the orchestrator: Q421
+
+**Waits:** nothing yet. It is needed before the first optimization run, and is easy to add.
+
+**Q421: How long may a question of an agent to the orchestrator be?** A report and a note have at most 10,000 characters (decided). For `ask_orchestrator` nothing is decided, so only the limit of 128 KiB for a whole call applies. The orchestrator gets the whole text, so one long question could use much of its budget. The review of C6 part 2 found this, and sent a question with 100,000 characters.
+
+- **(a, recommended, also by the reviewer)** 10,000 characters, as a report. It is a setting too.
+- **(b)** Shorter, such as 2,000 characters. That saves tokens, but a rule with its reasons may not fit.
+
+The next one is Q422.
