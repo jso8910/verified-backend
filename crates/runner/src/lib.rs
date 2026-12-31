@@ -80,7 +80,17 @@ pub struct Settings {
     pub attempts: usize,
     /// How long an interrupted process has to stop by itself.
     pub stop_time: Duration,
+    /// What the program was built from, for the log. `None` if nobody knows it.
+    pub commit: Option<Commit>,
     pub open: Open,
+}
+
+/// A git commit of the tool.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Commit {
+    pub hash: String,
+    /// Whether a source file was not as in the commit.
+    pub is_changed: bool,
 }
 
 /// The settings that the designer has not decided yet, so they have no value here.
@@ -120,6 +130,7 @@ impl Settings {
             stuck_after: Duration::from_secs(5 * 60),
             attempts: 2,
             stop_time: Duration::from_secs(60),
+            commit: None,
             open,
         })
     }
@@ -160,6 +171,7 @@ impl Settings {
                     // The hash of the tool covers what the search depends on, and not the
                     // harness.
                     "versions": search::Versions::current(),
+                    "commit": self.commit,
                 }),
             }),
         }
@@ -598,6 +610,7 @@ mod tests {
                 stuck_after: LONG,
                 attempts: 2,
                 stop_time: LONG,
+                commit: None,
                 open: Open { group_size: 1 },
             },
             entries: None,

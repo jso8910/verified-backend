@@ -17,8 +17,7 @@
 //! answers the tools for a client. It ends when its input ends.
 //! `vb run selection <isa> <run> ...` starts or continues a run with agents, which calls a
 //! real LLM. It prints the report. The name of this command is only a proposal.
-//! `vb breakdown <run> [--hand-written <file>]` prints what a run did, from its log. The name
-//! of this command is only a proposal, too.
+//! `vb breakdown <run> [--hand-written <file>]` prints what a run did, from its log.
 //! `vb generate <directory> [--rules <directory>] <isa>...` writes LLVM targets. Only
 //! with rules can they compile programs. Each rule must have a valid proof beside the
 //! rule file, and come from a run. `--allow-hand-written` and `--allow-unproved` are for

@@ -174,6 +174,7 @@ fn write_everywhere(folder: &std::path::Path, name: &str, rule: &str) {
         options: json!({
             "effort": text(),
             "option": text(),
+            "commit": { "hash": text(), "is_changed": false },
             "versions": { "tool": text(), "z3": text(), "specification": text() },
         }),
     };

@@ -60,6 +60,7 @@ fn settings() -> Settings {
         stuck_after: LONG,
         attempts: 2,
         stop_time: LONG,
+        commit: None,
         open: Open { group_size: 10 },
     }
 }

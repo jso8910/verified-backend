@@ -215,7 +215,7 @@ The log also has every message of Claude Code, except partial ones and the resul
 
 #### The breakdown of a run
 
-Built in `crates/runner/src/breakdown.rs`, for [the evaluation](next-steps.md#what-to-evaluate). `vb breakdown RUN` prints what a run did, as Markdown for a file in `docs/runs/`. It works for each run in `$VB_RUNS`, also for one that was stopped. It calls no LLM and proves nothing. The name of the command is only a proposal.
+Built in `crates/runner/src/breakdown.rs`, for [the evaluation](next-steps.md#what-to-evaluate). `vb breakdown RUN` prints what a run did, as Markdown for a file in `docs/runs/`. It works for each run in `$VB_RUNS`, also for one that was stopped. It calls no LLM and proves nothing. [Its form](decisions.md#the-breakdown-of-a-run) was decided on 30 December 2026.
 
 - **It has** the versions, the settings, the budget and what was used, the time, and the state of each entry with its submissions. It counts entries by kind, by required and optional, and by the shortest known rule. It groups refused changes by reason, proofs without an answer by entry, entries that were given up, and the reports from agents.
 - **Every number comes from the log.** What the log does not have is named, for example the tokens for one entry, because an agent gets several. Only the entries themselves, their kinds, and which of them a rule is for come from the tool that prints it. If the program was killed right after a change, nobody knows what the change did. Then the state of the open entries is "not known".
@@ -225,7 +225,11 @@ Built in `crates/runner/src/breakdown.rs`, for [the evaluation](next-steps.md#wh
 - **Nothing about hidden programs or [the unseen ISA](decisions.md#the-isa-that-nobody-used) gets in.** The command refuses the log of an unseen ISA. It has no results of programs. It withholds each text from the log that names an unseen ISA, a suite or any program of the benchmark, or that has a path in the home folder, and gives the line in the log instead. This holds for answers to refused rules, reports, settings, reasons and errors. Names of rules and notes between agents are never printed alone. Capitals and separators do not matter, but a name inside a longer word is not found. At the end, the whole breakdown is checked again, and nothing is printed if something got in. No agent may know which programs are hidden, so all count. Some of them have normal words as names, such as `cover`, so harmless texts are withheld too.
 - **It quotes agents,** so somebody must look through it before it goes into git.
 
-Since this was built, the log has the versions of the specification, of Z3 and of the tool. The last one is [the hash that the search uses](search.md). It does not cover the harness and the prompts. Runs that began before can still continue and be read.
+Since this was built, the settings in the log of `vb run` have the revision of the specification, the version of Z3, [the hash of the tool that the search uses](search.md), the git commit, and whether files were changed. Runs that began before can still continue and be read.
+
+- **The commit is the one that the program was built from** (`crates/cli/src/commit.rs`). The build script asks git. So it stays right if somebody commits later, or runs the program in another folder. If the program was built outside of a git checkout, the log and the breakdown say that nobody knows it. A checkout around the source code does not count.
+- **Changed files** are those that can get into the program: the crates, prompts, tests, `llvm`, `docs/rules.md` and the settings of Cargo. New and missing ones count too.
+- **`vb mcp selection`** starts no agents and writes no settings, so its log has none of this.
 
 `crates/runner/tests/swarm/breakdown.rs` tests it with the scripted client, also for runs that were stopped, continued or ended at the budget, for old logs and for damaged ones. `crates/cli/tests/breakdown.rs` and `unseen.rs` test what it may not show.
 

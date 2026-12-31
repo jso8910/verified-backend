@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, path::Path, str::FromStr, time::Duration};
 
 use harness::default_folder;
 use model::TargetModel;
-use runner::{Job, Open, Settings};
+use runner::{Commit, Job, Open, Settings};
 
 /// The command that starts or continues a run.
 pub const COMMAND: &str = "run";
@@ -78,6 +78,7 @@ impl Options {
         settings.attempts = positive("--attempts", take("--attempts")?)?;
         settings.stop_time = seconds("--stop-seconds", take("--stop-seconds")?)?;
         settings.agents = positive("--agents", take("--agents")?)?;
+        settings.commit = built_from();
         let proof_limit = seconds("--seconds", take("--seconds")?)?;
         if let Some(name) = values.keys().next() {
             return Err(format!("there is no option {name}"));
@@ -110,6 +111,15 @@ impl Options {
         };
         outcome.map(|outcome| outcome.to_string())
     }
+}
+
+/// `None` if the program was not built in a git checkout.
+fn built_from() -> Option<Commit> {
+    let hash = env!("VB_COMMIT");
+    (!hash.is_empty()).then(|| Commit {
+        hash: hash.into(),
+        is_changed: env!("VB_IS_CHANGED") == "true",
+    })
 }
 
 /// 0 would mean that nothing ever starts, or that everything is stuck at once.

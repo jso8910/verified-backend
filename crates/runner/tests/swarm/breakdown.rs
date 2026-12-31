@@ -73,6 +73,7 @@ fn a_breakdown_has_what_the_agents_did() {
         &text,
         &[
             // What every breakdown says.
+            "- Git commit of the tool: not known, because the tool was not built in a git checkout",
             "Nobody has checked yet whether the benchmark is representative",
             "The search only tries sequences of one and two instructions",
             &format!("- Z3: {}", versions.z3),
@@ -160,6 +161,11 @@ fn a_breakdown_groups_proofs_without_an_answer_and_entries_beyond_the_limit_for_
 #[test]
 fn a_breakdown_says_that_a_run_was_stopped_and_continued() {
     let mut test = Test::new("breakdown_continued", 2);
+    let commit = |hash: &str, is_changed| {
+        let hash = hash.into();
+        Some(runner::Commit { hash, is_changed })
+    };
+    test.settings.commit = commit("abc", false);
     test.settings.budget = 1000.0;
     // An error that every agent would have.
     let stop = [submit("add"), print(&[begun("session"), refused(401)])].concat();
@@ -171,11 +177,13 @@ fn a_breakdown_says_that_a_run_was_stopped_and_continued() {
         &[
             "The run stopped before its end, and can go on:",
             "Times that it was continued: 0.",
+            "- Git commit of the tool: abc, without changed files",
         ],
     );
     assert_eq!(row(&text, "`add`")[3], "covered");
 
     test.settings.agents = 2;
+    test.settings.commit = commit("def", true);
     let outcome = test.resume().unwrap();
     let text = of(&test.log()).unwrap();
     has(
@@ -185,6 +193,8 @@ fn a_breakdown_says_that_a_run_was_stopped_and_continued() {
             "Times that it was continued: 1.",
             "- `agents`: 1\n",
             "- `agents`, from line ",
+            "- Git commit of the tool: abc, without changed files",
+            "of the log: {\"hash\":\"def\",\"is_changed\":true}",
             &format!("- Used: {:.0} weighted tokens", outcome.spent),
             "- Limits after continuing: 60 seconds",
         ],
@@ -305,12 +315,17 @@ fn a_breakdown_says_what_an_old_log_does_not_have() {
     };
     let text = of(&old(&|began| {
         let options = began["settings"]["options"].as_object_mut().unwrap();
-        options.remove("versions");
+        options.remove("versions").unwrap();
+        options.remove("commit").unwrap();
     }))
     .unwrap();
     has(
         &text,
-        &["- Tool: the log does not say", "- Z3: the log does not say"],
+        &[
+            "- Tool: the log does not say",
+            "- Git commit of the tool: the log does not say",
+            "- Z3: the log does not say",
+        ],
     );
     let text = of(&old(&|began| {
         began.as_object_mut().unwrap().remove("settings");
@@ -328,7 +343,7 @@ fn a_breakdown_says_what_an_old_log_does_not_have() {
     assert!(!text.contains("- Used:"));
 }
 
-/// The log of a run that began before the settings had versions.
+/// The log of a run that began before the settings had versions and a commit.
 #[test]
 fn an_old_run_without_versions_continues_and_has_a_breakdown() {
     let test = Test::new("breakdown_old_continued", 1);
@@ -340,12 +355,14 @@ fn an_old_run_without_versions_continues_and_has_a_breakdown() {
         let mut line: Value = serde_json::from_str(line).unwrap();
         let options = "/event/runner/began/settings/options";
         if let Some(options) = line.pointer_mut(options) {
-            options.as_object_mut().unwrap().remove("versions").unwrap();
+            let options = options.as_object_mut().unwrap();
+            options.remove("versions").unwrap();
+            options.remove("commit").unwrap();
         }
         format!("{line}\n")
     });
     let old: String = old.collect();
-    assert!(!old.contains("versions"));
+    assert!(!old.contains("versions") && !old.contains("\"commit\""));
     fs::write(test.folder.join(RUN).join("log.jsonl"), old).unwrap();
 
     test.resume().unwrap();
@@ -355,8 +372,10 @@ fn an_old_run_without_versions_continues_and_has_a_breakdown() {
         &text,
         &[
             "- Tool: the log does not say",
+            "- Git commit of the tool: the log does not say",
             "Times that it was continued: 1.",
             "- `versions`, from line ",
+            "- `commit`, from line ",
             &search::Versions::current().z3,
             "The run ended. Agents worked on all entries.",
         ],

@@ -14,7 +14,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::{Called, End, Options, Reading, kind, length, word};
-use crate::{progress::Place, report::kinds, tokens::Weights};
+use crate::{Commit, progress::Place, report::kinds, tokens::Weights};
 
 /// Longer texts of agents are cut. The log has all of them.
 const SHOWN: usize = 600;
@@ -156,10 +156,20 @@ impl<'a> Text<'a> {
         if version("tool").is_some() {
             tool += " (a hash of what the search depends on, not of the harness)";
         }
+        let commit = self.settings().and_then(|options| options.get("commit"));
+        let commit = match commit.map(Option::<Commit>::deserialize) {
+            Some(Ok(Some(Commit { hash, is_changed }))) => {
+                let files = if is_changed { "with" } else { "without" };
+                format!("{}, {files} changed files", self.quote(first, &hash))
+            }
+            Some(Ok(None)) => "not known, because the tool was not built in a git checkout".into(),
+            _ => NOT_IN_LOG.into(),
+        };
         let began = self.run.progress.began.clone();
         let began = began.as_ref();
         let all = [
             ("Tool", tool),
+            ("Git commit of the tool", commit),
             ("Specification", or_not(version("specification"))),
             ("Z3", or_not(version("z3"))),
             ("Model", or_not(began.map(|began| &*began.model))),
@@ -199,7 +209,7 @@ impl<'a> Text<'a> {
         for (index, (line, options)) in self.starts.clone().into_iter().enumerate() {
             for (name, value) in options.as_object().into_iter().flatten() {
                 let old = known.insert(name, value);
-                let is_named = index == 0 && ["versions", "effort"].contains(&&**name);
+                let is_named = index == 0 && ["versions", "commit", "effort"].contains(&&**name);
                 if old == Some(value) || is_named {
                     continue;
                 }
