@@ -1,7 +1,10 @@
 //! What an agent is told. The instructions are files in `prompts/`, and the rest is data.
 use std::fmt::{self, Write};
 
-use harness::{Run, tools::descriptions};
+use harness::{
+    Run,
+    tools::{Description, descriptions},
+};
 use model::TargetModel;
 use rules::{
     frame_values::MAX_FRAME_VALUES,
@@ -9,6 +12,22 @@ use rules::{
 };
 
 use crate::facts::facts;
+
+/// A text that both harnesses use. The path works in every module.
+macro_rules! shared {
+    ($name:literal) => {
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../prompts/shared/",
+            $name,
+            ".md"
+        ))
+        .trim_end()
+    };
+}
+
+// Below the macro, because it uses it.
+pub mod optimization;
 
 /// The examples in the instructions are rules for this ISA. A run uses only its own
 /// rules, so its agents must not see them.
@@ -59,12 +78,7 @@ pub fn prompt_for(
     entries: &[String],
     note: Option<&str>,
 ) -> Result<Prompt, String> {
-    if list.isa == EXAMPLES {
-        return Err(format!(
-            "the examples in prompts/selection/agent.md are rules for {EXAMPLES}, so its own \
-             agents must not see them"
-        ));
-    }
+    refuse_examples(&list.isa)?;
     let own = entries.iter().map(|name| {
         let entry = list.entries.iter().find(|entry| entry.name == *name);
         entry.ok_or_else(|| format!("the work list has no entry named {name}"))
@@ -84,25 +98,60 @@ pub fn prompt_for(
         first_message: fill(
             start,
             &[
-                ("isa", &list.isa),
-                ("facts", &facts(model)?),
+                ("isa", &isa(model, &list.isa)?),
                 ("entries", &own),
                 ("note", &note.transpose()?.unwrap_or_default()),
             ],
         )?,
-        tools: tools()?,
+        tools: tools(&descriptions())?,
     })
 }
 
-/// The instructions, with parts of `docs/rules.md`, so that agents and people read
-/// the same.
+fn refuse_examples(isa: &str) -> Result<(), String> {
+    if isa == EXAMPLES {
+        return Err(format!(
+            "the examples in prompts/shared/rule-format.md are rules for {EXAMPLES}, so its own \
+             agents must not see them"
+        ));
+    }
+    Ok(())
+}
+
+/// The beginning of a first message.
+fn isa(model: &TargetModel, name: &str) -> Result<String, String> {
+    let values = [("isa", name), ("facts", &facts(model)?)];
+    fill(shared!("isa"), &values)
+}
+
 fn system() -> Result<String, String> {
+    let own = include_str!("../../../prompts/selection/rule-format.md");
+    let too_many_values = format!(" {}", section(own, "too many values")?);
+    let format = rule_format(section(own, "which frame rules")?, &too_many_values)?;
     fill(
         include_str!("../../../prompts/selection/agent.md"),
+        &[
+            ("introduction", shared!("introduction")),
+            ("prover", shared!("prover")),
+            ("limit in dollars", shared!("limit-in-dollars")),
+            ("reports", shared!("reports")),
+            ("missing", shared!("missing")),
+            ("data", shared!("data")),
+            ("rule format", &format),
+        ],
+    )
+}
+
+/// The rule format and the examples, with parts of `docs/rules.md`, so that agents and
+/// people read the same.
+fn rule_format(which_frame_rules: &str, too_many_values: &str) -> Result<String, String> {
+    fill(
+        shared!("rule-format"),
         &[
             ("patterns", section(RULES, "Patterns")?),
             ("operations", &operations()?),
             ("frame values", &MAX_FRAME_VALUES.to_string()),
+            ("which frame rules", which_frame_rules),
+            ("too many values", too_many_values),
             ("instructions", section(RULES, "Instructions")?),
         ],
     )
@@ -134,9 +183,9 @@ fn operations() -> Result<String, String> {
     Ok(rows.collect::<Result<Vec<_>, _>>()?.join("\n"))
 }
 
-fn tools() -> Result<String, String> {
+fn tools(descriptions: &[Description]) -> Result<String, String> {
     let mut text = String::new();
-    for tool in descriptions() {
+    for tool in descriptions {
         let arguments = serde_json::to_string_pretty(&tool.arguments);
         let arguments = arguments.map_err(|error| error.to_string())?;
         let _ = writeln!(
@@ -173,7 +222,7 @@ pub fn go_on() -> &'static str {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::time::Duration;
 
     use model::TargetModel;
@@ -224,23 +273,28 @@ mod tests {
                 tool.name
             );
         }
-        assert!(tools().unwrap().contains("giving_up"));
+        assert!(tools(&descriptions()).unwrap().contains("giving_up"));
     }
 
     /// An agent learns the format from them, so they must be right.
-    #[test]
-    fn the_examples_are_proved() {
+    pub fn prove_examples(text: &str, number: usize) {
         let mut all = toy_isas::all().into_iter();
         let (machine, abi) = all.find(|(m, _)| m.name == EXAMPLES).unwrap();
         let model = TargetModel::derive(&machine, &abi).unwrap();
-        let blocks = include_str!("../../../prompts/selection/agent.md");
-        let blocks: Vec<_> = blocks.split("\n```\n").skip(1).step_by(2).collect();
-        assert_eq!(blocks.len(), 7);
+        // Without the end of the line, the last block would seem to go on.
+        let text = format!("{text}\n");
+        let blocks: Vec<_> = text.split("\n```\n").skip(1).step_by(2).collect();
+        assert_eq!(blocks.len(), number);
         for block in blocks {
             for rule in RuleSet::parse(&model, block).unwrap().rules {
                 let answer = prover::prove(&model, &rule, Duration::from_secs(60));
                 assert_eq!(answer, Ok(Answer::Proved), "{}", rule.name);
             }
         }
+    }
+
+    #[test]
+    fn the_examples_are_proved() {
+        prove_examples(shared!("rule-format"), 7);
     }
 }

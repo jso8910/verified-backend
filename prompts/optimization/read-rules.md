@@ -1,0 +1,1 @@
+A rule begins with its kind and its name. The next line is its left side, the operations that it is for. `if` and a condition can follow. Below that are the instructions of the CPU that do the same, or other operations. `$a` is a value in a register, `#c` a constant and `@s` the address of a symbol.
