@@ -29,6 +29,8 @@ mod attacks;
 mod base;
 #[allow(dead_code)] // This file needs only a few of them.
 mod common;
+#[path = "optimization/from.rs"]
+mod from;
 #[path = "../../../tests/hand_written.rs"]
 mod hand_written;
 #[path = "optimization/leading.rs"]
@@ -37,7 +39,9 @@ mod leading;
 mod measuring;
 #[path = "common/times.rs"]
 mod times;
-use base::{COMMENT, RUN, base, finished_run, options, settings, try_resume, try_start};
+use base::{
+    COMMENT, RUN, base, finished_run, only_start, options, settings, try_resume, try_start,
+};
 use common::{LIMIT, folder, model, versions};
 use times::time_in;
 
@@ -1048,7 +1052,6 @@ fn starts_only_from_a_finished_run_and_continues_only_the_same() {
     assert_eq!(run.rules().unwrap(), file.unwrap());
 }
 
-/// Without areas, everybody may change everything, and nobody asks the orchestrator.
 /// A rule with steps may have no proof without them.
 #[test]
 fn the_first_rules_are_proved_with_their_steps() {
@@ -1069,6 +1072,7 @@ fn the_first_rules_are_proved_with_their_steps() {
     assert!(resume(model, &folder, options()).is_err());
 }
 
+/// Without areas, everybody may change everything, and nobody asks the orchestrator.
 #[test]
 fn works_without_areas() {
     let model = model("toymin");

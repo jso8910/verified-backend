@@ -39,6 +39,8 @@ pub struct Measuring {
     pub compiler: Compiler,
     /// It never changes. [`crate::Options::versions`] names the version of the programs.
     pub list: List,
+    /// Why other programs cannot be measured on this ISA. Only for the log.
+    pub left_out: Vec<String>,
 }
 
 impl Measuring {

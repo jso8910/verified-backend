@@ -296,6 +296,10 @@ Decided on 29 December 2026. [Built](prover.md#stored-proofs), but the repositor
     - `vb breakdown` still prints everything for such a run, because the numbers help to find the mistake. At the top, it says that the result of this run does not count, and it ends with an error code (Q368, 31 December 2026, passed on by vb-advisor). Built.
 - **If a finished run's proof is contradicted later,** the line of the rule in the run's `ISA.proofs` is replaced at once, with `wrong` and `contradicted` (30 December 2026, Q317, passed on by vb-advisor). So `vb generate` refuses the rule. If only the answer about the stack pointer is contradicted, the line becomes `not-sp` and `contradicted`, and the proof stays. The other rules keep their lines. This can happen if the run is continued or proves its rules again. Built.
   - **If the file does not have the rule,** the message says so. If it has the same rule under another name, that one is marked too (30 December 2026, Q357, passed on by vb-advisor). Built.
+  - **`vb run optimization` completes what a stop of the program has left out** (31 December 2026, Q483, Q484 and Q475, passed on by the coordinator). Built.
+    - Each start from a run looks at the logs of all optimizations of this run. It refuses if one of them has a contradiction about a rule of the run (Q483).
+    - It also refuses if one of these logs is damaged. What a killed program leaves, such as an empty log or an incomplete last line, is no damage (Q484).
+    - `--continue` looks at its own log and at that of the run, and refuses if one of them has a contradiction (Q475).
 - **Answers about an unseen ISA are not stored** (30 December 2026, Q235, the designer's own message). `vb prove` only prints them, until a run needs more.
 - **Steps in the file** (Q442 to Q444 and Q466, 31 December 2026, passed on by vb-advisor). Q443, Q444 and Q466 are built. An old proof never counts for a changed rule.
   - **A person cannot give steps to `vb prove` for now** (Q442, 31 December 2026). Steps get into the file through a run, and `vb prove` repeats them.
@@ -1451,7 +1455,7 @@ Decided on 29 December 2026. Being built. The runner starts the agents and count
   - **The list has at most 10,000 characters** (Q500, 1a and 2a, 31 December 2026, passed on by vb-advisor), as a setting of its own. The newest rules come first, and the text says how many are missing. The number is a guess, not measured. A third agent gets the rules of all agents before it. The designer approved the text for the new agent word for word (31 December 2026, passed on by vb-advisor). Built.
 - **`--continue` without `--entries` is refused if the run was started for named entries and stopped before its first round** (Q427, 31 December 2026, passed on by vb-advisor). The error names the entries in the log. Built on the branch `named-entries`, not merged.
 - **A harness limits how many proofs it makes at once when it starts** (Q440, 31 December 2026, passed on by vb-advisor). It is a setting, and 16 without it. Without enough memory, a right rule can be refused, or the program ends. Built. [Measured](harnesses.md#the-runner).
-  - **The same limit holds at the end of a run** (Q501, 1a and 2a, 31 December 2026, passed on by vb-advisor), where all rules are proved again. The option `--proofs-at-once N` of `vb run` sets it, and 0 is refused. Built. Only `vb run optimization` does not have the option yet.
+  - **The same limit holds at the end of a run** (Q501, 1a and 2a, 31 December 2026, passed on by vb-advisor), where all rules are proved again. The option `--proofs-at-once N` of `vb run` sets it, and 0 is refused. Built.
 - **A rate limit without a time of reset:** one agent tries again after a time that is a setting, 15 minutes at first. The others continue when it succeeds. After 6 hours without success, the run stops, can be continued, and tells the designer. If the included usage is used up and credits are required, the run stops at once, and never buys anything.
 - **The log has everything that an agent writes,** without the results of tools, which it has already.
   - Claude checks whether the thinking really arrives, because Claude Code often leaves it empty. If summaries can be switched on without more tokens, they are, the same for all runs.
@@ -1648,7 +1652,7 @@ Decided on 29 December 2026. [The part that decides is built](harnesses.md#areas
 - They are built so that they can be switched off or made simpler without changing the rest of the harness. If building them takes much more work than expected, Claude stops and tells the designer.
 - **The report of each run shows what they cost:**
   - refused submissions, and how many of them the orchestrator allowed afterwards
-  - tokens and waiting time for the orchestrator's decisions. The report has two numbers (Q469, 31 December 2026, passed on by vb-advisor): all tokens of the orchestrator, and those of the answers in which it calls `decide`, with the conversation that they read from the cache. Only the first one is built, on the branch `run-optimization`.
+  - tokens and waiting time for the orchestrator's decisions. The report has two numbers (Q469, 31 December 2026, passed on by vb-advisor): all tokens of the orchestrator, and those of the answers in which it calls `decide`, with the conversation that they read from the cache.
   - ideas that were given up after a refusal
   - rules that were allowed because another one needed them
   - complaints about areas in the reports from agents. `report_problem` gets a fifth kind for them, only in the optimization harness (Q470, 31 December 2026, passed on by vb-advisor). The designer approved the two sentences about it on the same day. Built, the kind is called `areas`.
@@ -1822,16 +1826,16 @@ Decided on 31 December 2026, in the morning, passed on by vb-advisor. Nothing he
 
 **Names and the report:**
 
-- **If a group has two programs with the same name, the name gets its suite,** as in `NAME (Embench)` (Q464, 31 December 2026). Not built.
-- **How the report counts** (Q481, option b, 31 December 2026). Built on the branch `run-optimization`, except for the second point:
+- **If a group has two programs with the same name, the name gets its suite,** as in `NAME (Embench)` (Q464, 31 December 2026).
+- **How the report counts** (Q481, option b, 31 December 2026):
   - An idea counts as given up if the areas refused it, the orchestrator did not overrule this, and no submission with the same note followed.
-  - Waiting times leave out the time while the program was stopped, so that they show only what agents waited for the tool or the orchestrator. Not built: the branch includes this time.
+  - Waiting times leave out the time while the program was stopped, so that they show only what agents waited for the tool or the orchestrator.
   - A submission that a later agent continues counts for that agent. The report also names the agent who had the idea.
   - Edits that were allowed only because another rule needed them are counted only for accepted submissions.
 
 ### Starting and continuing an optimization
 
-Decided on 31 December 2026, in the morning, passed on by vb-advisor. The first three points are built on the branch `run-optimization`, which is not merged. The others are not built.
+Decided on 31 December 2026, in the morning, passed on by vb-advisor. [Built](harnesses.md#starting-an-optimization).
 
 - **Each rule keeps its true origin if an optimization starts from a stopped one** (Q452, 31 December 2026). A file may then also have rules of the optimizations that the log of the new one names as its start.
 - **An optimization cannot start from one that has ended normally** (Q453, 31 December 2026). Going on from there is a larger budget, and the designer decides about that. The error is clear.
@@ -1915,7 +1919,7 @@ Decided on 29 December 2026. Built: GCC's torture tests and TACLeBench as tests,
   - **Results before the last run are only totals** (Q284, 30 December 2026, passed on by vb-advisor). After a run that counts, a command measures the hidden half and shows the geometric mean of cycles and of size, for all, integer and floating-point groups. The names and the numbers of single programs come after the last run, so until then this is an exception to "results always show every program". Practice runs never use the hidden half. The reason: if somebody who develops the tool sees single programs and then changes the tool or a prompt, these programs are not hidden any more.
     - The designer opens the secret file for it. The command takes its permissions away again as soon as it has read it, also after an error, and logs each time that the file was opened.
   - **How the tool learns which programs are visible** (Q402 and Q451, 31 December 2026, passed on by vb-advisor). A small command, reviewed first, writes only the visible names to `tests/visible-half.txt`, which goes into git. The designer runs it once, because it opens the secret file, and it takes the permissions away again. Afterwards, every tool reads only this public list. The agents of a run still have no access to files, and never see a list of all programs. [The command](testing.md#the-list-of-the-visible-half) ran on 31 December 2026 at 10:08, and [the list](../tests/visible-half.txt) is in git.
-    - **The file has the names of the visible groups,** one per line (Q451, 31 December 2026). The tool takes their programs from the list of all groups, without those that are not measured (Q271). It refuses the file if it does not have exactly one group of each pair, and the error names no group. Built on the branch `run-optimization`, not merged.
+    - **The file has the names of the visible groups,** one per line (Q451, 31 December 2026). The tool takes their programs from the list of all groups, without those that are not measured (Q271). It refuses the file if it does not have exactly one group of each pair, and the error names no group. [Built](harnesses.md#starting-an-optimization).
   - **What those who develop the tool may measure until the last run** (Q403, 31 December 2026, passed on by vb-advisor): single programs only from `tests/c` and the visible half, as soon as the list exists. For all programs together, only means. The tests still run all programs, and a wrong result is always shown with its name, because correctness comes first.
   - **The groups stay as they are** (Q278, 30 December 2026, passed on by vb-advisor). A test fails if a program moves to another group, or if one is added, removed or renamed. Its hash covers only which program belongs to which group, so new measurements give no false alarm. If programs are added on purpose, the hash changes in the same commit. The reason: if a visible program moves to a hidden group before the last run, agents have already seen its numbers in all runs, and nobody can undo that.
   - **The draw happens once.** The script is reviewed and tried with invented groups first, and the designer is told before it runs. It waits until [the new programs](#more-programs-for-the-benchmark) and memory functions are merged and all lengths are measured again (30 December 2026, passed on by vb-advisor).

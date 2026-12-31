@@ -179,6 +179,10 @@ pub struct Optimizes {
     pub isa: String,
     /// The finished run of the selection harness.
     pub run: String,
+    /// The stopped optimization of the same run whose accepted rules this one starts with.
+    /// **Then it does not count in comparisons.**
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
     pub proof_seconds: f64,
     pub question_seconds: f64,
     pub prover: Versions,
@@ -186,7 +190,8 @@ pub struct Optimizes {
     /// continue with another one.
     pub versions: BTreeMap<String, String>,
     pub has_areas: bool,
-    /// The rules of the run. All of them have the number of this line, which no call has.
+    /// The rules of the run, or those of `from`. All of them have the number of this line, which
+    /// no call has.
     pub rules: Vec<StartRule>,
     /// The steps that must prove some of them again, as in [`Change`].
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -198,6 +203,9 @@ pub struct Optimizes {
     /// What each of them needs with these rules, at `-O2` and `-Os`.
     #[serde(default)]
     pub numbers: Vec<[ProgramResult; 2]>,
+    /// Why other programs cannot be measured on this ISA.
+    #[serde(default)]
+    pub left_out: Vec<String>,
     /// What nobody has checked before the start, although it is needed.
     pub not_checked: Vec<String>,
     #[serde(flatten)]
@@ -207,8 +215,13 @@ pub struct Optimizes {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StartRule {
     pub text: String,
-    /// The line in the log of the run where it was submitted or found.
+    /// The line in the log of the run where it was submitted or found, or in the log of
+    /// `optimization`.
     pub line: u64,
+    /// The optimization of the run in which an agent wrote it. `None` if it is a rule of the
+    /// run itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub optimization: Option<String>,
 }
 
 /// What happens in an optimization. A submission is known by the line of its call, because
@@ -773,6 +786,11 @@ impl Contradiction {
         }
     }
 
+    /// Whether both are about the same question and the same text.
+    pub fn is_same(&self, other: &Self) -> bool {
+        (&self.rule, self.only_stack_pointer) == (&other.rule, other.only_stack_pointer)
+    }
+
     /// Which question has two answers.
     pub fn about(&self) -> About {
         match self.only_stack_pointer {
@@ -781,8 +799,9 @@ impl Contradiction {
         }
     }
 
-    /// Says where the first answer is, and which version of the prover gave each one.
-    pub fn against(mut self, earlier: Earlier) -> Self {
+    /// Says where the first answer is, and which version of the prover gave each one. `run`
+    /// has the log with this line, if it is another log.
+    pub fn against(mut self, earlier: Earlier, run: Option<&str>) -> Self {
         let now = self.prover.clone().unwrap_or_else(Versions::current);
         let versions = match &earlier.prover {
             Some(before) if *before == now => {
@@ -798,10 +817,11 @@ impl Contradiction {
             ),
         };
         self.reason += &format!(
-            ". The earlier answer is in line {} of the log. {versions}",
-            earlier.line + 1
+            ". The earlier answer is in line {} of the log{}. {versions}",
+            earlier.line + 1,
+            run.map_or(String::new(), |run| format!(" of the run {run}"))
         );
-        self.earlier = Some(earlier);
+        self.earlier = run.is_none().then_some(earlier);
         self
     }
 }
