@@ -425,6 +425,15 @@ fn nobody_sees_what_another_agent_does() {
             assert!(!text.contains(secret), "{secret}: {text}");
         }
     }
+    // Not even a number that grows with the work of others.
+    let report = |text: &str| {
+        let arguments = json!({ "kind": "general", "text": text });
+        call(&run, "b", "report_problem", arguments)
+    };
+    assert_eq!(report("unclear").unwrap(), json!({ "is_done": true }));
+    let error = report(&"x".repeat(10_001)).unwrap_err();
+    assert!(error.contains("at most 10000"), "{error}");
+    assert_eq!(reasons(&folder).1, Some(Limit::ReportCharacters));
     // The orchestrator sees all notes, and has no tool for rules of its own.
     let notes = call(&run, "o", "read_notes", json!({})).unwrap();
     assert_eq!(notes["notes"].as_array().unwrap().len(), 2, "{notes}");
@@ -519,19 +528,31 @@ fn the_orchestrator_decides_what_fits_no_list() {
         call(&run, "a", "ask_orchestrator", arguments)
     };
     assert!(ask(2).unwrap_err().contains("not refused as outside"));
-    ask(1).unwrap();
-    assert!(ask(1).unwrap_err().contains("already asked"));
+    // The orchestrator itself refused this one.
+    assert!(ask(1).unwrap_err().contains("already decided"));
+    note(&run, "a", "doubles", "text");
+    let arguments = json!({ "rules": DOUBLE, "note": "doubles" });
+    let double = || call(&run, "a", "submit_change", arguments.clone()).unwrap();
+    assert_eq!(double()["state"], "refused");
+    ask(4).unwrap();
+    assert!(ask(4).unwrap_err().contains("already asked"));
     let [appeal] = &questions(&run)[..] else {
         panic!("one question");
     };
     let Subject::RefusedIdea { outside, .. } = &appeal.subject else {
         panic!("{appeal:?}");
     };
-    assert_eq!(outside, &["or_or"]);
+    assert_eq!(outside, &["double"]);
     let error = run.decide(appeal.question, true, "").unwrap_err();
     assert!(error.contains("change the areas"), "{error}");
+    // Now it is in no list, so the orchestrator would be asked once more.
     let mut changed = areas();
-    changed[0].entries.push("(or _ _)".into());
+    changed[1].entries.clear();
+    run.change_areas(changed.clone()).unwrap();
+    assert_eq!(news(&run, "b").len(), 1);
+    let error = run.decide(appeal.question, true, "").unwrap_err();
+    assert!(error.contains("change the areas"), "{error}");
+    changed[0].entries.push("(shl _ _)".into());
     run.change_areas(changed).unwrap();
     run.decide(appeal.question, true, "").unwrap();
     // Not the agent whose list is the same.
@@ -542,18 +563,19 @@ fn the_orchestrator_decides_what_fits_no_list() {
         "{heard:?}"
     );
     assert!(heard[1].contains("in scope now"), "{heard:?}");
-    let last = submit(&run, "a", OR_SAME, json!([])).unwrap();
-    assert_eq!(last["state"], "waits_for_proof", "{last}");
+    work(&run);
+    assert_eq!(double()["state"], "waits_for_proof");
 
     // The area is too large.
     let arguments = json!({ "about": "area_too_large", "text": "very" });
     call(&run, "a", "ask_orchestrator", arguments.clone()).unwrap();
-    assert!(call(&run, "a", "ask_orchestrator", arguments).is_err());
+    let error = call(&run, "a", "ask_orchestrator", arguments).unwrap_err();
+    assert!(error.contains("the size of your area"), "{error}");
     let [large] = &questions(&run)[..] else {
         panic!("one question");
     };
     run.decide(large.question, false, "").unwrap();
-    assert_eq!(news(&run, "a"), ["your area stays as it is"]);
+    assert!(news(&run, "a").contains(&"your area stays as it is".into()));
 
     // No reason reaches an agent.
     let text = fs::read_to_string(log(&folder)).unwrap();
@@ -574,7 +596,7 @@ fn another_agent_takes_over() {
     assert!(run.begin("c", Some("none")).is_err());
     assert!(run.begin("p", None).is_err());
     assert!(run.take_over("a", "b").is_err());
-    // It has no submission of its own yet, so the numbers stay the same.
+    // The submissions keep their numbers.
     run.take_over("a", "c").unwrap();
     for error in [
         call(&run, "a", "work_list", json!({})).unwrap_err(),
@@ -689,7 +711,10 @@ fn play_everything(run: &Optimization) {
     run.decide(asked[0].question, true, "").unwrap();
     run.decide(asked[1].question, false, "").unwrap();
     work(run);
-    let arguments = json!({ "about": "refused_idea", "submission": 5, "text": "please" });
+    note(run, "a", "doubles", "the second text");
+    let arguments = json!({ "rules": DOUBLE, "note": "doubles" });
+    call(run, "a", "submit_change", arguments).unwrap();
+    let arguments = json!({ "about": "refused_idea", "submission": 6, "text": "please" });
     call(run, "a", "ask_orchestrator", arguments).unwrap();
     run.take_over("a", "c").unwrap();
     news(run, "c");
@@ -714,6 +739,7 @@ fn continues_wherever_it_was_killed() {
         (XOR_XOR, "proved"),
         (OR_SAME, "refused"),
         (SUB_ADD, "proved"),
+        (DOUBLE, "refused"),
     ]);
     // Before that, there is nobody who can do anything.
     for count in 6..=all.len() {
@@ -828,6 +854,48 @@ fn continues_wherever_it_was_killed() {
     }
 }
 
+/// For example with another version of the tool. Nothing may count as proved then.
+#[test]
+fn a_log_with_rules_that_cannot_be_read_does_not_continue() {
+    let model = model("toymin");
+    let folder = base("not-readable");
+    let run = with_agents(model, &folder);
+    note(&run, "a", "idea", "text");
+    // One is proved, the areas refuse one, and the orchestrator decides about one.
+    submit(&run, "a", ADD_SUB, json!([])).unwrap();
+    work(&run);
+    submit(&run, "a", DOUBLE, json!([])).unwrap();
+    submit(&run, "a", OR_SAME, json!([])).unwrap();
+    run.decide(questions(&run)[0].question, false, "").unwrap();
+    drop(run);
+    let right = fs::read_to_string(log(&folder)).unwrap();
+    let is_not_continued = |wrong: &dyn Fn(&str) -> Option<String>| {
+        let mut changed = None;
+        let lines = right.lines().enumerate().map(|(number, line)| {
+            let new = wrong(line).filter(|_| changed.is_none());
+            changed = changed.or(new.is_some().then_some(number + 1));
+            new.unwrap_or_else(|| line.into()) + "\n"
+        });
+        let text: String = lines.collect();
+        fs::write(log(&folder), &text).unwrap();
+        let error = resume(model, &folder, options()).map(|_| ()).unwrap_err();
+        assert!(changed.is_some() && error.contains("of the log"), "{error}");
+        assert_eq!(fs::read_to_string(log(&folder)).unwrap(), text);
+    };
+    for name in ["add_sub", "double", "or_or"] {
+        is_not_continued(&|line| {
+            let is_it = line.contains("\"called\"") && line.contains(&format!("select {name}"));
+            is_it.then(|| line.replace(" rd=", "X rd="))
+        });
+    }
+    is_not_continued(&|line| {
+        let is_it = line.contains("areas_set");
+        is_it.then(|| line.replace("(add _ _)", "(addX _ _)"))
+    });
+    fs::write(log(&folder), right).unwrap();
+    resume(model, &folder, options()).unwrap();
+}
+
 /// An agent gets its news again if the program was killed before the next call.
 #[test]
 fn news_that_did_not_arrive_come_again() {
@@ -841,7 +909,19 @@ fn news_that_did_not_arrive_come_again() {
     assert_eq!(news(&run, "a"), expected);
     drop(run);
     let run = resume(model, &folder, options()).unwrap();
-    assert_eq!(news(&run, "a"), expected);
+    // But not before it is proved again, and later news wait too.
+    let changed = vec![area("sums", &["(add _ _)"]), area("shifts", &[])];
+    run.change_areas(changed).unwrap();
+    assert_eq!(news(&run, "a"), [""; 0]);
+    let shown = show(&run, "a", 1);
+    assert_eq!(shown["state"], "being_proved");
+    assert_eq!(shown["results"], json!([]));
+    assert_eq!(shown["news"], Value::Null);
+    work(&run);
+    let heard = news(&run, "a");
+    assert_eq!(heard[0], expected[0]);
+    assert!(heard[1].starts_with("the entries of your area") && heard.len() == 2);
+    assert_eq!(show(&run, "a", 1)["results"][0]["is_proved"], true);
     assert_eq!(news(&run, "a"), [""; 0]);
     drop(run);
     let run = resume(model, &folder, options()).unwrap();

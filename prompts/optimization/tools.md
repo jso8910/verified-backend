@@ -94,7 +94,7 @@ The text of the note with this name. Also give its agent.
 
 ### ask_orchestrator
 
-Asks the agent that divides the work. Use it only if a submission was refused as outside of your area although it belongs to your idea, once for each idea, or if your area is too large for one agent. The answer comes later, with the answer of another tool. Go on in the meantime.
+Asks the agent that divides the work. Use it only if a submission was refused as outside of your area although it belongs to your idea, once for each idea, or if your area is too large for one agent. If the orchestrator itself has refused a rule, there is no second question about it. The answer comes later, with the answer of another tool. Go on in the meantime.
 
 ### ask_orchestrator.about
 

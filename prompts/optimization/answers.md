@@ -105,6 +105,14 @@ submission {number} was not refused as outside of your area
 
 you have already asked about this idea
 
+### decided already
+
+the orchestrator has already decided about the rules of submission {number}
+
+### asked about area
+
+you have already asked about the size of your area. The answer comes later
+
 ### needs submission
 
 a question about a refused idea needs the number of the submission

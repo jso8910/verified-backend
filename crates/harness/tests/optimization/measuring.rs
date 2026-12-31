@@ -561,6 +561,10 @@ fn a_measurement_starts_again_after_a_crash() {
     assert_eq!(after.results().len(), 1);
     let run = after.resume();
     assert_eq!(show(&run, "a", 2)["state"], "being_proved");
+    // Without a proof of this program, the numbers of the first one are not shown either.
+    let shown = show(&run, "a", 1);
+    assert_eq!(shown["state"], "being_proved");
+    assert_eq!(shown.get("measured"), None, "{shown}");
     let shown = finish(&run, "a", 2);
     assert_eq!(shown["state"], "measured", "{shown}");
     // The first one was measured before, and that still counts.

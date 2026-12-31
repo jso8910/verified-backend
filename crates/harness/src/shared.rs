@@ -40,8 +40,9 @@ use crate::{
     texts,
     tools::{
         self, Answer, Building, Call, CheckArguments, Checked, CompileArguments, CurrentRule,
-        FindInstructionsArguments, GivenNumber, Level, Ran, RuleId, RuleResult, RunArguments,
-        SubmitChangeArguments, SubmitRuleArguments, Tool,
+        FindInstructionsArguments, GivenNumber, Level, Ran, ReportArguments,
+        ReportProblemArguments, RuleId, RuleResult, RunArguments, SubmitChangeArguments,
+        SubmitRuleArguments, Tool,
     },
 };
 
@@ -188,6 +189,8 @@ pub(crate) enum Step {
     /// The submission fits the other rules.
     Checked,
     Proved,
+    /// The answer to a submission is made, but not in the log yet.
+    Described,
     /// The state is locked, and the change comes next.
     Locked,
     /// The run ends, and all of its rules are proved again.
@@ -296,39 +299,35 @@ impl<'m, H: Harness<'m>> Shared<'m, H> {
     ) -> Result<(Self, Unanswered), String> {
         let isa = &model.machine.name;
         let folder = folder_of(folder, name)?;
-        Self::open_again_if(
-            model,
-            folder,
-            name,
-            finished,
-            settings,
-            |first| match first {
-                Some(Event::Started { isa: started, .. }) if started == isa => Ok(()),
-                Some(Event::Started { isa: other, .. }) => {
-                    Err(format!("the run {name} is for {other}, not {isa}"))
-                }
-                Some(Event::Optimizes(_)) => Err(format!("{name} is an optimization, and no run")),
-                _ => Err(format!("the run {name} has not started")),
-            },
-        )
+        Self::open_again_if(model, folder, name, finished, settings, |lines| match lines
+            .first()
+            .map(|line| &line.event)
+        {
+            Some(Event::Started { isa: started, .. }) if started == isa => Ok(()),
+            Some(Event::Started { isa: other, .. }) => {
+                Err(format!("the run {name} is for {other}, not {isa}"))
+            }
+            Some(Event::Optimizes(_)) => Err(format!("{name} is an optimization, and no run")),
+            _ => Err(format!("the run {name} has not started")),
+        })
     }
 
-    /// The same for the run in this folder, if `may_continue` has no reason against the first
-    /// line of its log. Nothing is written before that.
+    /// The same for the run in this folder, if `may_continue` has no reason against the lines
+    /// of its log. Nothing is written before that.
     pub(crate) fn open_again_if(
         model: &'m TargetModel<'m>,
         folder: PathBuf,
         name: &str,
         finished: &Path,
         settings: Settings,
-        may_continue: impl FnOnce(Option<&Event>) -> Result<(), String>,
+        may_continue: impl FnOnce(&[Line]) -> Result<(), String>,
     ) -> Result<(Self, Unanswered), String> {
         if !folder.exists() {
             return Err(format!("there is no run {name}"));
         }
         let (mut log, lines) = Log::open(&folder)?;
         let isa = &model.machine.name;
-        may_continue(lines.first().map(|line| &line.event))?;
+        may_continue(&lines)?;
         let mut events = lines.iter().map(|line| &line.event);
         let has_files = events.any(|event| matches!(event, Event::Writing { .. }));
         let proofs = has_files.then(|| proofs_in(&files_of(finished, isa, name), isa));
@@ -612,9 +611,10 @@ impl<'m, H: Harness<'m>> Shared<'m, H> {
                 let replaced = replaces.iter().map(|id| id.name.len());
                 submission(rules.len() + replaced.sum::<usize>())
             }
-            Call::ReportProblem(arguments) => {
+            Call::ReportProblem(ReportProblemArguments { text, .. })
+            | Call::Report(ReportArguments { text, .. }) => {
                 let most = self.settings.report_characters;
-                let length = arguments.text.chars().count();
+                let length = text.chars().count();
                 (
                     Limit::ReportCharacters,
                     "report",
