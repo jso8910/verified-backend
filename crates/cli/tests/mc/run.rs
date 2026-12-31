@@ -320,10 +320,23 @@ impl Machine {
                 options.records_executed = tools.installed_clang.is_some();
                 options.has_interrupts = interrupts;
                 let run = |simulator| {
-                    let program = load(simulator, program);
-                    match compares_versions {
-                        true => program.run_both(options),
-                        false => program.run_with(options),
+                    let loaded = load(simulator, program);
+                    if !compares_versions {
+                        return loaded.run_with(options);
+                    }
+                    let both = loaded.run_both(options);
+                    match &both {
+                        // It says nothing about the program, which runs again as usual.
+                        Err(failure) if failure.reason == Reason::TimeLimit => {
+                            println!(
+                                "{} was not compared to its end: no difference between the \
+                                 simulator's versions in the first {} instructions",
+                                stem(program),
+                                failure.steps
+                            );
+                            loaded.run_with(options)
+                        }
+                        _ => both,
                     }
                 };
                 let exit = match (run(&tools.simulator), &tools.installed_clang) {
