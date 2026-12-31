@@ -976,7 +976,7 @@ fn check_costs(model: &TargetModel, tools: &Tools) {
 
 /// Of several results, the cheapest one wins, then the first in the file.
 fn check_choice(model: &TargetModel, tools: &Tools) {
-    let body = "%o = or i32 %a, %b\n %s = add i32 %o, 24\n %x = shl i32 %s, 3\n ret i32 %x";
+    let body = "%o = or i32 %a, %b\n %s = add i32 %o, 24\n %x = xor i32 %s, 3\n ret i32 %x";
     let input = tools.write("choice.ll", &source("choice", body));
     let run = |options: &[String]| after_pass(model, tools, &input, options);
     let all = ["saves_1", "saves_2", "saves_2_too"];

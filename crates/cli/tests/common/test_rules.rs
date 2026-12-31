@@ -214,15 +214,15 @@ combine faster_but_larger
   (sub (xor $a 1000) $b)
 
 combine saves_1
-  (shl (add (or $a $b) 24) 3)
+  (xor (add (or $a $b) 24) 3)
   (sub (xor $a $b) $a)
 
 combine saves_2
-  (shl (add (or $a $b) 24) 3)
+  (xor (add (or $a $b) 24) 3)
   (sub $a $b)
 
 combine saves_2_too
-  (shl (add (or $a $b) 24) 3)
+  (xor (add (or $a $b) 24) 3)
   (and $a $b)
 
 combine only_one

@@ -574,7 +574,8 @@ impl Trees {
     }
 
     /// Something that `rule` replaces inside a random program. None if its condition holds
-    /// for none of many random constants.
+    /// for none of many random constants, or if the program has the first operation of the
+    /// pattern elsewhere too.
     fn step(&mut self, model: &TargetModel, rule: &Rule) -> Option<Step> {
         let Action::Combine(replacement) = &rule.action else {
             panic!("`{}` is no `combine` rule", rule.name);
@@ -623,6 +624,10 @@ impl Trees {
             old.insert(name.clone(), value);
             new.insert(name, after);
         }
+        let registers = old
+            .keys()
+            .map(|name| (name.clone(), Tree::Value(Register::Virtual(0))));
+        let registers = registers.collect();
         let mut before = instance(&rule.pattern, &old, &constants);
         let mut after = instance(replacement, &new, &constants);
         let has_value = matches!(&rule.pattern, Node::Operation(root, _) if root.has_value());
@@ -676,12 +681,29 @@ impl Trees {
             4 => Tree::operation(store, [register(), tree]),
             _ => tree,
         });
+        // If the rule fitted elsewhere too, that step could come first.
+        let Node::Operation(root, _) = &rule.pattern else {
+            unreachable!("a pattern is an operation");
+        };
+        let pattern = instance(&rule.pattern, &registers, &constants);
+        if count(&before, *root) > count(&pattern, *root) {
+            return None;
+        }
         Some(Step {
             before,
             after,
             apart,
         })
     }
+}
+
+/// How often a tree has an operation.
+fn count(tree: &Tree, wanted: Operation) -> usize {
+    let Tree::Operation(operation, operands) = tree else {
+        return 0;
+    };
+    let inside: usize = operands.iter().map(|operand| count(operand, wanted)).sum();
+    usize::from(*operation == wanted) + inside
 }
 
 /// One side of a rule with these values and numbers.
