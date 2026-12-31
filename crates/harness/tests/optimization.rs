@@ -22,6 +22,8 @@ use model::TargetModel;
 use rules::RuleSet;
 use serde_json::{Value, json};
 
+#[path = "attacks/optimization.rs"]
+mod attacks;
 #[allow(dead_code)] // This file needs only a few of them.
 mod common;
 #[path = "../../../tests/hand_written.rs"]
