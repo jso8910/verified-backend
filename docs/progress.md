@@ -160,7 +160,9 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-No question is open. Q402 to Q532 and Q534 to Q554 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it ([section 4](#4-decisions)). The next question is Q555.
+**Open:** [Q555 and Q556](questions.md#what-llvm-asks-about-the-processor), about what LLVM asks about the processor. The first real runs do not wait for them.
+
+Q402 to Q532 and Q534 to Q554 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it ([section 4](#4-decisions)). The next question is Q557.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
@@ -1303,6 +1305,7 @@ In the order in which the designer made them, since this work began:
 - 31 December 2026, recorded at 16:45, passed on by vb-advisor ("yes" to "Should I tell vb-build that all five texts are OK as written, and that it can settle similar short texts tonight on its own if they only explain your decisions?"): the five short answers for agents about Q547, Q549, Q552 to Q554 and `list_rules`. For tonight, the coordinator may settle similar short texts that only explain decisions. They go in the daily list.
 - 31 December 2026, recorded at 17:02, passed on by vb-advisor: [the run of cargo-mutants](decisions.md#one-full-run) may go on until all mistakes are tried, as long as it blocks no work and does not take all the compute on the server.
 - 31 December 2026, recorded at 17:02, passed on by vb-advisor ("extend until Jan 2"): the higher limits for the server hold until 2 January 2027, 18:00. The designer named only the day, so the hour is the same as before. Nothing else about these limits changes.
+- 31 December 2026, recorded at 17:22, passed on by vb-advisor ("let's do 2 right now — how difficult will it be?. plan for 3 later. and 4 is peephole? yes let's look at that later but not do now" to a list whose point 2 was "Answer LLVM's questions about the processor automatically"): [the generator answers what LLVM asks about the processor](decisions.md#what-llvm-asks-about-the-processor). A plan for scheduling (3) comes later, and the peephole step (4) stays the measurement of step 7. Q555 and Q556 are open.
 
 ## 5. Merged pull requests
 

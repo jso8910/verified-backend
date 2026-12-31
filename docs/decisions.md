@@ -605,6 +605,14 @@ Chosen by Claude, and open to change.
 - A stack object that needs more alignment than the stack has is an error.
 - Delay slots get the instructions from right before the branch, if they are independent of it. An instruction from the target of the branch or after it is never used. Instructions that read the PC, transfer control or are not the size of a no-operation stay out.
 
+### What LLVM asks about the processor
+
+LLVM asks each backend questions about its processor, for example which addresses a load can use. Its general passes choose by the answers, above all for loops, before any rule is applied. The generated compilers give LLVM's default answers, and some are wrong for them.
+
+- **The generator works these answers out from the ISA description** (31 December 2026, passed on by vb-advisor: "let's do 2 right now"). Nothing is written by hand for one ISA, and no LLM is needed. The first four are the addresses of loads and stores, the constants of additions and of comparisons, and the number of registers. A plan for the order of instructions (scheduling) follows later.
+- **It is not in the version of the first real runs.** It is merged after them.
+- The answers only choose between equivalent programs, so no proof depends on them. But they change the code of every program.
+
 ## A number inside a name
 
 Decided on 30 December 2026 (Q257, passed on by vb-advisor). On ARM, `add` can shift an operand first, and the kind of the shift and its distance are one operand, whose names are texts such as `lsl #5`. A rule cannot calculate such a name.
