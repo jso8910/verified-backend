@@ -961,10 +961,13 @@ impl<'m> Optimization<'m> {
 
     /// Nothing for a call, known by its line, of a process that has stopped since.
     fn take_news(&self, call: u64, agent: &str) -> Result<Vec<News>, String> {
-        let mut state = self.working(agent)?;
+        Ok(self.news_in(&mut *self.working(agent)?, call, agent))
+    }
+
+    fn news_in(&self, state: &mut State<'m, Improvement<'m>>, call: u64, agent: &str) -> Vec<News> {
         let own = &state.own;
         if call < own.agents[agent].stopped {
-            return Ok(vec![]);
+            return vec![];
         }
         let new = own.unread(agent);
         let news = new.filter_map(|(_, item)| own.show(self.model, item));
@@ -973,7 +976,7 @@ impl<'m> Optimization<'m> {
         if let Some(agent) = state.own.agents.get_mut(agent) {
             agent.given = last.unwrap_or(agent.given);
         }
-        Ok(news)
+        news
     }
 
     // The tools of the agents.
