@@ -1101,6 +1101,7 @@ Decided on 28 December 2026, for two more cases:
 
 - **A rule of the LLM and one of LLVM's undo each other.** The number of combining steps has a limit. When it is reached, combining stops, and the program is still correct. Our tests fail then, so that somebody notices and fixes the rule. Such a conflict must not reach the final compiler. Decided on 29 December 2026:
   - A submission that reaches the limit cannot be accepted. The agent sees which rules undo each other, and the expression where it happens. It can change its own rule, or switch off LLVM's rule by name in the same submission. It should try to narrow its own rule first. Not built. It is built before the first run on RV32IM.
+  - **If the rules at the start of a run already reach the limit, the run does not start** (Q537, option a, 31 December 2026, passed on by vb-advisor). The error names the rules and the program. Not built.
   - **Switching off is [postponed](#built-only-if-a-run-shows-the-need)** (31 December 2026). Until then, the agent narrows its own rule or leaves it, and the answer does not advise to switch off.
   - Switching off a rule of LLVM needs no proof, but a written reason, and goes through the same tests and benchmarks as any other change. It applies only to this ISA and run, can be undone later, and is listed in the final report.
   - It uses LLVM's own way to disable a combining rule by name. `llvm/fixed.patch` does not change.
@@ -1698,7 +1699,10 @@ Decided on 30 December 2026, passed on by vb-advisor (Q286, Q289 to Q293). Not b
 **Accepting a change that no visible program notices:**
 
 - **Adding is allowed.** The rule is proved and cheaper by the costs, so it may help other programs. The answer says that no visible program uses it.
+  - **A new selection rule that is cheaper for only some constants is accepted too** (Q536, option a, 31 December 2026, passed on by vb-advisor). The compiler takes it only where it is the cheapest, so nothing gets dearer. Not built.
 - **Removing or replacing** is allowed only if the rules that are left cover every case at no higher cost, by the same check as for [waiting rules](#costs-before-the-proof). Otherwise an agent could remove a rule that only hidden programs need.
+  - **Switching off counts as removing** (Q534, option a, 31 December 2026, passed on by vb-advisor). An accepted `combine` rule is switched off if a new rule makes it useless for some of its constants, and it may still help for others. Then the submission is refused, and the answer names the rule and the constants. The agent can submit it again together with a narrower rule. Not built.
+  - **Removing an accepted `combine` or `rewrite` rule is refused for now** (Q535, option a, 31 December 2026, passed on by vb-advisor), because the tool cannot compare what is left. The answer says so. If a visible program notices, the measurement decides.
 
 **Which programs must pass:**
 
@@ -1994,6 +1998,9 @@ After each run on a real ISA, the visible benchmark programs are compiled in fou
 
 - **The same C library in all versions.**
 - **GCC for OpenRISC** (Q532, option a, 31 December 2026, passed on by vb-advisor) is the package `or1k-elf-gcc` 15.2.0-1 of Arch Linux, with its signature checked, unpacked into a folder of its own beside our LLVM. Nothing is installed in the system. It uses the installed `or1k-elf-binutils`, through GCC's option `-B`.
+  - It gets the options `-mcmov -mror -mrori -msext -msfimm -mshftimm` (Q539, option a, 31 December 2026, passed on by vb-advisor), so that both compilers may use the same instructions.
+- **For ARM programs of the mature compiler, the simulator checks that the stack pointer is a multiple of 4,** and not of 8 (Q538, option a, 31 December 2026, passed on by vb-advisor). ARM's standard asks for 8 only at calls between functions. The check for our own compiler stays at 8.
+- **A program that does not run in all four versions is left out of all four,** and the report names it with the reason (Q540, option a, 31 December 2026, passed on by vb-advisor). A failure of our own compiler is reported first, as a mistake.
 - **These comparisons need no further permission,** also with the rules that exist already, because no LLM runs. They wait for the work that the first real run needs.
 - **No agent of a run sees these numbers,** also not in prompts or in answers of tools. They are for the analysis afterwards.
 - As for all numbers of the benchmark, those who develop the tool look at means ([which programs they may measure](#test-programs)).
