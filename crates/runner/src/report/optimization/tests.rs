@@ -223,6 +223,17 @@ fn a_submission_can_wait_because_of_its_costs() {
                 of its costs";
     has(&report(&log.0), &[line]);
 
+    // It was looked at again.
+    for (held, why) in [
+        (json!("questions"), "until fewer questions are open"),
+        (json!({ "tool": "late" }), "because the tool had a problem"),
+    ] {
+        let waiting = json!({ "waiting": { "costs": [], "held": held } });
+        log.add(moved(submission, waiting));
+        let line = format!("line 2: waits without a proof, {why}");
+        has(&report(&log.0), &[&line]);
+    }
+
     // Another change made it worthwhile, and its agent asked for the measurement.
     log.prove(submission);
     let wanted = json!({ "measurement_wanted": { "submission": submission } });
