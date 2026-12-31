@@ -1643,7 +1643,7 @@ Decided on 29 December 2026. [The part that decides is built](harnesses.md#areas
 - They are built so that they can be switched off or made simpler without changing the rest of the harness. If building them takes much more work than expected, Claude stops and tells the designer.
 - **The report of each run shows what they cost:**
   - refused submissions, and how many of them the orchestrator allowed afterwards
-  - tokens and waiting time for the orchestrator's decisions. The report has two numbers (Q469, 31 December 2026, passed on by vb-advisor): all tokens of the orchestrator, and those of the answers in which it calls `decide`, with the conversation that they read from the cache. Only the first one is built, on the branch `run-optimization`.
+  - tokens and waiting time for the orchestrator's decisions. The report has two numbers (Q469, 31 December 2026, passed on by vb-advisor): all tokens of the orchestrator, and those of the answers in which it calls `decide`, with the conversation that they read from the cache.
   - ideas that were given up after a refusal
   - rules that were allowed because another one needed them
   - complaints about areas in the reports from agents. `report_problem` gets a fifth kind for them, only in the optimization harness (Q470, 31 December 2026, passed on by vb-advisor). The designer sees this text before the merge. Not built.

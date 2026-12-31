@@ -11,16 +11,16 @@ use std::{
 use harness::{
     areas::{Allowed, Decision, Part, Refused},
     log::{
-        Asked, ComparedProgram, DecidedAbout, Event, LevelRatios, Line, Measurement,
+        Asked, ComparedProgram, Count, DecidedAbout, Event, LevelRatios, Line, Measurement,
         OptimizationEvent as Happened, Optimizes, ProgramResult, Progress as State, Reason,
-        RunnerEvent, word,
+        RunnerEvent, Tokens, word,
     },
     tools::{Call, ReportKind},
 };
 use serde_json::Value;
 
 use super::{kinds, list};
-use crate::{breakdown::is_contradicted, progress::Progress, tokens::Weights};
+use crate::{breakdown::is_contradicted, messages, progress::Progress, tokens::Weights};
 
 const NOT_IN_LOG: &str = "not in the log";
 
@@ -46,6 +46,8 @@ pub struct OptimizationReport<'a> {
     progress: Progress,
     /// The agents with their places, and whether the log has their tokens.
     agents: Vec<(&'a str, (usize, usize), bool)>,
+    /// By the agent: its answers that call `decide`.
+    deciding: BTreeMap<&'a str, Deciding>,
     /// Why no agent works in a place any more.
     ended: BTreeMap<(usize, usize), &'a str>,
     /// By the line of the call.
@@ -114,6 +116,47 @@ struct AskedAt<'a> {
     answered: Option<(u64, bool)>,
 }
 
+/// The tokens of the answers in which an agent calls `decide` (Q469). The log has a line with
+/// all tokens of the agent when an answer begins, before its messages, and again when it is
+/// complete. Only the beginning of an answer changes [`Count::answered_at`].
+#[derive(Default)]
+struct Deciding {
+    /// The last such line, and what the agent had used before this answer.
+    count: Count,
+    before: Tokens,
+    /// Otherwise, the process has ended, and new tokens belong to no answer.
+    is_answering: bool,
+    calls_decide: bool,
+    /// Of the complete answers.
+    answers: usize,
+    tokens: Tokens,
+}
+
+impl Deciding {
+    fn count(&mut self, count: Count) {
+        if count.answered_at != self.count.answered_at {
+            self.end();
+            self.before = self.count.total;
+            self.is_answering = true;
+        }
+        if self.is_answering {
+            self.count = count;
+        } else {
+            self.count.total = count.total;
+        }
+    }
+
+    /// The answer has ended.
+    fn end(&mut self) {
+        if self.is_answering && self.calls_decide {
+            self.answers += 1;
+            let answer = self.count.total.zip(self.before, u64::saturating_sub);
+            self.tokens = self.tokens + answer;
+        }
+        (self.is_answering, self.calls_decide) = (false, false);
+    }
+}
+
 static CHECKING: State = State::Checking;
 
 impl<'a> OptimizationReport<'a> {
@@ -139,6 +182,7 @@ impl<'a> OptimizationReport<'a> {
             weights: None,
             progress: Progress::default(),
             agents: vec![],
+            deciding: BTreeMap::new(),
             ended: BTreeMap::new(),
             submissions: BTreeMap::new(),
             first: None,
@@ -157,6 +201,7 @@ impl<'a> OptimizationReport<'a> {
             added.map_err(|error| format!("line {}: {error}", line.number + 1))?;
             report.at = line.milliseconds;
         }
+        report.deciding.values_mut().for_each(Deciding::end);
         let now = report.at.saturating_sub(report.stopped);
         for submission in report.submissions.values_mut() {
             submission.go_on(now);
@@ -205,7 +250,7 @@ impl<'a> OptimizationReport<'a> {
             Event::Optimization(happened) => self.happened(line, happened)?,
             Event::Runner(event) => {
                 self.progress.add(event);
-                self.runner(event);
+                self.runner(event)?;
             }
             // Each one is named, here and below, so that nobody forgets a new one.
             Event::CompilerFailed {
@@ -409,7 +454,7 @@ impl<'a> OptimizationReport<'a> {
         Ok(())
     }
 
-    fn runner(&mut self, event: &'a RunnerEvent) {
+    fn runner(&mut self, event: &'a RunnerEvent) -> Result<(), String> {
         match event {
             RunnerEvent::Began {
                 settings: Some(settings),
@@ -425,7 +470,15 @@ impl<'a> OptimizationReport<'a> {
                 group,
                 ..
             } => self.agents.push((agent, (*round, *group), false)),
-            RunnerEvent::Tokens { agent, .. } => {
+            RunnerEvent::Message { agent, message } => {
+                if messages::calls(&messages::parse(message)?, "decide") {
+                    self.deciding.entry(agent).or_default().calls_decide = true;
+                }
+            }
+            // The tokens in the next line can have helper requests too.
+            RunnerEvent::Compared { agent, .. } => self.deciding.entry(agent).or_default().end(),
+            RunnerEvent::Tokens { agent, count } => {
+                self.deciding.entry(agent).or_default().count(*count);
                 let mut agents = self.agents.iter_mut();
                 if let Some(found) = agents.find(|(name, ..)| name == agent) {
                     found.2 = true;
@@ -451,8 +504,6 @@ impl<'a> OptimizationReport<'a> {
             | RunnerEvent::Place { .. }
             | RunnerEvent::RoundClosed { .. }
             | RunnerEvent::Session { .. }
-            | RunnerEvent::Message { .. }
-            | RunnerEvent::Compared { .. }
             | RunnerEvent::Wait { .. }
             | RunnerEvent::Paused { .. }
             | RunnerEvent::Unpaused
@@ -462,6 +513,7 @@ impl<'a> OptimizationReport<'a> {
             | RunnerEvent::BudgetDivided { .. }
             | RunnerEvent::Finishing { .. } => {}
         }
+        Ok(())
     }
 
     /// The programs with the rules of the start and with those of the end. `None` if the log
@@ -755,16 +807,26 @@ impl<'a> OptimizationReport<'a> {
              kind of their own, so they can be in the reports below.",
             large.count()
         )?;
-        // Q469 is open: what counts as the tokens of a decision.
+        let leaders = || {
+            let agents = self.agents.iter();
+            agents.filter(|(_, place, _)| self.leads(*place))
+        };
+        let deciding = || leaders().filter_map(|(name, ..)| self.deciding.get(name));
+        let answers: usize = deciding().map(|one| one.answers).sum();
         writeln!(
             f,
-            "Tokens of the orchestrator for everything that it did: {}. Those for decisions alone \
-             are not counted.",
-            self.spent(
-                self.agents
-                    .iter()
-                    .filter(|(_, place, _)| self.leads(*place))
-            )
+            "Tokens of the orchestrator for everything that it did: {}. For its {answers} answers \
+             that call `decide`, with the conversation that they read from the cache: {}.",
+            self.spent(leaders()),
+            match answers == 0 && !self.decided.is_empty() {
+                true => NOT_IN_LOG.into(),
+                false => self.weighted(leaders(), |name| {
+                    self.deciding
+                        .get(name)
+                        .map(|one| one.tokens)
+                        .unwrap_or_default()
+                }),
+            }
         )?;
         let edits = self.accepted.iter();
         let edits = edits.map(|call| self.submissions[call].areas);
@@ -840,12 +902,23 @@ impl<'a> OptimizationReport<'a> {
     where
         'a: 'b,
     {
+        self.weighted(agents, |name| self.progress.agent(name).count.total)
+    }
+
+    /// The same for only these tokens of each agent.
+    fn weighted<'b>(
+        &self,
+        agents: impl Iterator<Item = &'b (&'a str, (usize, usize), bool)>,
+        tokens: impl Fn(&str) -> Tokens,
+    ) -> String
+    where
+        'a: 'b,
+    {
         let (mut sum, mut missing, mut count) = (0.0, 0, 0);
         for (name, _, has_tokens) in agents {
             count += 1;
             missing += usize::from(!has_tokens);
-            let tokens = self.progress.agent(name).count.total;
-            sum += self.weights.map_or(0.0, |weights| weights.of(tokens));
+            sum += self.weights.map_or(0.0, |weights| weights.of(tokens(name)));
         }
         match missing {
             _ if self.weights.is_none() || missing == count => NOT_IN_LOG.into(),

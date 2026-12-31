@@ -365,6 +365,68 @@ fn the_report_says_what_the_areas_cost() {
     );
 }
 
+/// Q469. The orchestrator answers three times. The second answer calls `decide`, and reads the
+/// conversation from the cache.
+#[test]
+fn the_tokens_for_decisions_are_those_of_the_answers_that_decide() {
+    let mut log = Written(vec![start()]);
+    log.0.extend(agents());
+    let runner = |event: Value| json!({ "runner": event });
+    let tokens = |agent: &str, answered_at: u64, input: u64, output: u64, cache_read: u64| {
+        runner(json!({ "tokens": { "agent": agent, "count": {
+            "total": {
+                "input": input, "output": output, "cache_read": cache_read,
+                "cache_write_5_minutes": 0, "cache_write_1_hour": 0,
+            },
+            "reported": Tokens::default(), "answered_at": answered_at, "cached": 0,
+        } } }))
+    };
+    let message = |agent: &str, tool: &str| {
+        let call = json!({ "type": "tool_use", "id": "1", "name": format!("mcp__vb__{tool}") });
+        let message = json!({ "type": "assistant", "message": { "content": [call] } });
+        runner(json!({ "message": { "agent": agent, "message": message.to_string() } }))
+    };
+    let answered = |log: &mut Written, answered_at, [begin, end]: [[u64; 3]; 2], tools: &[&str]| {
+        log.add(tokens("boss", answered_at, begin[0], begin[1], begin[2]));
+        for tool in tools {
+            log.add(message("boss", tool));
+        }
+        log.add(tokens("boss", answered_at, end[0], end[1], end[2]));
+    };
+    answered(&mut log, 1, [[30, 21, 0], [30, 30, 0]], &["overview"]);
+    // 10 of input, 20 of output and 1000 from the cache: 10 + 100 + 100.
+    let both = ["work_list", "decide", "decide"];
+    answered(&mut log, 2, [[40, 31, 1000], [40, 50, 1000]], &both);
+    // Nobody else can decide.
+    log.add(message("a", "decide"));
+    log.add(tokens("a", 1, 500, 500, 0));
+    let expected = "For its 1 answers that call `decide`, with the conversation that they read \
+                    from the cache: 210 weighted tokens";
+    has(&report(&log.0), &[expected]);
+    let tokens_of = |input| {
+        json!({
+            "input": input, "output": 0, "cache_read": 0, "cache_write_5_minutes": 0,
+            "cache_write_1_hour": 0,
+        })
+    };
+    log.add(runner(json!({ "compared": {
+        "agent": "boss", "counted": tokens_of(1), "reported": tokens_of(1), "is_possible": true,
+    } })));
+    // A helper request of the process that has ended.
+    log.add(tokens("boss", 2, 940, 50, 1000));
+    has(&report(&log.0), &[expected]);
+    answered(
+        &mut log,
+        3,
+        [[950, 51, 2000], [950, 60, 2000]],
+        &["overview"],
+    );
+    has(
+        &report(&log.0),
+        &[expected, "everything that it did: 1450 weighted tokens"],
+    );
+}
+
 /// Q481. Each line is a minute after the one before, except for the stops.
 #[test]
 fn waiting_times_leave_out_the_stops_of_the_program() {
