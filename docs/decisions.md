@@ -605,6 +605,14 @@ Chosen by Claude, and open to change.
 - A stack object that needs more alignment than the stack has is an error.
 - Delay slots get the instructions from right before the branch, if they are independent of it. An instruction from the target of the branch or after it is never used. Instructions that read the PC, transfer control or are not the size of a no-operation stay out.
 
+### What LLVM asks about the processor
+
+LLVM asks each backend questions about its processor, for example which addresses a load can use. Its general passes choose by the answers, above all for loops, before any rule is applied. The generated compilers give LLVM's default answers, and some are wrong for them.
+
+- **The generator works these answers out from the ISA description** (31 December 2026, passed on by vb-advisor: "let's do 2 right now"). Nothing is written by hand for one ISA, and no LLM is needed. The first four are the addresses of loads and stores, the constants of additions and of comparisons, and the number of registers. A plan for the order of instructions (scheduling) follows later.
+- **It is not in the version of the first real runs.** It is merged after them.
+- The answers only choose between equivalent programs, so no proof depends on them. But they change the code of every program.
+
 ## A number inside a name
 
 Decided on 30 December 2026 (Q257, passed on by vb-advisor). On ARM, `add` can shift an operand first, and the kind of the shift and its distance are one operand, whose names are texts such as `lsl #5`. A rule cannot calculate such a name.
@@ -2100,8 +2108,9 @@ Decided on 30 December 2026, passed on by vb-advisor. The designer's reason: suc
 
 ### One full run
 
-Decided on 29 December 2026. Not run yet. All the files above are checked once with cargo-mutants, for at most 10 hours of running time.
+Decided on 29 December 2026. Started on 31 December 2026 at 16:51, in two background jobs on the server. All the files above are checked once with cargo-mutants.
 
+- **It may go on until all mistakes are tried** (31 December 2026, passed on by vb-advisor; before, at most 10 hours of running time). The designer's words: "we can allow the deliberate mistakes to run indefinitely as long as they don't block any work and they don't take all the compute on the server". So it stops for a while if other work has to wait because of it. The limits for the server stay as they are.
 - **It starts as soon as the prover is final,** which means reviewed and with all fixes in. It blocks nothing: no merge, no other work, and not the start of phase B. Only the first full run with an LLM waits for [its important part](#order-of-the-work-and-long-tests).
 - **Before it starts,** Claude lists the mistakes, times a few, and tells the designer how long all of them would take.
 - **It runs in the background,** with low priority, few jobs at once and the normal memory limits. It has a small fixed share of the computer, or is paused, so that it never blocks the queue for heavy jobs.
