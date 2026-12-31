@@ -15,7 +15,7 @@ impl Run<'_> {
     /// The report of a run whose search is complete.
     pub fn search_report(&self) -> Result<String, String> {
         let state = self.state()?;
-        let progress = &state.history.search;
+        let progress = &state.own.search;
         let (Some((line, searched)), Some(checked)) = (&progress.searched, &progress.checked)
         else {
             return Err("the search of this run is not complete".into());
@@ -95,7 +95,7 @@ impl Run<'_> {
             taken.iter().filter(is_late).count()
         ));
 
-        let entries = &state.list.entries;
+        let entries = &state.own.list.entries;
         // Covered and all, for required and for optional entries.
         let mut groups = BTreeMap::<Group, [[usize; 2]; 2]>::new();
         for entry in entries {
@@ -120,13 +120,13 @@ impl Run<'_> {
             .collect();
         // Those that make the compiler fail come first.
         open.sort_by_key(|entry| !entry.is_error());
-        let found = self.searches.get().map(|usable| &usable.found);
+        let found = self.harness.searches.get().map(|usable| &usable.found);
         let open = open.into_iter().map(|entry| describe(entry, found));
         list(&mut say, "Open entries:", open);
         let rules = checked.left_out.iter();
         let rules = rules.map(|LeftOut { rule, reason }| with_reason(rule, reason));
         list(&mut say, "Found, but left out:", rules);
-        match self.searches.get() {
+        match self.harness.searches.get() {
             Some(usable) => {
                 let found = &usable.found;
                 let all = found.compared.iter().chain(&found.larger);
