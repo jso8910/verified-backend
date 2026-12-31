@@ -226,6 +226,26 @@ pub enum OptimizationEvent {
         new: String,
     },
     RoundEnded,
+    /// The orchestrator wants an agent for a new area. The runner adds a place for it, also if
+    /// it stopped in between.
+    AgentWanted {
+        area: Area,
+        /// The weighted tokens of all agents of the area together.
+        limit: u64,
+    },
+    /// The orchestrator says that no more agents come.
+    RunEnded {
+        /// For the agent that writes the final report.
+        note: String,
+    },
+    /// This agent writes the final report. Another one can take over from it.
+    ReportBegan {
+        agent: String,
+    },
+    ReportWritten {
+        agent: String,
+        text: String,
+    },
     NoteWritten {
         /// Its line has the text.
         call: u64,

@@ -51,7 +51,9 @@ pub mod tools;
 pub use compiler::Compiler;
 pub use groups::{Group, groups, is_general_access, is_in_frame};
 pub use measuring::Measuring;
-pub use optimization::{News, OpenQuestion, Optimization, Options, Subject};
+pub use optimization::{
+    Job, Leading, News, OpenQuestion, Optimization, Options, Subject, Wanted, Worker,
+};
 pub use proved::{Change, Logged, NotProved, rules_after};
 pub use review::{missing, work_list};
 pub use run::{Run, SearchSummary};

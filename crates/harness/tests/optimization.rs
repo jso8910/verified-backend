@@ -4,38 +4,38 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
-    sync::{
-        Mutex, MutexGuard, OnceLock, PoisonError,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::atomic::{AtomicBool, Ordering},
     thread,
     time::Duration,
 };
 
 use harness::{
-    News, OpenQuestion, Optimization, Options, Run, Settings, Subject,
+    News, OpenQuestion, Optimization, Options, Run, Subject,
     areas::Area,
     log::{Asked, Event, Limit, Line, OptimizationEvent, Progress, Reason, RunnerEvent},
     tools::Call,
 };
 use model::TargetModel;
-use rules::RuleSet;
 use serde_json::{Value, json};
 
 #[path = "optimization/accepting.rs"]
 mod accepting;
+#[path = "common/base.rs"]
+mod base;
 #[allow(dead_code)] // This file needs only a few of them.
 mod common;
 #[path = "../../../tests/hand_written.rs"]
 mod hand_written;
+#[path = "optimization/leading.rs"]
+mod leading;
 #[path = "optimization/measuring.rs"]
 mod measuring;
 #[path = "common/times.rs"]
 mod times;
-use common::{LIMIT, folder, model, versions};
+use base::{RUN, base, finished_run, options, settings, try_resume, try_start};
+use common::{LIMIT, model, versions};
 use times::time_in;
 
-const RUN: &str = "run";
 const NAME: &str = "faster";
 
 /// Right rules. The first two fit the area `sums`, the next one fits `shifts`, and the last
@@ -52,93 +52,12 @@ const RARE: &str = "select rare\n  (add $a (eq (xor $b 0x1234567) 0x7654321))\n 
 
 type Target = &'static TargetModel<'static>;
 
-fn settings() -> Settings {
-    Settings::new(LIMIT)
-}
-
-fn options() -> Options {
-    let versions = [("compiler", "1"), ("simulator", "a")];
-    Options {
-        versions: BTreeMap::from(versions.map(|(what, version)| (what.into(), version.into()))),
-        has_areas: true,
-        unfinished: 2,
-        note_characters: 200,
-        measuring: None,
-    }
-}
-
-/// Whoever starts or continues an optimization holds this meanwhile. Each start proves all
-/// accepted rules again, with one thread for each processor. Many tests at once would need
-/// more memory than one process gets from `scripts/heavy.sh`. A test that failed meanwhile
-/// changes nothing for the others.
-fn only_start() -> MutexGuard<'static, ()> {
-    static LOCK: Mutex<()> = Mutex::new(());
-    LOCK.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// The folder of a finished run of the selection harness, which has all required rules.
-fn finished_run() -> &'static Path {
-    static FOLDER: OnceLock<PathBuf> = OnceLock::new();
-    FOLDER.get_or_init(|| {
-        let _only = only_start();
-        let model = model("toymin");
-        let folder = folder("optimization-base");
-        let run = Run::start(model, &folder, RUN, settings()).unwrap();
-        let list = run.work_list().unwrap();
-        let entries: Vec<_> = list.entries.iter().map(|e| e.name.clone()).collect();
-        run.assign("a", &entries).unwrap();
-        let text = fs::read_to_string(hand_written::rule_file("toymin")).unwrap();
-        // The others are only for tests of the compiler.
-        let rules = RuleSet::split(model, &text).unwrap();
-        let rules = rules
-            .iter()
-            .take_while(|(_, rule)| rule.name != "select_masked");
-        let rules: Vec<_> = rules.map(|(text, _)| text.as_str()).collect();
-        let arguments = json!({ "rules": rules.join("\n\n") });
-        let answer = run.call_json("a", "submit_rule", &arguments).unwrap();
-        let answer = serde_json::to_value(answer).unwrap();
-        assert_eq!(answer["is_done"], true, "{answer}");
-        let missing = run.finish(&folder.join("rules"), &versions(model));
-        assert_eq!(missing, Ok(vec![]));
-        folder
-    })
-}
-
-/// A copy of its log in a new folder.
-fn base(name: &str) -> PathBuf {
-    let folder = folder(&format!("optimization-{name}"));
-    fs::create_dir_all(folder.join(RUN)).unwrap();
-    let log = Path::new(RUN).join("log.jsonl");
-    fs::copy(finished_run().join(&log), folder.join(&log)).unwrap();
-    folder
-}
-
 fn start(model: Target, folder: &Path) -> Optimization<'static> {
     try_start(model, folder, (RUN, NAME), options()).unwrap()
 }
 
-fn try_start(
-    model: Target,
-    folder: &Path,
-    names: (&str, &str),
-    options: Options,
-) -> Result<Optimization<'static>, String> {
-    let _only = only_start();
-    let finished = folder.join("rules");
-    Optimization::start(model, folder, names, &finished, settings(), options)
-}
-
 fn resume(model: Target, folder: &Path, options: Options) -> Result<Optimization<'static>, String> {
-    let _only = only_start();
-    let names = (RUN, NAME);
-    Optimization::resume(
-        model,
-        folder,
-        names,
-        &folder.join("rules"),
-        settings(),
-        options,
-    )
+    try_resume(model, folder, (RUN, NAME), options)
 }
 
 fn area(name: &str, entries: &[&str]) -> Area {

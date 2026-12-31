@@ -35,6 +35,15 @@ pub enum Call {
     ReadAllNotes(ReadAllNotesArguments),
     AskOrchestrator(AskOrchestratorArguments),
     Report(ReportArguments),
+    // Of the orchestrator, and some of them of the agent that writes the final report.
+    Overview(OverviewArguments),
+    StartAgent(StartAgentArguments),
+    WaitForNews(WaitForNewsArguments),
+    ChangeAreas(ChangeAreasArguments),
+    Decide(DecideArguments),
+    EndRound(EndRoundArguments),
+    EndRun(EndRunArguments),
+    WriteReport(WriteReportArguments),
 }
 
 /// A tool of a harness: what an LLM sees of it, and how to read a call of it. Two harnesses can
@@ -89,12 +98,33 @@ impl Call {
             Self::WriteNotes(_) => "write_notes",
             Self::ReadNotes(_) | Self::ReadAllNotes(_) => "read_notes",
             Self::AskOrchestrator(_) => "ask_orchestrator",
+            Self::Overview(_) => "overview",
+            Self::StartAgent(_) => "start_agent",
+            Self::WaitForNews(_) => "wait_for_news",
+            Self::ChangeAreas(_) => "change_areas",
+            Self::Decide(_) => "decide",
+            Self::EndRound(_) => "end_round",
+            Self::EndRun(_) => "end_run",
+            Self::WriteReport(_) => "write_report",
         }
     }
 
     /// Whether it asks for a change of the rules.
     pub fn is_change(&self) -> bool {
         is_change(self.tool())
+    }
+
+    /// Whether it divides the work, or ends it.
+    pub(crate) fn leads(&self) -> bool {
+        matches!(
+            self,
+            Self::StartAgent(_)
+                | Self::ChangeAreas(_)
+                | Self::Decide(_)
+                | Self::EndRound(_)
+                | Self::EndRun(_)
+                | Self::WriteReport(_)
+        )
     }
 }
 
@@ -480,6 +510,9 @@ pub enum Answer {
     AllNotes(AllNotes),
     Accept(Box<Accepted>),
     Done(Done),
+    RunOverview(Box<RunOverview>),
+    LeaderNews(LeaderNews),
+    RoundEnded(EndedRound),
     WithNews(Box<WithNews>),
 }
 
