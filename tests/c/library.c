@@ -85,6 +85,7 @@ static void test_strings(void) {
         const char *found = strchr(a, 'b');
         vb_hex32(found ? (uint32_t)(found - a) : 99);
         vb_hex32((uint32_t)strspn(a, "ba"));
+        vb_hex32((uint32_t)strcspn(a, "xb"));
         found = strrchr(a, '\0');
         vb_hex32((uint32_t)(found - a));
         found = memchr(a, 'b', strlen(a));
@@ -96,6 +97,11 @@ static void test_strings(void) {
         strcpy(text, a);
         vb_puts(text);
         vb_putc('\n');
+    }
+    static const char *const numbers[] = {"0", " \t42x", "-17", "+8 9", "x1", "", "- 1",
+                                          "2147483647", "-2147483648"};
+    for (size_t i = 0; i < VB_ARRAY_LEN(numbers); i++) {
+        vb_hex32_nl((uint32_t)atoi(vb_ptr((void *)numbers[i])));
     }
     vb_puts(strrchr(vb_ptr("a/b/c"), '/'));
     vb_hex32_nl(strrchr(vb_ptr("abc"), '/') == NULL);
