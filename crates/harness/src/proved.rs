@@ -1005,6 +1005,26 @@ mod tests {
         assert_eq!(earlier(ADD, NotProved::Contradicted("both".into())), None);
     }
 
+    /// An old log does not say whether a rule that the search left out was proved.
+    #[test]
+    fn a_left_out_rule_of_an_old_log_has_no_answer() {
+        let model = model("toymin");
+        let line = serde_json::json!({ "number": 0, "milliseconds": 0, "event": {
+            "search_checked": {
+                "left_out": [{ "rule": ADD, "reason": "text" }],
+                "proofs": [{ "rule": "add", "milliseconds": 0, "tested": "" }],
+                "proof_seconds": 1.0,
+                "milliseconds": 0,
+            },
+        } });
+        let answers = Answers::read(model, &[serde_json::from_value(line).unwrap()]);
+        let rule = marked(model, ADD).rule;
+        for result in [Ok(()), Err(NotProved::Wrong("text".into()))] {
+            let new = New::rule(&rule, ADD, &result).unwrap();
+            assert_eq!(answers.against(&new), None);
+        }
+    }
+
     /// Only `Unknown` is a lack of time, and a rule without an answer never counts as one
     /// that may move the stack pointer.
     #[test]
