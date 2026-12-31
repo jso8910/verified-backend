@@ -289,8 +289,9 @@ pub struct FindInstructionsArguments {
     /// A part of the name, in upper or lower case.
     #[serde(default)]
     pub name: Option<String>,
-    /// Something that it calculates, as in the answers, such as `+`, `>>`, `rotr`,
-    /// `load8`, `store32` or `jump`. Calculations of addresses do not count.
+    /// Something that it calculates: an operation of rules, such as `shl` or `mulhs`, or a
+    /// word of the answers, such as `+`, `>>`, `load8` or `jump`. Calculations of addresses
+    /// do not count.
     #[serde(default)]
     pub operation: Option<String>,
     /// The kinds of all its operands, in any order. For two registers, give `register`
@@ -581,6 +582,9 @@ pub struct RuleWarning {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct FoundInstructions {
+    /// If the effects have other words for the operation that was asked for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub words: Option<String>,
     /// What the words and signs of the effects mean, or what to do if nothing fits.
     pub notation: &'static str,
     /// The first ones, those that rules can use before the others.

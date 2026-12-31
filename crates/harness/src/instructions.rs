@@ -6,7 +6,10 @@ use model::{
     TargetModel, Write,
     meaning::{Meaning, NOTATION, meaning},
 };
-use rules::work_list::Instruction;
+use rules::{
+    operation::{Binary, Comparison, Operation, Unary},
+    work_list::Instruction,
+};
 
 use crate::{
     costs::Costs,
@@ -54,17 +57,8 @@ impl<'m> Catalog<'m> {
         most: usize,
     ) -> Result<FoundInstructions, String> {
         let meanings = self.meanings();
-        if let Some(operation) = &wanted.operation
-            && !meanings.iter().any(|m| m.operations.contains(&**operation))
-        {
-            let all = meanings.iter().flat_map(|m| &m.operations);
-            let all: BTreeSet<_> = all.copied().collect();
-            let all: Vec<_> = all.into_iter().collect();
-            let all = all.join(", ");
-            return Err(format!(
-                "no instruction has the operation {operation}. There are: {all}"
-            ));
-        }
+        let operation = wanted.operation.as_deref();
+        let words = operation.map(|name| self.words(name)).transpose()?;
         let registers = &self.model.abi.registers;
         let changes = wanted.changes.iter().map(|name| {
             let role = registers.named(name);
@@ -83,10 +77,12 @@ impl<'m> Catalog<'m> {
                 implicit
                     .any(|(register, access)| register == wanted && access.write != Write::Never)
             };
-            let operation = wanted.operation.as_deref();
             let own = syntax.operands.iter().map(|o| kind(&o.operand.kind));
             syntax.form.name.to_uppercase().contains(&part)
-                && operation.is_none_or(|wanted| meanings[*form].operations.contains(wanted))
+                && words.as_ref().is_none_or(|words| {
+                    let mut words = words.iter();
+                    words.any(|word| meanings[*form].operations.contains(word))
+                })
                 && kinds
                     .as_ref()
                     .is_none_or(|kinds| *kinds == sorted(own.collect()))
@@ -121,7 +117,17 @@ impl<'m> Catalog<'m> {
             (name.to_uppercase() != part, is_unusable)
         });
         let others = found.split_off(most.min(found.len()));
+        let other_words = operation.zip(words.as_ref());
+        let other_words = other_words.filter(|(name, words)| !words.contains(name));
         Ok(FoundInstructions {
+            words: other_words.map(|(name, words)| {
+                let words: Vec<_> = words.iter().map(|word| format!("`{word}`")).collect();
+                format!(
+                    "The effects have no word `{name}`, so these are the instructions with {}. \
+                     Check in the effects which of them does what you need.",
+                    words.join(" or ")
+                )
+            }),
             notation: match found.is_empty() {
                 true => NOTHING,
                 false => NOTATION,
@@ -134,8 +140,68 @@ impl<'m> Catalog<'m> {
         })
     }
 
+    /// The words of the effects on this ISA for an operation, which can be one of them itself or
+    /// an operation of rules.
+    fn words<'a>(&self, name: &'a str) -> Result<Vec<&'a str>, String> {
+        let all = self.meanings().iter().flat_map(|m| &m.operations);
+        let all: BTreeSet<_> = all.copied().collect();
+        if all.contains(name) {
+            return Ok(vec![name]);
+        }
+        let operation = Operation::named(name);
+        let mut words = operation.map_or(vec![], |operation| words(operation).to_vec());
+        words.retain(|word| all.contains(word));
+        if !words.is_empty() {
+            return Ok(words);
+        }
+        let all = all.into_iter().collect::<Vec<_>>().join(", ");
+        Err(match operation {
+            Some(_) => format!(
+                "the effects of the instructions have no word for `{name}`. An instruction can \
+                 still do it, described with other words, so also search by name. The words are: \
+                 {all}"
+            ),
+            None => format!("no instruction has the operation {name}. There are: {all}"),
+        })
+    }
+
     fn name(&self, form: usize) -> &String {
         &self.model.syntax.forms[form].form.name
+    }
+}
+
+/// How [`meaning`] can write an operation of rules. Several operations share a word, such as
+/// both shifts to the right, where the operands show the difference.
+fn words(operation: Operation) -> &'static [&'static str] {
+    use Binary::*;
+    match operation {
+        Operation::Binary(operation) => match operation {
+            Add => &["+"],
+            Sub => &["-"],
+            Mul | MulHighUnsigned | MulHighSigned => &["*"],
+            DivUnsigned | DivSigned => &["divu"],
+            RemUnsigned | RemSigned => &["remu"],
+            And => &["&"],
+            Or => &["|"],
+            Xor => &["^"],
+            ShiftLeft => &["<<"],
+            ShiftRightLogical | ShiftRightArithmetic => &[">>"],
+            RotateLeft | RotateRight => &["rotr"],
+            _ => &[],
+        },
+        Operation::Compare(Comparison::Eq | Comparison::Ne) => &["==", "!="],
+        Operation::Compare(_) => &["<", ">="],
+        Operation::Unary(Unary::CountOnes) => &["ctpop"],
+        Operation::SignExtend(_) => &["sext"],
+        Operation::Select => &["select"],
+        Operation::Load { bits: 8, .. } => &["load8"],
+        Operation::Load { bits: 16, .. } => &["load16"],
+        Operation::Load { .. } => &["load32"],
+        Operation::Store(8) => &["store8"],
+        Operation::Store(16) => &["store16"],
+        Operation::Store(_) => &["store32"],
+        Operation::Branch => &["jump"],
+        Operation::Value | Operation::Copy | Operation::Unary(_) | Operation::Ternary(_) => &[],
     }
 }
 
