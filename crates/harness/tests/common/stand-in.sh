@@ -16,6 +16,8 @@
 # killed    the compiler of a measurement is killed
 # killed-INDEX-LEVEL  the same, only for this program of a list
 # crashed   the compiler of a measurement crashes after it has written this text
+# crashed-INDEX-LEVEL  the same, only for this program of a list
+# crashed-library  the same for the functions that programs can call
 # program   what the linker makes
 # with/NAME  the same if the program has the rule NAME. The first one counts, in the order of
 #           the rules. With `-INDEX-LEVEL` after the name, only for this program of a list.
@@ -33,6 +35,15 @@ after() {
         shift
     done
     echo "$value"
+}
+
+# Crashes if the file $1 is there, after it has written its text.
+crash_with() {
+    if [ -e "$place/$1" ]; then
+        cat "$place/$1" >&2
+        ulimit -c 0
+        kill -SEGV $$
+    fi
 }
 
 case $(basename "$0") in
@@ -63,6 +74,7 @@ clang)
     case $to in
     */library-*)
         if [ -e "$place/killed-library" ]; then kill -KILL $$; fi
+        crash_with crashed-library
         if [ -e "$place/library-errors" ]; then
             cat "$place/library-errors" >&2
             exit 1
@@ -77,11 +89,8 @@ clang)
             done
             which=$(basename "$to" | sed -E 's/^([0-9]+-O.).*/\1/')
             if [ -e "$place/killed" ] || [ -e "$place/killed-$which" ]; then kill -KILL $$; fi
-            if [ -e "$place/crashed" ]; then
-                cat "$place/crashed" >&2
-                ulimit -c 0
-                kill -SEGV $$
-            fi
+            crash_with crashed
+            crash_with "crashed-$which"
             ;;
         esac
         while [ -e "$place/hold-program" ]; do

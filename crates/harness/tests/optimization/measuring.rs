@@ -82,7 +82,7 @@ impl Test {
         results.collect()
     }
 
-    fn failures(&self) -> Vec<String> {
+    pub fn failures(&self) -> Vec<String> {
         let lines = lines(&self.folder).into_iter();
         let failures = lines.filter_map(|line| match line.event {
             Event::CompilerFailed { why, .. } => Some(why),

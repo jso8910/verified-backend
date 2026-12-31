@@ -15,7 +15,10 @@ use programs::measure::{
 
 use crate::{
     accepting::{bytes, cycles},
-    compiler::{Compiler, Failed, Side, Trials, Which, not_linked, unsupported},
+    compiler::{
+        Compiler, Failed, Side, Trials, Which, limit_of_library, not_linked, step_limit,
+        unsupported,
+    },
     log::{
         BrokenFunction, ChangedFiles, ComparedGroup, ComparedProgram, ComparedRules, CompilerNote,
         LevelRatios, MeanRatios, MeasuringTimes, ProgramFailure, ProgramProblem, ProgramResult,
@@ -192,13 +195,19 @@ impl<'m> Measurer<'m> {
             notes.push(format!("the stored results were not used: {problem}"));
         }
         let is_old = |name: &str| old.failed().iter().any(|(other, _)| other == name);
+        // This counts whatever the accepted rules do.
+        let (limited, failed): (Vec<_>, Vec<_>) =
+            (new.failed().iter()).partition(|(_, why)| step_limit(why).is_some());
         let (missing, broken): (Vec<_>, Vec<_>) =
-            new.failed().iter().partition(|(name, _)| is_old(name));
+            failed.into_iter().partition(|(name, _)| is_old(name));
         notes.extend(missing.into_iter().map(missing_function));
-        let broken = broken.into_iter().map(|(name, why)| BrokenFunction {
-            name: name.clone(),
-            why: why.clone(),
-        });
+        let functions = |failed: Vec<&(String, String)>| -> Vec<_> {
+            let failed = failed.into_iter().cloned();
+            failed
+                .map(|(name, why)| BrokenFunction { name, why })
+                .collect()
+        };
+        let functions = [functions(broken), functions(limited)];
         // One after the other, so that a file that both sets make runs only once.
         let (before, accepted) = self.accepted(old)?;
         let after = self.measure(new, true).map_err(|mut none| {
@@ -225,13 +234,12 @@ impl<'m> Measurer<'m> {
             })
         });
         let programs = programs.collect::<Result<_, String>>()?;
-        let broken = broken.collect();
         Ok(logged(
             comparison,
             version,
             programs,
             has_unneeded_classes,
-            broken,
+            functions,
             times,
         ))
     }
@@ -247,7 +255,7 @@ fn logged(
     version: u64,
     programs: Vec<ComparedProgram>,
     has_unneeded_classes: bool,
-    broken_functions: Vec<BrokenFunction>,
+    [broken_functions, limited_functions]: [Vec<BrokenFunction>; 2],
     milliseconds: MeasuringTimes,
 ) -> ComparedRules {
     let groups = comparison.groups.iter().map(|group| ComparedGroup {
@@ -276,6 +284,7 @@ fn logged(
         }),
         has_unneeded_classes,
         broken_functions,
+        limited_functions,
         notes: comparison.notes,
         ran: comparison.ran,
         stored: comparison.stored,
@@ -299,6 +308,12 @@ fn failures(measured: &Measured, side: &Side, is_new: bool) -> Vec<ProgramFailur
 /// As for `compile`: only what the compiler clearly does not support is about the rules.
 fn problem(failure: &measure::Failure, side: &Side) -> ProgramProblem {
     let is_clear = match failure.problem {
+        Problem::NotBuilt if step_limit(&failure.text).is_some() => {
+            return ProgramProblem::StepLimit;
+        }
+        Problem::NotLinked if limit_of_library(side.failed()) => {
+            return ProgramProblem::StepLimit;
+        }
         Problem::NotBuilt => unsupported(&failure.text).is_some(),
         Problem::NotLinked => {
             matches!(not_linked(&failure.text, side.failed()), Failed::Agent(_))
@@ -343,7 +358,8 @@ fn ratios(ratios: Ratios) -> LevelRatios {
 /// What the author sees: first what failed. No path and no time of a computer.
 pub fn shown(compared: &ComparedRules) -> MeasuredChange {
     let failures = compared.failures();
-    let failed = failures.iter().map(shown_failure).collect();
+    let limited = compared.limited_functions.iter().map(limited_function);
+    let failed = failures.iter().map(shown_failure).chain(limited).collect();
     let row = |of: String, levels: [Option<LevelRatios>; 2]| {
         let [speed, size] = levels;
         Means {
@@ -406,6 +422,25 @@ pub fn shown(compared: &ComparedRules) -> MeasuredChange {
     }
 }
 
+/// Each program and library function for which the compiler reached its limit of combining
+/// steps with the submission.
+pub fn at_the_limit(compared: &ComparedRules) -> Vec<String> {
+    let failures = compared.failures().into_iter();
+    let is_limit =
+        |failure: &ProgramFailure| failure.is_new && failure.problem == ProgramProblem::StepLimit;
+    let programs = failures.filter(is_limit);
+    let programs = programs.map(|failure| shown_failure(&failure));
+    let functions = compared.limited_functions.iter().map(limited_function);
+    programs.chain(functions).collect()
+}
+
+fn limited_function(function: &BrokenFunction) -> String {
+    let limit = step_limit(&function.why).unwrap_or_default();
+    let values: [(&str, &dyn std::fmt::Display); 2] =
+        [("function", &function.name), ("limit", &limit)];
+    fill("library function at the limit", &values)
+}
+
 pub fn shown_failure(failure: &ProgramFailure) -> String {
     let rules = match failure.is_new {
         true => "with the submission",
@@ -416,6 +451,7 @@ pub fn shown_failure(failure: &ProgramFailure) -> String {
         ProgramProblem::TooLong => "program too long",
         ProgramProblem::WrongResult => "program wrong",
         ProgramProblem::NoNumbers => "program without numbers",
+        ProgramProblem::StepLimit => "program at the limit",
         ProgramProblem::ToolFailed => "not measured",
     };
     let mut shown = fill(
@@ -428,9 +464,12 @@ pub fn shown_failure(failure: &ProgramFailure) -> String {
         ],
     );
     // Only clear errors about the rules, and without paths.
-    if failure.problem == ProgramProblem::NotBuilt
-        && let Some(errors) = unsupported(&failure.why)
-    {
+    let errors = match failure.problem {
+        ProgramProblem::NotBuilt => unsupported(&failure.why),
+        ProgramProblem::StepLimit => step_limit(&failure.why),
+        _ => None,
+    };
+    if let Some(errors) = errors {
         shown += &format!(": {errors}");
     }
     shown

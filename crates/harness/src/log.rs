@@ -503,6 +503,10 @@ pub struct ComparedRules {
     /// The library functions that compile with the accepted rules, and not with the
     /// submission. `accept` refuses such a submission (Q439).
     pub broken_functions: Vec<BrokenFunction>,
+    /// The library functions for which the compiler reaches its limit of combining steps with
+    /// the submission, also if it does with the accepted rules. `accept` refuses it.
+    #[serde(default)]
+    pub limited_functions: Vec<BrokenFunction>,
     /// Only for people.
     pub notes: Vec<String>,
     /// How often a program ran, and how often a stored result was enough.
@@ -553,6 +557,8 @@ pub enum ProgramProblem {
     /// All rules are proved, so the tool has a mistake.
     WrongResult,
     NoNumbers,
+    /// Rules undo each other, so the compiler reached its limit of combining steps.
+    StepLimit,
     /// The compiler crashed or was stopped, or fails for another reason that is not the rules.
     /// Only in [`Measurement::ToolFailed`].
     ToolFailed,
@@ -1119,6 +1125,8 @@ pub enum Reason {
     ProgramFailed,
     /// A library function would not compile any more.
     LostFunction,
+    /// The compiler reaches its limit of combining steps.
+    StepLimit,
     /// There is no mean to compare.
     NoMean,
     /// More cycles.

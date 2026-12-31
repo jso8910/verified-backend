@@ -387,6 +387,64 @@ fn a_lost_library_function_is_refused() {
     assert_eq!(accepted(&test.folder), (vec![], 0));
 }
 
+/// Rules that undo each other: for one program at one level, for a function that no program
+/// needs, also if it had the same problem before, and for one that programs need.
+#[test]
+fn the_limit_of_combining_steps_is_refused() {
+    const ERROR: &str = "fatal error: error in backend: internal check failed in function 'f': the \
+        PostLegalizer combiner reached its limit of 21 steps. The last rules were: G_ADD by the \
+        rule twice, G_SHL by LLVM's rule 12.\nThis is a bug in the compiler backend, not in \
+        your program. No output was written.";
+    let link = ("no-link", "undefined symbol: f");
+    let library = ("crashed-library", ERROR);
+    let cases: [(&str, &[(&str, &str)], bool, &str); 4] = [
+        ("program", &[("crashed-2-Os", ERROR)], false, "third at -Os"),
+        ("function", &[library], false, "the library function"),
+        ("both", &[library], true, "the library function"),
+        ("link", &[library, link], false, "first at -O2"),
+    ];
+    for (name, files, is_before, place) in cases {
+        let test = Test::new(&format!("step-limit-{name}"));
+        let write = || {
+            for (name, text) in files {
+                test.stand_in.write(name, text);
+            }
+        };
+        if is_before {
+            write();
+        }
+        let run = test.start();
+        submit(&run, "a", ADD_SUB, json!([])).unwrap();
+        write();
+        let shown = finish(&run, "a", 1);
+        // Measured once, and not a problem of the tool.
+        assert_eq!(shown["state"], "measured", "{name}: {shown}");
+        assert_eq!(test.results().len(), 1, "{name}");
+        assert_eq!(test.failures(), [""; 0], "{name}");
+        let failed = shown["measured"]["failed"].to_string();
+        assert!(failed.contains(place), "{name}: {failed}");
+        let compared = &test.compared()[0];
+        assert_eq!(compared.broken_functions, [], "{name}");
+        let is_note = |note: &String| note.contains("library function");
+        assert!(!compared.notes.iter().any(is_note), "{name}");
+
+        let answer = accept(&run, "a", 1).unwrap();
+        assert_eq!(answer["is_accepted"], false, "{name}: {answer}");
+        let why = answer["why"].as_str().unwrap();
+        for part in [place, "Narrow your own rule"] {
+            assert!(why.contains(part), "{name}: {why}");
+        }
+        if name != "link" {
+            let steps = "G_ADD by the rule twice, G_SHL by LLVM's rule 12";
+            assert!(why.contains(steps), "{name}: {why}");
+        }
+        // Q365: the answer does not advise it.
+        assert!(!why.contains("witch off"), "{name}: {why}");
+        assert_eq!(reasons(&test.folder).0, [Reason::StepLimit], "{name}");
+        assert_eq!(accepted(&test.folder), (vec![], 0), "{name}");
+    }
+}
+
 /// Both were measured with the rules of the start. Whoever is second is measured again.
 #[test]
 fn a_result_on_old_rules_does_not_count() {

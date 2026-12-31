@@ -42,6 +42,7 @@ use sim::{Options, Reason, Simulator};
 
 use crate::{
     log::CompilerNote,
+    texts::fill,
     tools::{Answer, Building, CompileArguments, Compiled, FunctionAssembly, Level},
 };
 
@@ -924,6 +925,15 @@ pub fn not_linked(errors: &str, failed: &[(String, String)]) -> Failed {
     }
 }
 
+/// Whether a program cannot be linked because of the limit of combining steps: some function
+/// of the library reached it, and the others that do not compile have a clear reason too.
+pub fn limit_of_library(failed: &[(String, String)]) -> bool {
+    let is_limit = |errors: &str| step_limit(errors).is_some();
+    let is_clear = |errors: &str| is_limit(errors) || unsupported(errors).is_some();
+    failed.iter().any(|(_, errors)| is_limit(errors))
+        && failed.iter().all(|(_, errors)| is_clear(errors))
+}
+
 /// The errors of the compiler about what it does not support, without paths. None if it
 /// crashed or reports anything else.
 pub fn unsupported(errors: &str) -> Option<String> {
@@ -933,6 +943,45 @@ pub fn unsupported(errors: &str) -> Option<String> {
     let is_crash = errors.contains(" crashed, ");
     let lines: Vec<_> = lines.into_iter().collect();
     (!is_crash && !lines.is_empty() && lines.iter().all(is_clear)).then(|| shown(&lines))
+}
+
+/// Where the compiler reached its limit of combining steps, and the last rules. Only the exact
+/// error of `Combiner.cpp` and `InternalError.cpp` counts, and only from a crash: everything
+/// else that sounds like it stays a problem of the tool. Other names cannot look like it,
+/// because each step must have the right form.
+pub fn step_limit(errors: &str) -> Option<String> {
+    let (_, errors) = errors.split_once(" crashed, ")?;
+    let (_, error) = errors.split_once("internal check failed in function '")?;
+    let (error, rest) = error.split_once('\n')?;
+    rest.starts_with("This is a bug in the compiler backend")
+        .then_some(())?;
+    let (function, error) =
+        error.split_once("': the PostLegalizer combiner reached its limit of ")?;
+    let (limit, steps) = error.split_once(" steps. The last rules were: ")?;
+    let steps = steps.strip_suffix('.')?;
+    let is_number = |text: &str| !text.is_empty() && text.chars().all(|c| c.is_ascii_digit());
+    let is_name = |text: &str| {
+        let is_part = |c: char| c.is_ascii_alphanumeric() || "_-.".contains(c);
+        !text.is_empty() && text.chars().all(is_part)
+    };
+    let is_step = |step: &str| {
+        step.split_once(" by ").is_some_and(|(operation, rule)| {
+            let of_llvm = rule.strip_prefix("LLVM's rule ").is_some_and(is_number);
+            let is_ours = rule.strip_prefix("the rule ").is_some_and(is_name);
+            is_name(operation) && (of_llvm || is_ours)
+        })
+    };
+    let is_exact = is_number(limit) && is_name(function) && steps.split(", ").all(is_step);
+    is_exact.then(|| {
+        fill(
+            "step limit",
+            &[
+                ("function", &function),
+                ("limit", &limit),
+                ("steps", &steps),
+            ],
+        )
+    })
 }
 
 /// The first errors, and how many more there are.
@@ -1163,6 +1212,43 @@ mod tests {
         );
         let crashed = [failed, ("h".to_owned(), crash)];
         assert!(matches!(not_linked(undefined, &crashed), Failed::Tool(_)));
+    }
+
+    /// As in `Combiner.cpp` and `InternalError.cpp`, with the prefix of LLVM.
+    const LIMIT_ERROR: &str = "clang [\"/home/me/a.c\"] crashed, signal: 6 (SIGABRT): fatal error: \
+        error in backend: internal check failed in function 'f': the PostLegalizer combiner \
+        reached its limit of 21 steps. The last rules were: G_ADD by the rule twice, G_SHL by \
+        LLVM's rule 12.\nThis is a bug in the compiler backend, not in your program. No output \
+        was written.";
+
+    #[test]
+    fn only_the_exact_error_is_the_limit_of_combining() {
+        let shown = step_limit(LIMIT_ERROR).unwrap();
+        for part in [
+            "`f`",
+            "21 steps",
+            "G_ADD by the rule twice, G_SHL by LLVM's rule 12",
+        ] {
+            assert!(shown.contains(part), "{shown}");
+        }
+        assert!(!shown.contains("/home"), "{shown}");
+        for (old, new) in [
+            (" crashed, ", " failed, "),
+            ("internal check failed", "check failed"),
+            ("PostLegalizer", "PreLegalizer"),
+            ("21 steps", "many steps"),
+            ("G_SHL by LLVM's rule 12", ""),
+            ("LLVM's rule 12", "LLVM's rule x"),
+            ("the rule twice", "somebody"),
+            ("G_ADD by", "G_ADD (a file) by"),
+            ("This is a bug", "This is no bug"),
+            ("function 'f'", "function 'f g'"),
+        ] {
+            assert!(LIMIT_ERROR.contains(old), "{old}");
+            assert_eq!(step_limit(&LIMIT_ERROR.replace(old, new)), None, "{new}");
+        }
+        // It is not an operation that is not supported either.
+        assert_eq!(unsupported(LIMIT_ERROR), None);
     }
 
     #[test]

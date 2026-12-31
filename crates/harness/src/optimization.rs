@@ -1816,12 +1816,19 @@ impl<'m> Optimization<'m> {
             Measurement::ToolFailed { .. } => Some(text("not measured")),
             Measurement::Compared(_) => None,
         });
-        // The author hears of a wrong result also if another program has none.
+        // The author hears of a wrong result also if another program has none, and of the limit
+        // of combining steps, because that is about the rules.
         let failed = match result {
             Some(Measurement::ToolFailed { failures }) => {
                 let failures = failures.iter();
-                let wrong = failures.filter(|f| f.problem == ProgramProblem::WrongResult);
-                wrong.map(measuring::shown_failure).collect()
+                let is_shown = |problem| {
+                    matches!(
+                        problem,
+                        ProgramProblem::WrongResult | ProgramProblem::StepLimit
+                    )
+                };
+                let shown = failures.filter(|failure| is_shown(failure.problem));
+                shown.map(measuring::shown_failure).collect()
             }
             _ => vec![],
         };
@@ -2265,10 +2272,11 @@ impl<'m> Optimization<'m> {
                 has_new: !submission.new.is_empty(),
                 missing: &missing,
                 lost_functions: &compared.broken_functions,
+                limited_functions: &compared.limited_functions,
                 seen,
             });
             let decided = match decided {
-                Err(why) => Err(not_accepted(why, &missing, &compared.broken_functions)),
+                Err(why) => Err(not_accepted(why, &missing, &compared)),
                 Ok(()) if is_unseen => Err((Reason::NotSeen, text("accept not seen").into())),
                 Ok(()) => Ok(()),
             };
@@ -4255,8 +4263,13 @@ fn refusal(reasons: impl IntoIterator<Item = (Reason, String)>) -> Progress {
 }
 
 /// The names in `missing` belong to [`No::Missing`].
-fn not_accepted(why: No, missing: &[String], lost: &[BrokenFunction]) -> (Reason, String) {
+fn not_accepted(why: No, missing: &[String], compared: &ComparedRules) -> (Reason, String) {
     let (reason, what) = match why {
+        No::StepLimit => {
+            let places = compiler::shown(&measuring::at_the_limit(compared));
+            let why = fill("accept step limit", &[("places", &places)]);
+            return (Reason::StepLimit, why);
+        }
         No::Failed => (Reason::ProgramFailed, "accept failed program"),
         No::Missing => {
             let missing = missing.join("; ");
@@ -4264,7 +4277,8 @@ fn not_accepted(why: No, missing: &[String], lost: &[BrokenFunction]) -> (Reason
             return (Reason::Uncovers, why);
         }
         No::LostFunction => {
-            let lost = lost.iter().map(|BrokenFunction { name, why }| {
+            let lost = compared.broken_functions.iter();
+            let lost = lost.map(|BrokenFunction { name, why }| {
                 let why = compiler::unsupported(why);
                 format!("{name}: {}", why.as_deref().unwrap_or(text("other error")))
             });
@@ -4790,6 +4804,7 @@ mod tests {
             changed: [changed; 3],
             has_unneeded_classes: false,
             broken_functions: vec![],
+            limited_functions: vec![],
             notes: vec![],
             ran: 1,
             stored: 0,

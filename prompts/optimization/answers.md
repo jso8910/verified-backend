@@ -257,6 +257,11 @@ A program failed in the measurement, so this is not accepted
 
 A program gave a wrong result in the measurement of submission {{number}}, so it is not accepted, also not later. This is a mistake of the tool, not yours, because all rules are proved. `work_list` shows which program
 
+### accept step limit
+
+Some rules undo each other, so the compiler reached its limit of combining steps, and this is not accepted. Narrow your own rule, so that it does not apply to what another rule makes, or leave it out. It happened here:
+{{places}}
+
 ### accept missing
 
 Required entries would have no rule, so this is not accepted: {{entries}}
@@ -377,6 +382,18 @@ it was stopped because it ran too long
 ### program wrong
 
 it gave a wrong result. All rules are proved, so the tool has a mistake, which is reported already
+
+### program at the limit
+
+some rules undo each other, so the compiler reached its limit of combining steps
+
+### step limit
+
+in the function `{{function}}`, after {{limit}} steps. The last ones were: {{steps}}
+
+### library function at the limit
+
+the library function {{function}}, with this submission: some rules undo each other, so the compiler reached its limit of combining steps: {{limit}}
 
 ### program without numbers
 

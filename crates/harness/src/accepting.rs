@@ -3,7 +3,7 @@
 //! rounded, and never decide.
 use std::{cmp::Ordering, ops::Rem};
 
-use crate::log::{BrokenFunction, ComparedProgram, ProgramResult};
+use crate::log::{BrokenFunction, ComparedProgram, ProgramProblem, ProgramResult};
 
 /// The index of `-O2` in [`ComparedProgram::levels`]. The cycles count there.
 const SPEED: usize = 0;
@@ -22,6 +22,8 @@ pub struct Case<'a> {
     pub missing: &'a [String],
     /// The library functions that only compile with the accepted rules.
     pub lost_functions: &'a [BrokenFunction],
+    /// The library functions at the limit of combining steps, with the submission.
+    pub limited_functions: &'a [BrokenFunction],
     /// If other rules have changed since the agent wanted to accept it: the result that it saw
     /// then.
     pub seen: Option<&'a [ComparedProgram]>,
@@ -30,6 +32,8 @@ pub struct Case<'a> {
 /// Why a submission is not accepted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum No {
+    /// The compiler reached its limit of combining steps, for a program or a library function.
+    StepLimit,
     /// A program failed, at any level and with any of the two sets of rules.
     Failed,
     /// A required entry would have no rule.
@@ -54,6 +58,11 @@ pub enum No {
 
 /// Whether a submission may change the accepted rules. The most serious reason comes first.
 pub fn decide(case: &Case) -> Result<(), No> {
+    // Before other failures, because it tells the agent what to do. A wrong result comes
+    // before this function.
+    if reaches_limit(case.programs) || !case.limited_functions.is_empty() {
+        return Err(No::StepLimit);
+    }
     if has_failure(case.programs) {
         return Err(No::Failed);
     }
@@ -109,6 +118,14 @@ fn has_failure(programs: &[ComparedProgram]) -> bool {
     let results = programs.iter().flat_map(|program| &program.levels);
     let mut results = results.flatten();
     results.any(|result| matches!(result, ProgramResult::Failed { .. }))
+}
+
+/// With the submission. What the accepted rules do is another failure.
+fn reaches_limit(programs: &[ComparedProgram]) -> bool {
+    let mut results = programs.iter().flat_map(|program| &program.levels);
+    results.any(|[_, new]| {
+        matches!(new, ProgramResult::Failed { problem, .. } if *problem == ProgramProblem::StepLimit)
+    })
 }
 
 /// Only programs of a group count (Q436). Any difference in cycles or bytes is enough,
@@ -419,6 +436,7 @@ mod tests {
             has_new: true,
             missing: &[],
             lost_functions: &[],
+            limited_functions: &[],
             seen: None,
         }
     }
@@ -492,6 +510,22 @@ mod tests {
                 ..bad
             };
             assert_eq!(decide(&bad), Err(No::Failed), "{at}");
+        }
+        // The limit comes first, for a program at each level, but only with the submission.
+        let limited = Case {
+            limited_functions: &function,
+            ..bad
+        };
+        assert_eq!(decide(&limited), Err(No::StepLimit));
+        for at in 0..4 {
+            let mut other = program(0, SAME, SAME);
+            other.group = None;
+            other.levels[at / 2][at % 2] = ProgramResult::Failed {
+                problem: ProgramProblem::StepLimit,
+                why: String::new(),
+            };
+            let expected = [No::Failed, No::StepLimit][at % 2];
+            assert_eq!(decide(&case(&[other])), Err(expected), "{at}");
         }
     }
 
