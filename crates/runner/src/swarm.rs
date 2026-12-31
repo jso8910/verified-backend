@@ -203,6 +203,15 @@ impl Stop {
     fn is_worse_than(&self, other: &Self) -> bool {
         *other == Self::BudgetUsed && *self != Self::BudgetUsed
     }
+
+    /// What whoever started the run hears, if it cannot give a result.
+    pub fn reason(self) -> String {
+        match self {
+            Self::BudgetUsed => "the budget is used up".into(),
+            Self::Interrupted => crate::INTERRUPTED_RUN.into(),
+            Self::TooLittleLeft(reason) | Self::Everyone(reason) | Self::Run(reason) => reason,
+        }
+    }
 }
 
 /// How a process of an agent ended.

@@ -1,15 +1,14 @@
 //! `vb run optimization`: agents look for better rules than those of a finished run. It calls
 //! a real LLM.
-//!
-//! **The agents are not built yet.** So far, the command checks everything, starts or continues
-//! the optimization, and then stops with an error.
 use std::{collections::BTreeMap, fs, path::Path, process};
 
 use cli::{
     benchmark::{self, Group},
     targets, versions,
 };
-use harness::{Compiler, Measuring, Optimization, default_folder, folder_in, log_of};
+use harness::{
+    Compiler, Measuring, Optimization, default_folder, folder_in, lines_in, log::Event, log_of,
+};
 use model::TargetModel;
 use programs::{
     PROGRAMS, Tools, at,
@@ -17,13 +16,16 @@ use programs::{
     stem,
     suites::{Suite, lists::Target},
 };
-use runner::{Budget, Interrupts, Open, Settings};
+use runner::{
+    Budget, Interrupts, Open, Optimizing, Settings, Stop, optimize_until_end,
+    report::optimization::OptimizationReport,
+};
+use server::optimization::StartingRules;
 use source_hash::Hash;
 
 use super::run::{COMMAND, RULES, agent_settings, no_more, positive, raised_budget, seconds, take};
 
-/// The visible half of the benchmark. [`benchmark::visible`] explains the format, which is
-/// still open (Q402 and Q451).
+/// The visible half of the benchmark. [`benchmark::visible`] explains the format.
 pub const VISIBLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/visible-half.txt");
 
 /// The folder that `vb` was built from. The build of LLVM uses its files.
@@ -73,7 +75,7 @@ pub fn usage() -> String {
          [--unfinished <submissions of one agent, usually {UNFINISHED}>]\n           \
          [--note-characters <number, usually {NOTE_CHARACTERS}>]\n           \
          [--question-characters <number, usually {QUESTION_CHARACTERS}>]\n           \
-         The agents are not built yet. Only the designer may use --raise-budget-to.",
+         Only the designer may use --raise-budget-to.",
         efforts = runner::Effort::NAMES.join("|"),
     )
 }
@@ -92,7 +94,6 @@ pub struct Options {
     unfinished: usize,
     note_characters: usize,
     question_characters: usize,
-    #[allow(dead_code, reason = "the agents are not built yet")]
     numbers: Numbers,
 }
 
@@ -179,8 +180,9 @@ impl Options {
         })
     }
 
-    /// Starts or continues the optimization. `visible` gives the visible half of the benchmark,
-    /// and the number is that of the ELF files for this target.
+    /// Starts or continues the optimization, until all agents have ended, and gives the report.
+    /// `visible` gives the visible half of the benchmark, and the number is that of the ELF
+    /// files for this target.
     pub fn run(
         &self,
         model: &TargetModel,
@@ -199,23 +201,25 @@ impl Options {
         interrupts.end_at_second(|| {
             // Everything else takes much longer.
             self.settings.check_client(&interrupts)?;
-            self.start(model, machine_number, &visible)
+            self.work(model, machine_number, (&logs, rules), &visible, &interrupts)
         })
     }
 
-    fn start(
+    /// `logs` is the folder of all runs, and `finished` the one with their files.
+    fn work(
         &self,
         model: &TargetModel,
         machine_number: u16,
+        (logs, finished): (&Path, &Path),
         visible: &[Group],
+        interrupts: &Interrupts,
     ) -> Result<String, String> {
         same_llvm(Path::new(ROOT))?;
-        let logs = default_folder()?;
         // Before the programs, which take a while.
-        log_of(&logs, &self.run)?;
+        log_of(logs, &self.run)?;
         // No run can have a point in its name, so this build is never that of a run.
         let build = format!("{}.{}", self.run, self.name);
-        let compiler = Compiler::of_run(&logs, &build, machine_number)?;
+        let compiler = Compiler::of_run(logs, &build, machine_number)?;
         let folder = format!("{}.programs-{}", self.name, process::id());
         let folder = logs.join(&self.run).join(folder);
         let list = programs_of(model, visible, &folder);
@@ -225,27 +229,21 @@ impl Options {
         for why in &left_out {
             eprintln!("not measured: {why}");
         }
-        let run = self.open(
-            model,
-            &logs,
-            Path::new(RULES),
-            Measuring {
-                compiler,
-                list,
-                left_out,
-            },
-        )?;
-        self.let_agents_work(&run)
+        let measuring = Measuring {
+            compiler,
+            list,
+            left_out,
+        };
+        self.let_agents_work(model, (logs, finished), &measuring, interrupts)
     }
 
-    /// Checks everything, and starts or continues without any agent. `finished` is the folder
-    /// with the files of all runs.
+    /// Checks everything, and starts or continues without any agent.
     fn open<'m>(
         &self,
         model: &'m TargetModel<'m>,
-        logs: &Path,
-        finished: &Path,
+        (logs, finished): (&Path, &Path),
         measuring: Measuring,
+        is_continued: bool,
     ) -> Result<Optimization<'m>, String> {
         let options = harness::Options {
             versions: measured_versions(model, &measuring)?,
@@ -256,8 +254,8 @@ impl Options {
             measuring: Some(measuring),
         };
         let (run, name, settings) = (&*self.run, &*self.name, self.harness.clone());
-        let opened = match &self.from {
-            _ if self.is_continued => {
+        match &self.from {
+            _ if is_continued => {
                 Optimization::resume(model, logs, (run, name), finished, settings, options)
             }
             Some(from) => {
@@ -265,19 +263,61 @@ impl Options {
                 Optimization::start_after(model, logs, names, finished, settings, options)
             }
             None => Optimization::start(model, logs, (run, name), finished, settings, options),
-        }?;
-        // Only an optimization that agents have worked on names a client.
-        self.settings
-            .check_compatibility(&opened.runner_events()?)?;
-        Ok(opened)
+        }
     }
 
-    fn let_agents_work(&self, _: &Optimization) -> Result<String, String> {
-        Err(format!(
-            "{}/{} is ready, but the agents of an optimization are not built yet",
-            self.run, self.name
-        ))
+    /// The report is for a run that has its final report. After any other stop, there is an
+    /// error, and the run can continue.
+    fn let_agents_work(
+        &self,
+        model: &TargetModel,
+        folders: (&Path, &Path),
+        measuring: &Measuring,
+        interrupts: &Interrupts,
+    ) -> Result<String, String> {
+        let open = |is_continued| self.open(model, folders, measuring.clone(), is_continued);
+        let run = open(self.is_continued)?;
+        // This also checks that the settings fit those that agents have worked with.
+        let (run, ended) = optimize_until_end(
+            run,
+            || open(true),
+            &self.settings,
+            &self.numbers.optimizing(starting(folders.0, &self.run)?),
+            interrupts,
+        )?;
+        match ended {
+            Ok(()) | Err(Stop::BudgetUsed) => {}
+            Err(stop) => return Err(stop.reason()),
+        }
+        let lines = lines_in(run.folder())?;
+        Ok(OptimizationReport::new(&self.name, &lines)?.to_string())
     }
+}
+
+impl Numbers {
+    fn optimizing(&self, starting: StartingRules) -> Optimizing {
+        Optimizing {
+            budget: self.budget,
+            rounds: self.rounds,
+            agents_in_a_round: self.agents_in_a_round,
+            orchestrator_limit: self.orchestrator_limit,
+            before_limit_share: self.before_limit_share,
+            raise_budget_to: self.raise_budget_to,
+            starting,
+        }
+    }
+}
+
+/// Whether the finished run searched before its agents started. Agents hear it.
+fn starting(logs: &Path, run: &str) -> Result<StartingRules, String> {
+    let lines = lines_in(&logs.join(run))?;
+    let mut events = lines.iter().map(|line| &line.event);
+    Ok(
+        match events.any(|event| matches!(event, Event::Searched(_))) {
+            true => StartingRules::WithSearch,
+            false => StartingRules::WithoutSearch,
+        },
+    )
 }
 
 fn parts(place: &str) -> Result<(&str, &str), String> {
@@ -387,7 +427,7 @@ fn same_llvm(root: &Path) -> Result<(), String> {
 }
 
 /// Everything that can change a measurement, by its name. An optimization never continues with
-/// another version. **Which source code counts is open** (Q454).
+/// another version (Q454).
 fn measured_versions(
     model: &TargetModel,
     Measuring { compiler, list, .. }: &Measuring,

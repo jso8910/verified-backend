@@ -896,7 +896,7 @@ fn append_new(folder: Result<PathBuf, String>, who: &str, all: &[Contradiction])
 }
 
 /// The lines of a log. Nobody has to stop for this.
-fn lines_in(folder: &Path) -> Result<Vec<Line>, String> {
+pub fn lines_in(folder: &Path) -> Result<Vec<Line>, String> {
     let file = folder.join(log::FILE);
     let explain = |error: String| format!("{}: {error}", file.display());
     let bytes = fs::read(&file).map_err(|error| explain(error.to_string()))?;

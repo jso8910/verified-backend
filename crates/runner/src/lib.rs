@@ -669,14 +669,11 @@ impl<'a> Job<'a> {
                 Err(Stop::BudgetUsed) => {
                     break (true, run.write_unfinished(self.rules, &self.versions)?);
                 }
-                Err(Stop::Interrupted) => {
-                    return Err(INTERRUPTED_RUN.into());
-                }
-                Err(Stop::Everyone(reason) | Stop::TooLittleLeft(reason)) => return Err(reason),
                 Err(Stop::Run(reason)) => {
                     run = open_again(run, reason, before, weights, || self.resume_run())?;
                     is_retry = true;
                 }
+                Err(stop) => return Err(stop.reason()),
             }
         };
         let progress = Progress::new(&run.runner_events()?);

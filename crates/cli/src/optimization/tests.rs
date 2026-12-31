@@ -141,6 +141,13 @@ fn does_not_start_without_the_visible_half() {
     );
 }
 
+/// Exactly one group of each pair is there.
+#[test]
+fn the_list_of_the_visible_half_fits_the_benchmark() {
+    let groups = visible_programs(Path::new(VISIBLE)).unwrap();
+    assert!(!groups.is_empty());
+}
+
 fn no_programs() -> List {
     List {
         groups: vec![],
@@ -266,7 +273,7 @@ fn another_program_is_another_version() {
 }
 
 #[test]
-fn starts_and_continues_up_to_the_agents() {
+fn starts_and_continues_only_the_same() {
     let model = common::model("toymin");
     let logs = base::base("command");
     let rules = logs.join("rules");
@@ -277,10 +284,9 @@ fn starts_and_continues_up_to_the_agents() {
         left_out: vec!["x: needs more".into()],
     };
     let open = |place: &str, more: &str| {
-        let measuring = measuring.clone();
-        parse(place, more)
-            .unwrap()
-            .open(model, &logs, &rules, measuring)
+        let options = parse(place, more).unwrap();
+        let is_continued = options.is_continued;
+        options.open(model, (&logs, &rules), measuring.clone(), is_continued)
     };
     let refused = |place, more| open(place, more).err().expect("it cannot start");
     let error = refused("run/a", "");
@@ -294,11 +300,6 @@ fn starts_and_continues_up_to_the_agents() {
     let run = open("run/a", "--continue").unwrap();
     // Another process works on it.
     refused("run/a", "--continue");
-    let error = parse("run/a", "")
-        .unwrap()
-        .let_agents_work(&run)
-        .unwrap_err();
-    assert!(error.contains("not built yet"), "{error}");
     // Agents of another model have worked on it.
     let began = harness::log::RunnerEvent::Began {
         version: "1.2".into(),
@@ -309,8 +310,15 @@ fn starts_and_continues_up_to_the_agents() {
     };
     run.record_runner(began).unwrap();
     drop(run);
-    let error = refused("run/a", "--continue");
+    let error = parse("run/a", "--continue").unwrap().let_agents_work(
+        model,
+        (&logs, &rules),
+        &measuring,
+        &Interrupts::listen().unwrap(),
+    );
+    let error = error.unwrap_err();
     assert!(error.contains("claude-another-1"), "{error}");
+    assert_eq!(starting(&logs, "run"), Ok(StartingRules::WithoutSearch));
     drop(open("run/b", "--from run/a").unwrap());
     let first = |name: &str| {
         let log = fs::read_to_string(logs.join("run").join(name).join("log.jsonl")).unwrap();
