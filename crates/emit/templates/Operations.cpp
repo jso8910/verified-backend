@@ -97,18 +97,21 @@ bool OperationReader::isBooleanMask(const MachineInstr &MI) const {
   return getOpcodeDef<GICmp>(Value, MRI);
 }
 
+/// Whether MI only makes a number of a pointer, or the other way round.
+static bool isCast(const MachineInstr &MI) {
+  return MI.getOpcode() == TargetOpcode::G_PTRTOINT ||
+         MI.getOpcode() == TargetOpcode::G_INTTOPTR;
+}
+
 bool OperationReader::passesOn(const MachineInstr &MI, Register Reg) const {
   switch (MI.getOpcode()) {
   // Another instruction reads a physical register.
   case TargetOpcode::COPY:
     return MI.getOperand(0).getReg().isVirtual();
-  case TargetOpcode::G_PTRTOINT:
-  case TargetOpcode::G_INTTOPTR:
-    return true;
   case TargetOpcode::G_AND:
     return isBooleanMask(MI) && MI.getOperand(1).getReg() == Reg;
   default:
-    return isPreISelGenericOptimizationHint(MI.getOpcode());
+    return isCast(MI) || isPreISelGenericOptimizationHint(MI.getOpcode());
   }
 }
 
@@ -155,17 +158,19 @@ Node OperationReader::tree(Register Reg, unsigned Depth) {
   if (Step) {
     Reg = source(Reg);
     if (const NewOperation *New = planned(Reg)) {
-      Node N = Depth > 0 ? operation(*New, Depth - 1, Reg) : nullptr;
+      bool IsRead = Depth > 0 || New->Kind == NewOperation::Constant;
+      Node N = IsRead ? operation(*New, Depth - 1, Reg) : nullptr;
       return N ? N : Selector.value(Reg);
     }
   }
   // A rule cannot take a stack address apart, because then the offset would no
   // longer be a part of the instruction that uses the address.
   bool IsWhole = Purpose == Combining && frameAddress(MRI, Reg);
-  if (Depth > 0 && !IsWhole)
-    if (MachineInstr *MI = getDefIgnoringCopies(Reg, MRI))
-      if (Node N = operation(*MI, Depth - 1, MI->getOperand(0).getReg()))
-        return N;
+  MachineInstr *MI = IsWhole ? nullptr : getDefIgnoringCopies(Reg, MRI);
+  // What does not count ignores the depth, or adds 1 to it again.
+  if (MI && (Depth > 0 || isCast(*MI) || MI->getOpcode() == TargetOpcode::G_CONSTANT))
+    if (Node N = operation(*MI, Depth - 1, MI->getOperand(0).getReg()))
+      return N;
   return Selector.value(getSrcRegIgnoringCopies(Reg, MRI));
 }
 
@@ -188,7 +193,7 @@ Node OperationReader::operation(MachineInstr &MI, unsigned Depth,
     return Purpose == Combining ? nullptr : Selector.constant(0, Reg, IsShared);
   case TargetOpcode::G_PTRTOINT:
   case TargetOpcode::G_INTTOPTR:
-    return Operand(1);
+    return tree(MI.getOperand(1).getReg(), Depth + 1);
   case TargetOpcode::G_ICMP: {
     auto Predicate = CmpInst::Predicate(MI.getOperand(1).getPredicate());
     return Selector.operation(comparisonOf(Predicate), {Operand(2), Operand(3)},

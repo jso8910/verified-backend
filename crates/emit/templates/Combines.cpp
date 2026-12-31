@@ -8,7 +8,6 @@
 #include "llvm/CodeGen/GlobalISel/CombinerHelper.h"
 #include "llvm/CodeGen/GlobalISel/GenericMachineInstrs.h"
 #include "llvm/CodeGen/GlobalISel/MachineIRBuilder.h"
-#include "llvm/CodeGen/GlobalISel/Utils.h"
 #include "llvm/CodeGen/MachineInstr.h"
 #include "llvm/CodeGen/MachineRegisterInfo.h"
 #include "llvm/CodeGen/TargetInstrInfo.h"
@@ -143,17 +142,13 @@ static Node read(MachineInstr &MI, RuleSelector &Selector,
 }
 
 /// Writes N as in a rule file, with registers and blocks in place of the names.
-static void print(Node N, const MachineRegisterInfo &MRI, raw_ostream &OS) {
+static void print(Node N, raw_ostream &OS) {
   switch (N->Kind) {
   case SelectNode::Constant:
     OS << int32_t(N->Number);
     return;
   case SelectNode::Value:
-    // The reader does not read a constant below the last operation.
-    if (std::optional<int64_t> Number = getIConstantVRegSExtVal(N->Reg, MRI))
-      OS << *Number;
-    else
-      OS << printReg(N->Reg);
+    OS << printReg(N->Reg);
     return;
   case SelectNode::Label:
     OS << printMBBReference(*N->Target->getMBB());
@@ -164,7 +159,7 @@ static void print(Node N, const MachineRegisterInfo &MRI, raw_ostream &OS) {
     OS << '(' << infoOf(N->Op).Name;
     for (Node Child : N->Children) {
       OS << ' ';
-      print(Child, MRI, OS);
+      print(Child, OS);
     }
     OS << ')';
   }
@@ -176,7 +171,7 @@ std::string llvm::@ID@::describeExpression(MachineInstr &MI,
   raw_string_ostream OS(Text);
   RuleSelector Selector(*MI.getParent(), MI, MI.getDebugLoc());
   if (Node N = read(MI, Selector, MRI)) {
-    print(N, MRI, OS);
+    print(N, OS);
     return Text;
   }
   // One of LLVM's rules can change this, but none of ours.
@@ -190,7 +185,7 @@ std::string llvm::@ID@::describeExpression(MachineInstr &MI,
     else if (!Operand.isReg())
       OS << '_';
     else if (Operand.getReg().isVirtual())
-      print(Reader.tree(Operand.getReg()), MRI, OS);
+      print(Reader.tree(Operand.getReg()), OS);
     else
       OS << '_';
   }

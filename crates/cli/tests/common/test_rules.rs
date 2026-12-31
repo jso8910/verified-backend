@@ -97,6 +97,14 @@ rewrite test_average_shift
   (and (shl (sub (avgflooru $p $c) (avgflooru $q $c)) 3) $d)
 ";
 
+/// The only rule for `abds` with two registers. LLVM never makes `abds`, and the rule is
+/// nonsense. It costs no more than an `or` of two registers, so it wins.
+const ONLY_INSIDE: &str = "
+select test_only_inside
+  (or (abds $a $b) (abds $c $d))
+  OR rd=$a -> $dst rs=$c
+";
+
 /// `combine` rules that are right.
 pub const RIGHT_COMBINES: &str = "
 combine select_to_mask
@@ -163,6 +171,11 @@ combine add_right
 combine distribute
   (and (xor $a $b) $c)
   (xor (and $a $c) (and $b $c))
+
+; LLVM calculates the shift of a constant.
+combine shift_apart
+  (shrs (xor $a $b) $c)
+  (xor (shrs $a $c) (shrs $b $c))
 
 combine collect
   (xor (and $a $c) (and $b $c))
@@ -600,7 +613,7 @@ pub fn all_rules(model: &TargetModel) -> (RuleSet, Vec<Query>) {
          ADD rd=$s -> $u rs=$z\n  SW rs=$v imm=0 rb=$u\n"
     );
     set.rules.extend(
-        RuleSet::parse(model, &(text + BRANCHES + AVERAGES))
+        RuleSet::parse(model, &(text + BRANCHES + AVERAGES + ONLY_INSIDE))
             .unwrap()
             .rules,
     );

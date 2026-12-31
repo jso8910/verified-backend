@@ -516,9 +516,9 @@ StepCosts::PriceRef StepCosts::priceNow(Register Reg) const {
 //===-- What a change means for the function ------------------------------===//
 
 /// Goes through everything whose tree contains a value of Starts. A tree has MaxDepth
-/// operations below the outermost one, so nothing further up can contain it. Only the
-/// condition of a `select` starts again with this number, which FollowsConditions
-/// respects. Each of Readers sees the function in another way.
+/// operations below the outermost one, and constants below these, so nothing further up can
+/// contain it. Only the condition of a `select` starts again with this number, which
+/// FollowsConditions respects. Each of Readers sees the function in another way.
 StepCosts::Region StepCosts::regionOf(ArrayRef<Register> Starts,
                                       ArrayRef<OperationReader> Readers,
                                       bool FollowsConditions) const {
@@ -538,7 +538,7 @@ StepCosts::Region StepCosts::regionOf(ArrayRef<Register> Starts,
   for (unsigned I = 0; I < Open.size(); ++I) {
     auto [Reg, Level] = Open[I];
     // Later there is a shorter way.
-    if (Levels.lookup(Reg) < Level || Level == MaxDepth)
+    if (Levels.lookup(Reg) < Level || Level == MaxDepth + 1)
       continue;
     for (MachineOperand &Use : MRI.use_nodbg_operands(Reg)) {
       MachineInstr &User = *Use.getParent();
