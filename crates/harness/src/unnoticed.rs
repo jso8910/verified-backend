@@ -8,7 +8,7 @@ use crate::{
     log::Reason,
     proved::{Marked, set_of},
     review::selection,
-    texts::fill,
+    texts::{answer, fill},
     worthwhile::{Known, compare_all, is_combine, is_rewrite, shown_costs},
 };
 
@@ -98,6 +98,12 @@ fn objection(rule: &Rule, is_new: bool, known: &Known) -> Option<String> {
     if sides.is_empty() {
         return is_new.then(|| about(rule, "unnoticed never applies", &[]));
     }
+    // An estimate can be too high, so it cannot show a gain. For a removed rule, it can only be
+    // a reason too many (Q552).
+    if is_new && sides.iter().any(|side| side.is_estimate) {
+        let why = answer("estimated costs");
+        return Some(about(rule, "unnoticed without an answer", &[("why", &why)]));
+    }
     // The order in which the compiler chooses between rules.
     let is_gain = |side: &Sides| side.before.is_none_or(|before| side.after < Some(before));
     let (is_allowed, what) = match (&rule.action, is_new) {
@@ -122,7 +128,10 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::common::{LIMIT, model, model_within};
+    use crate::{
+        common::{LIMIT, model, model_within},
+        worthwhile::ESTIMATED,
+    };
 
     const ADD: &str = "select add\n(add $a $b)\nADD rd=$dst ra=$a rb=$b";
     const TURNED: &str = "select turned\n(add $a $b)\nADD rd=$dst ra=$b rb=$a";
@@ -235,6 +244,20 @@ mod tests {
         let rules = [ADD, SMALL, NARROW];
         let not_all = "`some` is not cheaper for all of its constants";
         refused(&asked(&rules, &[], &[some]), not_all);
+    }
+
+    /// Q552: without the limit of the search, `new` costs as much as the others.
+    #[test]
+    fn an_estimate_is_no_gain() {
+        let rules: Vec<_> = ESTIMATED.split("\n\n").collect();
+        let new = "select new\n(mul $a 1)\nXOR rd=$dst ra=$a rb=$a";
+        refused(&asked(&rules, &[], &[new]), "only an estimate");
+        // These two take the search to its limit.
+        let grows = |rule: &&str| {
+            ["rewrite shift_both", "rewrite add_one"].contains(&rule.lines().next().unwrap())
+        };
+        let rules: Vec<_> = rules.into_iter().filter(|rule| !grows(rule)).collect();
+        refused(&asked(&rules, &[], &[new]), "for the same cost");
     }
 
     #[test]

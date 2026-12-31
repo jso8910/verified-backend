@@ -355,6 +355,10 @@ With the rules after this submission, {{rule}} is not cheaper for all of its con
 
 For {{rule}}, the tool does not know whether the other rules cost more or less: {{why}}
 
+### estimated costs
+
+the search for the cheapest instructions reached its limit, so their cost is only an estimate
+
 ### accepted unnoticed
 
 No program of a group notices this change. It is accepted because of its costs

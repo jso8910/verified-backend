@@ -375,9 +375,54 @@ fn judge(rule: &Rule, sides: &[Sides]) -> Costs {
     }
 }
 
+/// With these rules, `(mul $a 1)` costs 1 cycle, by 6 rewrites inside each other. The last two
+/// take the search to its limit. Then it only tries at most 4, and its estimate is 2 cycles.
+#[cfg(test)]
+pub const ESTIMATED: &str = "\
+select end
+(mul $a 7)
+XOR rd=$dst ra=$a rb=$a
+
+rewrite next
+(mul $a #c)
+if c >= 1 && c < 7
+(mul $a #(c + 1))
+
+rewrite dearer
+(mul $a 1)
+(add (sub $a $a) $a)
+
+select sub
+(sub $a $b)
+SUB rd=$dst ra=$a rb=$b
+
+select add
+(add $a $b)
+ADD rd=$dst ra=$a rb=$b
+
+select add_small
+(add $a #c)
+if c >= 0 && c < 16
+ADDI rd=$dst ra=$a imm=c
+
+select shift
+(shl $a #c)
+if c >= 0 && c < 32
+SLLI rd=$dst ra=$a shamt=c
+
+rewrite shift_both
+(sub $a $b)
+(sub (shl $a 1) (shl $b 2))
+
+rewrite add_one
+(sub $a $b)
+(sub (add $a 1) (add $b 1))";
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
+
+    use rules::work_list::WorkList;
 
     use super::*;
     use crate::common::{model, model_within};
@@ -566,6 +611,34 @@ mod tests {
             let why = lost[0].why_it_waits().unwrap();
             assert!(why.contains(&format!("`mul` in its {name}")), "{why}");
         }
+    }
+
+    /// Q522: an estimate still decides whether a rule is worth a proof, and no warning changes.
+    #[test]
+    fn an_estimate_is_enough_for_a_proof() {
+        let model = model("toymin");
+        let step = "XOR rd=$dst ra=$a rb=$a";
+        let new = format!("select new\n(mul $a 1)\n{step}\n");
+        assert_eq!(selected_on(model, &new, ESTIMATED).costs, Costs::Worthwhile);
+        // The estimate is 2 cycles, and 1 would be right.
+        let more = "XOR rd=$t ra=$a rb=$a\nXOR rd=$u ra=$t rb=$a";
+        let dearer = format!(
+            "select more\n(mul $a 1)\n{more}\n{}\n",
+            step.replace("ra=$a", "ra=$u")
+        );
+        let answer = selected_on(model, &dearer, ESTIMATED);
+        assert!(matches!(answer.costs, Costs::Dearer { .. }), "{answer:?}");
+        let combine = "combine less\n(add (mul $a 1) $a)\n(add $a $a)\n";
+        // Nothing here writes the 1 into a register, so this rule does not count.
+        let any = format!("{ESTIMATED}\n\nselect mul\n(mul $a $b)\nXOR rd=$dst ra=$a rb=$b\n");
+        let answer = compared_on(model, &any, combine);
+        assert_eq!(answer.costs, Costs::Worthwhile);
+
+        let rules = [&dearer, "\n", &new, "\n", ESTIMATED].concat();
+        let rules = RuleSet::parse(model, &rules).unwrap();
+        let warnings = WorkList::new(model, &rules).unwrap().warnings;
+        // They have a search of their own, which says nothing at its limit.
+        assert_eq!(warnings, []);
     }
 
     /// The rules can write only one side.

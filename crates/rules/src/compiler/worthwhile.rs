@@ -17,6 +17,8 @@ pub struct Sides {
     /// What the selection rule needs, or the other rules for what a `combine` rule puts there.
     /// None if they cannot write that.
     pub after: Option<Cost>,
+    /// One of the costs is only an estimate, so there can be a cheaper way.
+    pub is_estimate: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,6 +126,7 @@ impl Compiler<'_> {
                     path: new.path,
                     before: old.cost,
                     after: new.cost,
+                    is_estimate: old.is_estimate || new.is_estimate,
                 });
             }
         }
@@ -180,6 +183,7 @@ impl Compiler<'_> {
             path: old.path,
             before: old.cost,
             after: Some(cost.cost),
+            is_estimate: old.is_estimate,
         });
         Ok(sides.collect())
     }
