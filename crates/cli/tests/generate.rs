@@ -9,9 +9,11 @@ use std::{
 
 use cli::{
     rule_files::{RuleSource, proofs_of, read_proofs},
+    targets,
     unseen::PUBLIC,
     with_model,
 };
+use emit::trial;
 use rules::stack_pointer::StackPointer;
 
 #[path = "../../../tests/hand_written.rs"]
@@ -591,6 +593,31 @@ fn every_command_refuses_rules_that_give_wrong_programs() {
             let error = run(arguments).unwrap_err();
             assert!(error.contains(reason), "{arguments:?}: {error}");
         }
+    }
+}
+
+/// A compiler that was built with the hand-written rules knows all that they need.
+#[test]
+fn hand_written_rules_need_no_other_build() {
+    let isas: Vec<_> = targets().into_iter().map(|(isa, _)| isa.name).collect();
+    assert_eq!(isas.len(), 8);
+    for isa in isas {
+        with_model(&isa, |model, number| {
+            let file = hand_written::rule_file(&isa);
+            let source = RuleSource::for_tests(file.parent().unwrap(), false);
+            let (rules, note) = source.read(&PUBLIC, model)?;
+            let place = Path::new(env!("CARGO_TARGET_TMPDIR")).join("same-build");
+            let place = place.join(&isa);
+            let _ = fs::remove_dir_all(&place);
+            let target = || trial::Target::new(model, number, &rules, &note, &place).unwrap();
+            emit::write(&place, &target().files).unwrap();
+            // The next thing that it needs is the build itself, which is not there.
+            let library = place.join("rules.so");
+            let error = trial::build(&target(), &place, &place, &library).unwrap_err();
+            assert!(error.contains("compile_commands.json"), "{isa}: {error}");
+            Ok(())
+        })
+        .unwrap();
     }
 }
 

@@ -1,8 +1,8 @@
 //! A compiler for trials, which loads its rules, and the small libraries that it loads.
 //!
 //! Everything about a rule is in the table that the final compiler has too, except the
-//! description of its pseudo-instruction, which LLVM must be built with. So a trial needs
-//! a new build only if a description is new.
+//! description of its pseudo-instruction and the register classes that this names, which
+//! LLVM must be built with. So a trial needs a new build only if one of these is new.
 use std::{
     fs, io,
     path::{Path, PathBuf},
@@ -39,6 +39,9 @@ pub struct Target {
     fingerprint: String,
     /// The rules that need a pseudo-instruction which was not described before.
     new: Vec<String>,
+    /// The registers of each class that LLVM was not built with. Another class can change
+    /// which registers LLVM chooses.
+    new_classes: Vec<Vec<String>>,
 }
 
 impl Target {
@@ -86,6 +89,9 @@ impl Target {
             .into_iter()
             .filter(|(_, p)| !kept.contains(&p.opcode));
         let new = new.map(|(rule, _)| rule).collect();
+        let classes = described.classes.iter();
+        let new_classes = classes.filter(|class| !before.classes.contains(class));
+        let new_classes = new_classes.cloned().collect();
 
         let id = ("ID", &*model.names.id);
         let text = serde_json::to_string_pretty(described).map_err(|error| error.to_string())?;
@@ -102,6 +108,7 @@ impl Target {
             note: note.into(),
             fingerprint,
             new,
+            new_classes,
         })
     }
 }
@@ -164,11 +171,22 @@ pub fn build(
     if !directory.join(DESCRIBED).exists() {
         return again(format!("{} is no target for trials", directory.display()));
     }
+    let mut unknown = vec![];
+    if !target.new_classes.is_empty() {
+        let classes = target.new_classes.iter().map(|class| class.join(" "));
+        let classes = classes.collect::<Vec<_>>().join("; ");
+        unknown.push(format!(
+            "it was not built with a register class of exactly these registers: {classes}"
+        ));
+    }
     if !target.new.is_empty() {
-        return again(format!(
+        unknown.push(format!(
             "it does not know the pseudo-instructions of these rules yet: {}",
             target.new.join(", ")
         ));
+    }
+    if !unknown.is_empty() {
+        return again(unknown.join(". Also, "));
     }
     for (path, contents) in &target.files {
         let path = directory.join(path);
@@ -481,6 +499,47 @@ mod tests {
         fs::remove_dir_all(&place).unwrap();
     }
 
+    /// A new class always comes with a new pseudo-instruction, which names it. The check
+    /// does not rely on that.
+    #[test]
+    fn a_class_that_llvm_does_not_have_needs_a_build() {
+        let lanai = (isa_lanai::machine(), isa_lanai::abi::abi());
+        let text = include_str!("../../../tests/unproved-rules/lanai.rules");
+        with_rules_of(lanai, text, |model, number, rules| {
+            let folder = folder("class");
+            let target = |set: &RuleSet| Target::new(model, number, set, "", &folder).unwrap();
+            let library = folder.join("a.so");
+            let why = |target: &Target| match build(target, &folder, &folder, &library) {
+                Ok(Outcome::BuildAgain(why)) => why,
+                other => panic!("{other:?}"),
+            };
+            // Its comparisons need a register that is not the one with the flags.
+            crate::write(&folder, &target(&RuleSet { rules: vec![] }).files).unwrap();
+            let mut trial = target(rules);
+            assert_eq!(trial.new_classes.len(), 1);
+            let class = trial.new_classes[0].join(" ");
+            let text = format!("a register class of exactly these registers: {class}. Also");
+            assert!(why(&trial).contains(&text), "{}", why(&trial));
+            assert!(why(&trial).contains("of these rules yet: "));
+
+            trial.new.clear();
+            assert!(why(&trial).ends_with(&class));
+
+            // One register more or less makes another class.
+            crate::write(&folder, &target(rules).files).unwrap();
+            assert!(target(rules).new_classes.is_empty());
+            let path = folder.join(DESCRIBED);
+            let mut described: serde_json::Value =
+                serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+            let classes = described["classes"].as_array_mut().unwrap();
+            classes.last_mut().unwrap().as_array_mut().unwrap().pop();
+            fs::write(&path, described.to_string()).unwrap();
+            assert_eq!(target(rules).new_classes.len(), 1);
+            assert!(!library.exists());
+            fs::remove_dir_all(&folder).unwrap();
+        });
+    }
+
     /// LLVM was built with the register class that a rule has added, and other classes have
     /// their numbers after it.
     #[test]
@@ -517,6 +576,8 @@ mod tests {
             let mut other = serde_json::from_value(other).unwrap();
             let again = with(&mut other).unwrap();
             assert_eq!(again.new, first.new);
+            // As many classes as before, but the first one has another register.
+            assert_eq!(again.new_classes, first.new_classes[..1]);
             assert_eq!(again.files, first.files);
         });
     }

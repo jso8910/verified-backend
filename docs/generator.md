@@ -48,10 +48,10 @@ llc -TRIPLE-rules=rules.so program.bc
 ```
 
 - **The library is the same `Rules.inc`** as in the final compiler, compiled alone with the options of the build. In `Rules.cpp`, only the line that includes the table differs. Without `--for-trials`, the target has none of this code.
-- **LLVM must know the pseudo-instructions.** `Trial/Described.json` in the target lists those that it was built with. The library uses their numbers, so the order and the choice of rules can change. If a rule needs a new one, `vb trial-rules` fails and names the rule. Then the first two commands add it at the end, and the old ones stay.
+- **LLVM must know the pseudo-instructions and register classes.** `Trial/Described.json` in the target lists those that it was built with. The library uses their numbers, so the order and the choice of rules can change. If a rule needs a new one, `vb trial-rules` fails and names the rule. The same holds for a register class that LLVM was not built with, because it could change which registers LLVM chooses: the error lists its registers. Then the first two commands add it at the end, and the old ones stay.
 - **A fingerprint** is in the compiler and in the library: a hash of all files of the target, of `llvm/revision`, `llvm/fixed.patch` and `scripts/build-llvm.sh`. The compiler stops if they differ, and also if it gets no library. Before it compiles anything, `vb trial-rules` compares the files too, and looks for the fingerprint in the object file of `Rules.cpp`. It does not see whether `llc` was linked again after that. Such an old `llc` stops when it loads the library.
 - **The library says which rules are unproved or hand-written,** as text. `vb trial-rules` prints the same on standard error.
-- **A failed `vb trial-rules` leaves no library.** It removes the old one first, so nobody can take its rules for the new ones.
+- **A failed `vb trial-rules` leaves no library.** It removes the old one first, so nobody can take its rules for the new ones. Only a command line that `vb` cannot read at all leaves the old one there, such as one without `--rules` or with a wrong `--question-seconds`.
 - **The library is code.** [What that means](trust.md#rules-of-a-trial).
 
 What the C++ does is on three pages: [machine code](machine-code.md), [instruction selection](instruction-selection.md), and [calls and frames](calls-and-frames.md).
