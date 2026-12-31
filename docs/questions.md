@@ -511,7 +511,7 @@ Only three proofs were measured, on 31 December by the agent that builds this, t
    - **(a, recommended)** 3,000 seconds. The search then takes about 75 minutes, which is calculated and not measured. It should find the 27 rules.
    - **(b)** 600 seconds. Then all four runs have the same limit.
 
-## Tools of the orchestrator: Q459 to Q463, Q467 and Q468
+## Tools of the orchestrator: Q459 to Q463, Q467, Q468 and Q471 to Q473
 
 **Waits:** merging the orchestrator's tools (C8, third part), which comes after Q405. They are being built with (a) of each, each in one place. The agent that builds them asked on 31 December. The coordinator checked the decisions and drafts named here. What the code does is from the agent's report.
 
@@ -553,6 +553,23 @@ Only three proofs were measured, on 31 December by the agent that builds this, t
 - **(b)** The tool answers each one with "outside of your area". This is simple, but not true, and it counts as a decision of the orchestrator.
 - **(c)** It stays as it is.
 
+**Q471: How many threads work on submissions in the background?** They prove the rules of a submission, one after the other, and wait for measurements, of which at most one runs at a time. `check` and `accept` prove in the agent's own call, besides these threads. The facts are from the review of 31 December, which read the code, and the memory of a proof is [measured](#proofs-at-once-at-the-start-of-a-run-q440).
+
+- **(a, recommended)** As many as agents, as it is built. With four agents, at most about eight proofs run at once, with about 0.6 GB together. The compilers of a measurement need far more.
+- **(b)** A number of its own, which each run must give.
+- **(c)** One limit for these threads and the agents' own calls together.
+
+**Q472: What happens if the orchestrator ends its turn without calling `end_run`?** [Q389](decisions.md#details-of-the-optimization-harness) decides only what follows a crash or its limit. In the code, its place then ends at once: areas that still wait are dropped, and there is no last note.
+
+- **(a, recommended)** It is told once to go on or to call `end_run`. If it stops again, the run goes on as after a second crash.
+- **(b)** The same as after a crash: one new orchestrator takes over.
+- **(c)** It stays as it is.
+
+**Q473: May `--continue` change the number of rounds, the agents in a round, or the limit of the orchestrator?** A run [cannot continue with another division of its budget](harnesses.md#the-runner), except for a raise. For these three numbers, nothing is decided, and nothing compares them today.
+
+- **(a, recommended)** No. The tool refuses and names the number, as for the others.
+- **(b)** Yes. The log and the report show the change.
+
 ## Names of programs in results: Q464
 
 **Waits:** nothing yet. It matters before the first optimization run (C9).
@@ -577,4 +594,4 @@ Only three proofs were measured, on 31 December by the agent that builds this, t
 - **(a, recommended)** A fifth kind for areas, only in the optimization harness. This changes a text for agents, which you see before the merge.
 - **(b)** No kind of its own. The report shows all complaints, and somebody has to look for those about areas.
 
-The next one is Q471.
+The next one is Q474.
