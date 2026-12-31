@@ -592,8 +592,7 @@ impl<'a> Prepared<'a> {
                                 one.values.insert(name.clone(), tree.clone());
                             }
                             Some(value) => match (&*value, &**tree) {
-                                _ if Rc::ptr_eq(&value, tree) => {}
-                                (Tree::Value(a), Tree::Value(b)) if a == b => {}
+                                _ if program.is_same_node(&value, tree) => {}
                                 (Tree::Constant(a), Tree::Constant(b)) => {
                                     one.conditions.push(equal(a, b));
                                 }
@@ -1904,7 +1903,9 @@ impl Selector<'_> {
             }
             let mut next = vec![];
             for (mut state, found) in cases {
-                let Some(register) = self.new_register(&mut state) else {
+                // An operation from another replacement has no register yet.
+                let known = self.search.program.register_of(value);
+                let Some(register) = known.or_else(|| self.new_register(&mut state)) else {
                     failed.push(state);
                     continue;
                 };
