@@ -153,9 +153,11 @@ A `select` rule needs nothing here: each of its operands has one register for th
 - **These expressions are at most 4 operations above** (`MaxDepth` in `Operations.h`), because selection shows a rule at most 4 operations below the outermost one. They can be in other blocks.
 - **New operations are those that LLVM's builder really makes** (Q525, 31 December 2026). It calculates with constants, and uses an equal operation or constant of the same block again. That one then has one more user, so an expression that contained it can cost more. LLVM knows only one of several equal operations, so the pass tells it which one the comparison took.
 - **Phis, calls and copies** cost the same before and after the step, so they do not count.
-- **If a cost is not known before or after the step, there is no step** (31 December 2026, Q515): no rule can write the expression, or the search reached one of its limits.
+- **If a cost is not known before or after the step, there is no step** (31 December 2026, Q515): no rule can write the expression, or the search reached its limit of steps or depth. After such a limit, selection takes the best way of [further searches](#applying-rules), but that is only an estimate.
 
 **In one case, a step can make the program more expensive** (accepted: Q518 and Q526, 31 December 2026). It can make it slower, never wrong: the condition of a `select` starts again with 4 operations. A rule that contains the replaced operation in such a condition, and also operations further above, is not seen.
+
+**It can miss a step that would save something** after a limit of the search. Comparing the ways of the further searches would be possible later.
 
 **The legalizer has run already,** so `vb generate` [refuses a rule that makes an operation without a selection rule](rules.md#combine-rules). [Hidden options](testing.md#random-mixes-of-rules) name the rules to apply, with or without the comparison.
 
