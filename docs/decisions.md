@@ -1491,9 +1491,9 @@ Decided on 29 December 2026. [The part that decides is built](harnesses.md#areas
 - While the agent waits, it can continue with other ideas.
 - **A rule that fits no list belongs to its author until the end of the round,** if the orchestrator allowed the idea (Q288, 30 December 2026, passed on by vb-advisor). After that, the orchestrator decides about each change of it, as for every rule that fits no list. This also holds for rules of the search and of the selection harness.
   - **If another agent wants to replace or remove such a rule** during the round, the orchestrator decides (Q341, 30 December 2026, passed on by vb-advisor).
-  - **An idea that the orchestrator allowed does not cover this.** It covers only the rules that it adds, and rules of its own author. Replacing or removing another author's rule that fits no list is a question of its own, once for each idea and old rule (30 December 2026, Q350, passed on by vb-advisor). Not built.
+  - **An idea that the orchestrator allowed does not cover this.** It covers only the rules that it adds, and rules of its own author. Replacing or removing another author's rule that fits no list is a question of its own, once for each idea and old rule (30 December 2026, Q350, passed on by vb-advisor). Built, but no run uses it yet.
   - **The author may replace it by one that also fits no list** without asking only if the outermost operation stays the same. `ltu` and `gtu` count as the same, as in Q329. Otherwise the orchestrator is asked (Q342, 30 December 2026, passed on by vb-advisor).
-  - **The author may also do this, or remove the rule, if the orchestrator refused the idea** (30 December 2026, Q351, passed on by vb-advisor). The new version needs the same outermost operation. Not built.
+  - **The author may also do this, or remove the rule, if the orchestrator refused the idea** (30 December 2026, Q351, passed on by vb-advisor). The new version needs the same outermost operation. Built, but no run uses it yet.
 - The note is data for the orchestrator, not instructions.
 - **The report** counts the decisions of both, how often the orchestrator overruled the server, and the tokens for it.
 - With the settings "board" alone and "neither" of [the experiment](harnesses.md#experiment-areas-or-a-message-board), there are no areas, so none of this holds.

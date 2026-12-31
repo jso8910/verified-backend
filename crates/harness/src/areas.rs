@@ -186,10 +186,13 @@ fn outermost(rule: &Rule) -> Option<&'static str> {
     }
 }
 
-/// What the orchestrator's answer about a rule holds for, besides the idea. Whether an answer
-/// about a new rule also holds for an old one is decided only here (Q350 is open).
-fn question(_part: Part, rule: &Rule) -> Option<&'static str> {
-    outermost(rule)
+/// What the orchestrator's answer about a rule holds for, besides the idea: new rules with the
+/// same outermost operation, or only this old rule (Q350). No operation has a space in its name.
+fn question(part: Part, rule: &Rule) -> Option<String> {
+    match part {
+        Part::Old => Some(format!("old {}", rule.name)),
+        Part::New => outermost(rule).map(String::from),
+    }
 }
 
 /// Whether [`Areas::complete`] can make `decision` out of `checked`, a result of
@@ -317,14 +320,14 @@ impl Areas {
             };
         }
         let decided = self.state.decided.get(submission.idea);
-        let decided = question(part, rule).and_then(|question| decided?.get(question));
-        // Whether an answer or the author comes first is decided only here (Q351 is open).
-        match (decided, self.is_by_author(submission.agent, edit, part)) {
-            (Some(true), _) => Decision::InScope(Allowed::Orchestrator),
-            (Some(false), _) => Decision::Refused(Refused::Orchestrator),
-            (None, true) => Decision::InScope(Allowed::Author),
+        let decided = question(part, rule).and_then(|question| decided?.get(&question));
+        match (self.is_by_author(submission.agent, edit, part), decided) {
+            // Also if the orchestrator refused the idea (Q351).
+            (true, _) => Decision::InScope(Allowed::Author),
+            (false, Some(true)) => Decision::InScope(Allowed::Orchestrator),
+            (false, Some(false)) => Decision::Refused(Refused::Orchestrator),
             // Also if another agent wrote the rule in this round (Q341).
-            (None, false) => Decision::Ask(vec![part]),
+            (false, None) => Decision::Ask(vec![part]),
         }
     }
 
@@ -411,18 +414,19 @@ impl Areas {
         Ok(decisions)
     }
 
-    /// The orchestrator's answer about a part of a [`Decision::Ask`] and its rule. It holds for
-    /// all versions with the same outermost operation until the end of the round. False if
-    /// there is one already.
+    /// The orchestrator's answer about a part of a [`Decision::Ask`] and its rule. For a
+    /// new rule, it holds for all versions with the same outermost operation until the end of
+    /// the round. For an old one, only for that rule, until it changes. False if there is one
+    /// already.
     pub fn decide(&mut self, idea: &str, part: Part, rule: &Rule, is_allowed: bool) -> bool {
         let Some(question) = question(part, rule) else {
             return false;
         };
         let decided = self.state.decided.entry(idea.into()).or_default();
-        if decided.contains_key(question) {
+        if decided.contains_key(&question) {
             return false;
         }
-        decided.insert(question.into(), is_allowed);
+        decided.insert(question, is_allowed);
         match is_allowed {
             true => self.state.counts.allowed += 1,
             false => self.state.counts.denied += 1,
@@ -484,6 +488,12 @@ impl Areas {
         };
         for old in rules(Part::Old) {
             self.state.authors.remove(&old.name);
+            // The new version can have the same name, and is another rule.
+            if let Some(question) = question(Part::Old, old) {
+                for decided in self.state.decided.values_mut() {
+                    decided.remove(&question);
+                }
+            }
         }
         for new in rules(Part::New) {
             if self.area_of(&new.pattern).is_none() {

@@ -367,6 +367,115 @@ fn each_open_part_gets_an_answer() {
     assert_eq!(decide(&areas, &submission), [DENIED]);
 }
 
+/// Adds a rule that the orchestrator allows, so that it belongs to "author".
+fn add_for_author(areas: &mut Areas, new: &Rule) {
+    areas.decide("first idea", Part::New, new, true);
+    let add = [Edit::Add(new)];
+    let submission = by("author", "large", "first idea", &add);
+    let decisions = decide(areas, &submission);
+    assert_eq!(decisions, [ORCHESTRATOR]);
+    areas.record(&submission, &decisions).unwrap();
+}
+
+#[test]
+fn an_allowed_idea_does_not_cover_rules_of_others() {
+    let model = toy();
+    let mut areas = on(model);
+    let theirs = rule(model, "theirs", "(sub $a $b)");
+    let unowned = rule(model, "unowned", "(sub $b $a)");
+    let mine = rule(model, "mine", "(sub $a 1)");
+    let changed = rule(model, "theirs", "(sub $a 2)");
+    add_for_author(&mut areas, &theirs);
+    assert!(areas.decide("idea", Part::New, &mine, true));
+    let one = |areas: &Areas, agent: &str, edit: Edit| {
+        decide(areas, &by(agent, "large", "idea", &[edit])).remove(0)
+    };
+    let replace = |old, new| Edit::Replace { old, new };
+    assert_eq!(one(&areas, "agent", Edit::Add(&mine)), ORCHESTRATOR);
+    // Nobody wrote the second one in this round.
+    for old in [&theirs, &unowned] {
+        for edit in [Edit::Remove(old), replace(old, &mine)] {
+            assert_eq!(one(&areas, "agent", edit), asks(&[Part::Old]), "{edit:?}");
+        }
+    }
+    // One answer for each old rule, and not for others.
+    assert!(areas.decide("idea", Part::Old, &theirs, true));
+    assert!(!areas.decide("idea", Part::Old, &theirs, false));
+    let edit = replace(&theirs, &mine);
+    assert_eq!(one(&areas, "agent", edit), ORCHESTRATOR);
+    assert_eq!(one(&areas, "agent", Edit::Remove(&theirs)), ORCHESTRATOR);
+    let edit = Edit::Remove(&unowned);
+    assert_eq!(one(&areas, "agent", edit), asks(&[Part::Old]));
+
+    // The author changes it, so it is another old rule, even with the same name.
+    let edits = [replace(&theirs, &changed)];
+    let submission = by("author", "large", "later", &edits);
+    let decisions = decide(&areas, &submission);
+    assert_eq!(decisions, [AUTHOR]);
+    areas.record(&submission, &decisions).unwrap();
+    let edit = Edit::Remove(&changed);
+    assert_eq!(one(&areas, "agent", edit), asks(&[Part::Old]));
+
+    // An answer about an old rule allows no new one.
+    assert!(areas.decide("other", Part::Old, &changed, true));
+    let edits = [replace(&changed, &mine)];
+    let found = decide(&areas, &by("agent", "large", "other", &edits));
+    assert_eq!(found, [asks(&[Part::New])]);
+}
+
+#[test]
+fn an_author_changes_a_rule_under_a_denied_idea() {
+    let model = toy();
+    let mut areas = on(model);
+    let old = rule(model, "old", "(sub $a $b)");
+    let same = rule(model, "same", "(sub $a 1)");
+    let different = rule(model, "different", "(xor $a $b)");
+    add_for_author(&mut areas, &old);
+    for denied in [&old, &different] {
+        areas.decide("denied", Part::New, denied, false);
+    }
+    let replace = |new| Edit::Replace { old: &old, new };
+    let added = Decision::IfNeeded(Some(Refused::Orchestrator));
+    for (edit, expected) in [
+        (Edit::Remove(&old), AUTHOR),
+        (replace(&same), AUTHOR),
+        (replace(&different), DENIED),
+        (Edit::Add(&same), added),
+    ] {
+        let edits = [edit];
+        let found = areas.check(&by("author", "large", "denied", &edits));
+        assert_eq!(found, [expected], "{edit:?}");
+    }
+    let edits = [replace(&same)];
+    let found = decide(&areas, &by("agent", "large", "denied", &edits));
+    assert_eq!(found, [DENIED]);
+}
+
+/// Q352: the orchestrator never saw the rule that brings the other one.
+#[test]
+fn an_authors_rule_brings_a_needed_one() {
+    let model = toy();
+    let mut areas = on(model);
+    let user = rule(model, "user", "(add $a $b)");
+    let free = rule(model, "free", "(sub $a $b)");
+    let better = rule(model, "better", "(sub $a 1)");
+    let shift = rule(model, "shift", "(shl $a $b)");
+    let edits = [&user, &free].map(Edit::Add);
+    let found = complete(&areas, &sums(&edits), &[("user", "free")]);
+    assert_eq!(found, [LIST, NEEDED]);
+    areas.record(&sums(&edits), &found).unwrap();
+
+    let replace = Edit::Replace {
+        old: &free,
+        new: &better,
+    };
+    let edits = [replace, Edit::Add(&shift)];
+    let found = complete(&areas, &sums(&edits), &[("better", "shift")]);
+    assert_eq!(found, [AUTHOR, NEEDED]);
+    let found = complete(&areas, &sums(&edits), &[]);
+    assert_eq!(found, [AUTHOR, others("shifts")]);
+}
+
 /// Q344: it is allowed, and counted apart.
 #[test]
 fn a_denied_rule_that_is_needed() {
