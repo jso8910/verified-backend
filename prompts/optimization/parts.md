@@ -60,6 +60,7 @@ Use it for operations that have rules already, where other operations are better
 - A load or store can only be the outermost operation of the pattern. The replacement needs the same access, and no other one.
 - `branch` is the outermost operation on both sides, or on none.
 - It has no fixed registers such as `sp`, and no symbols. `copy` is not possible, and `value` only in the replacement.
+- LLVM has combining rules of its own. If one of them undoes your rule, the submission is refused, and the answer names the rules. Then make your rule narrower with a condition, or leave it.
 
 ### without steps
 
