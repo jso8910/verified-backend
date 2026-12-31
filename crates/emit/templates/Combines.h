@@ -3,20 +3,31 @@
 #ifndef LLVM_LIB_TARGET_@ID@_COMBINES_H
 #define LLVM_LIB_TARGET_@ID@_COMBINES_H
 
+#include <string>
+
 namespace llvm {
 class CombinerHelper;
 class GISelCSEInfo;
 class MachineInstr;
 class MachineIRBuilder;
+class MachineRegisterInfo;
 } // namespace llvm
 
 namespace llvm::@ID@ {
 
-/// Replaces MI by the result of the first `combine` rule that fits. Returns the
-/// name of the rule, or null if none fits. Works only after the legalizer, whose
-/// operations calculate with 32 bits like the rules. CSE is what B uses.
+class StepCosts;
+
+/// Replaces MI by the result of the `combine` rule that saves most. Returns the name
+/// of the rule, or null if none saves anything. Works only after the legalizer, whose
+/// operations calculate with 32 bits like the rules. CSE is what B uses, and Costs belongs
+/// to the function.
 const char *applyCombineRule(MachineInstr &MI, MachineIRBuilder &B,
-                             const CombinerHelper &Helper, GISelCSEInfo &CSE);
+                             const CombinerHelper &Helper, GISelCSEInfo &CSE,
+                             StepCosts &Costs);
+
+/// The operation of MI and those of its operands, up to MaxDepth inside each other, for an
+/// error. docs/testing.md defines the form. This works only after the legalizer, too.
+std::string describeExpression(MachineInstr &MI, const MachineRegisterInfo &MRI);
 
 } // namespace llvm::@ID@
 

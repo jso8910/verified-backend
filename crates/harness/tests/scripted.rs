@@ -322,7 +322,7 @@ fn divides_the_entries_of_every_isa() {
     for (machine, abi) in &targets {
         let model = TargetModel::derive(machine, abi).unwrap();
         let empty = RuleSet::parse(&model, "").unwrap();
-        let entries = harness::work_list(&model, &empty).unwrap().entries;
+        let entries = harness::work_list(&model, &empty, &[]).unwrap().entries;
         let all: BTreeSet<_> = entries.iter().map(|entry| entry.name.clone()).collect();
         for most in [1, 7, usize::MAX] {
             let groups = groups(&entries, most);

@@ -25,7 +25,7 @@ use std::{
 use ::rules::{Rule, RuleSet};
 use model::TargetModel;
 
-use crate::{description::Described, template::template};
+use crate::{description::Described, rules::Combines, template::template};
 
 pub use crate::rules::{Refusal, RulePseudo, RulePseudos, check as check_rules, pseudos};
 
@@ -44,24 +44,23 @@ pub fn emit(
     rule_set: Option<&RuleSet>,
     note: &str,
 ) -> Result<Files, String> {
-    emit_with_combines(model, machine_number, rule_set, &[], note)
+    emit_with_named(model, machine_number, rule_set, &[], note)
 }
 
-/// Like [`emit`], but the compiler also has these `combine` rules. Nothing compares their
-/// costs yet, so it applies only those that the hidden option `-NAME-test-combines` names.
-/// Only for tests of the pass that applies them.
-pub fn emit_with_combines(
+/// Like [`emit`], but the compiler also has these `combine` rules, and applies them only if
+/// the hidden option `-NAME-test-combines` names them. For tests, also with wrong rules.
+pub fn emit_with_named(
     model: &TargetModel,
     machine_number: u16,
     rule_set: Option<&RuleSet>,
-    combines: &[Rule],
+    named: &[Rule],
     note: &str,
 ) -> Result<Files, String> {
     let table = ("", "Rules.inc");
     let (mut files, rules, _) = emit_with(
         model,
         machine_number,
-        (rule_set, combines),
+        (rule_set, named),
         note,
         table,
         &mut Described::default(),
@@ -71,16 +70,23 @@ pub fn emit_with_combines(
 }
 
 /// Like [`emit`], but the table of the rules is not among the files. `Rules.cpp` gets it
-/// from the file `table`, and has these further includes.
+/// from the file `table`, and has these further includes. The final compiler and the one for
+/// trials both get their `combine` rules here.
 fn emit_with(
     model: &TargetModel,
     machine_number: u16,
-    (rule_set, combines): (Option<&RuleSet>, &[Rule]),
+    (rule_set, named): (Option<&RuleSet>, &[Rule]),
     note: &str,
     table: (&str, &str),
     described: &mut Described,
 ) -> Result<(Files, String, RulePseudos), String> {
     names::check(model)?;
+    let (rules, usual) = rule_set.cloned().map(RuleSet::split_combines).unzip();
+    let (rule_set, usual) = (rules.as_ref(), usual.unwrap_or_default());
+    let combines = Combines {
+        usual: &usual,
+        named,
+    };
     let mut files = Files::new();
     forms::emit(model, &mut files)?;
     relocations::emit(model, &mut files)?;

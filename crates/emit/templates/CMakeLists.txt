@@ -32,6 +32,7 @@ add_llvm_target(@ID@CodeGen
   RegisterBankInfo.cpp
   RegisterInfo.cpp
   Rules.cpp
+  StepCosts.cpp
   Subtarget.cpp
   TargetLowering.cpp
   TargetMachine.cpp

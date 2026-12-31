@@ -66,7 +66,8 @@ pub fn is_seen(tree: &Tree) -> bool {
     is_seen_below(tree, DEPTH)
 }
 
-/// `depth` is how many operations may still be inside each other.
+/// `depth` is how many operations may still be inside each other. Constants do not count, and
+/// neither does the conversion of an address to a pointer.
 fn is_seen_below(tree: &Tree, depth: usize) -> bool {
     let Tree::Operation(operation, operands) = tree else {
         return true;
@@ -75,12 +76,10 @@ fn is_seen_below(tree: &Tree, depth: usize) -> bool {
         let depth = match (operation, index) {
             // It starts again with a condition.
             (Operation::Select | Operation::Branch, 0) => DEPTH,
-            // The conversion to a pointer counts too.
-            (Operation::Load { .. } | Operation::Store(_), 0) => depth.saturating_sub(1),
             _ => depth,
         };
         match **operand {
-            Tree::Value(_) | Tree::Label => true,
+            Tree::Value(_) | Tree::Label | Tree::Constant(_) => true,
             _ => depth > 0 && is_seen_below(operand, depth - 1),
         }
     })
