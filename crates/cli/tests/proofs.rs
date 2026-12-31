@@ -99,6 +99,7 @@ fn a_contradiction_in_a_file_is_found() {
         hash: String::new(),
         answer: Answer::Wrong,
         origin: Origin::HandWritten,
+        steps: None,
         contradicted,
     };
     let file = |entries| ProofFile {
