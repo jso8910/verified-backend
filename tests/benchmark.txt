@@ -172,13 +172,13 @@ integer: cmsis-dsp
   DeviceLibraries cmsis-dsp 4447120 179850907 43033631
 
 integer: cmsis-nn
-  DeviceLibraries cmsis-nn 6085508 182150431 46368779
+  DeviceLibraries cmsis-nn 4581480 136594351 34817313
 
 integer: heatshrink
   DeviceLibraries heatshrink 2405078 5136456 3569002
 
 integer: jsmn
-  DeviceLibraries jsmn 886792 1617217 1239873
+  DeviceLibraries jsmn 1492135 2722807 2086966
 
 integer: libcanard
   DeviceLibraries libcanard 3120086 5306343 3980089
@@ -187,7 +187,7 @@ integer: littlefs
   DeviceLibraries littlefs 8486516 17529896 12716755
 
 integer: lwip
-  DeviceLibraries lwip 8741973 12229243 10104952
+  DeviceLibraries lwip 11180947 15638558 12924178
 
 integer: micro-ecc
   DeviceLibraries micro-ecc 3650138 171711089 40667560
