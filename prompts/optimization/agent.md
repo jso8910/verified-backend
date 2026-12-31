@@ -93,4 +93,4 @@ If one of them would really have helped you with an idea, report it once, with t
 # Rule format
 
 {{rule format}}
-{{combine}}
+{{combine}}{{steps}}

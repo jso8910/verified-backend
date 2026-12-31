@@ -11,10 +11,11 @@ use harness::{
 };
 use model::TargetModel;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::{
-    Prompt, fill, isa, operations, refuse_examples, rule_format, section, tools as described,
+    Prompt, fill, isa, operations, proofs, refuse_examples, rule_format, section,
+    tools as described,
 };
 use crate::Role;
 
@@ -27,6 +28,9 @@ macro_rules! text {
 /// What the version that runs can do. The instructions never describe anything else.
 #[derive(Clone, Copy)]
 struct Built {
+    /// Offering steps for proofs. `submit_change` takes them already, but the practice run does
+    /// not offer them (Q396).
+    steps: bool,
     /// Comparing the costs of both sides of a rule, and rules that wait because of them.
     costs: bool,
     /// Submitting `combine` rules.
@@ -38,6 +42,7 @@ struct Built {
 }
 
 const BUILT: Built = Built {
+    steps: false,
     costs: false,
     combine: false,
     time: false,
@@ -54,12 +59,28 @@ pub enum StartingRules {
 
 /// The tools of this role.
 pub fn tools_of(role: Role) -> Vec<Description> {
-    describe(match role {
+    offered(BUILT, role)
+}
+
+/// Without the arguments that the instructions do not offer.
+fn offered(built: Built, role: Role) -> Vec<Description> {
+    let mut all = describe(match role {
         Role::Agent => tools::AGENT,
         Role::Orchestrator => tools::ORCHESTRATOR,
         Role::Reporter => tools::REPORTER,
-    })
+    });
+    for (tool, argument) in ABOUT_STEPS.into_iter().filter(|_| !built.steps) {
+        let found = all.iter_mut().find(|description| description.name == tool);
+        let arguments = found.and_then(|description| description.arguments.get_mut("properties"));
+        if let Some(arguments) = arguments.and_then(Value::as_object_mut) {
+            arguments.remove(argument);
+        }
+    }
+    all
 }
+
+/// The tools of an agent with an argument that is only for steps.
+const ABOUT_STEPS: [(&str, &str); 2] = [("submit_change", "proofs"), ("work_list", "facts")];
 
 fn prompt(role: Role, system: String, first_message: String) -> Result<Prompt, String> {
     Ok(Prompt {
@@ -256,8 +277,10 @@ fn agent(built: Built, rules: StartingRules) -> Result<String, String> {
     } else {
         ("without costs", "without costs, unnoticed", String::new())
     };
-    // `submit_change` does not take them yet, as `submit_rule` does.
-    let mut missing = vec![part("without steps")?, shared!("missing")];
+    let mut missing = vec![shared!("missing")];
+    if !built.steps {
+        missing.insert(0, part("without steps")?);
+    }
     if !built.combine {
         missing.push(part("without combine")?);
     }
@@ -269,6 +292,10 @@ fn agent(built: Built, rules: StartingRules) -> Result<String, String> {
     }
     let combine = match built.combine {
         true => format!("\n{}\n", part("with combine")?),
+        false => String::new(),
+    };
+    let steps = match built.steps {
+        true => format!("\n{}\n\n{}", part("with steps")?, proofs(text!("parts"))?),
         false => String::new(),
     };
     // The kind `too_many_values` only gives up an entry of the selection harness.
@@ -287,6 +314,7 @@ fn agent(built: Built, rules: StartingRules) -> Result<String, String> {
             ("missing", &missing.join("\n")),
             ("rule format", &format),
             ("combine", &combine),
+            ("steps", &steps),
         ],
     )
 }
@@ -336,6 +364,7 @@ mod tests {
     const ROLES: [Role; 3] = [Role::Agent, Role::Orchestrator, Role::Reporter];
 
     const ALL: Built = Built {
+        steps: true,
         costs: true,
         combine: true,
         time: true,
@@ -421,10 +450,14 @@ mod tests {
         for (part, is_now) in [
             ("cannot compare the costs", true),
             ("- `combine`: a kind of rule", true),
+            ("- `proof steps`", true),
             ("- `time shares`", true),
             ("- `switch off`", true),
             ("waits without a proof", false),
             ("`combine NAME`", false),
+            ("# Steps for the prover", false),
+            ("in the argument `proofs` of `submit_change`", false),
+            ("With `facts`, `work_list` shows them", false),
             ("**Rules that belong together:**", false),
         ] {
             assert_eq!(now.contains(part), is_now, "{part}");
@@ -433,6 +466,23 @@ mod tests {
         for text in [&now, &later] {
             assert!(!text.contains("\n\n\n"), "a part left an empty place");
             assert!(!text.contains("too_many_values"));
+        }
+        // The descriptions of the tools say the same as the instructions.
+        for (tool, argument) in ABOUT_STEPS {
+            for (built, is_there) in [(BUILT, false), (ALL, true)] {
+                let all = offered(built, Role::Agent);
+                let found = all
+                    .iter()
+                    .find(|description| description.name == tool)
+                    .unwrap();
+                let arguments = found.arguments["properties"].as_object().unwrap();
+                assert_eq!(arguments.contains_key(argument), is_there, "{tool}");
+                assert_eq!(
+                    found.arguments.to_string().to_lowercase().contains("steps"),
+                    is_there,
+                    "{tool}"
+                );
+            }
         }
     }
 
