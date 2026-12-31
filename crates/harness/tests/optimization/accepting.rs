@@ -443,9 +443,22 @@ fn a_change_can_get_bad_because_of_others() {
 /// them.
 #[test]
 fn only_the_author_sees_the_comments_of_an_accepted_rule() {
-    let test = Test::new("comments");
-    let run = test.start();
+    let mut test = Test::new("comments");
+    test.options.has_areas = true;
+    let run = test.try_start().unwrap();
+    let area = |name: &str, entries: &[&str]| Area {
+        name: name.into(),
+        description: "".into(),
+        entries: entries.iter().map(|entry| entry.to_string()).collect(),
+    };
+    let shifts = ["(shl _ _)", "(shl _ #_)"];
+    let all = [&shifts[..], &["(add _ _)"]].concat();
+    run.change_areas(vec![area("all", &all)]).unwrap();
     run.begin("o", None).unwrap();
+    for agent in ["a", "b"] {
+        run.begin(agent, Some("all")).unwrap();
+        note(&run, agent, "idea", "text");
+    }
     let old = id(&run, "a", "shl_constant");
     let rule = |run: &Optimization, agent: &str| {
         let arguments = match agent {
@@ -495,6 +508,22 @@ fn only_the_author_sees_the_comments_of_an_accepted_rule() {
     measured(&run, "b", &waiting, json!([new]));
     let shown = show(&run, "b", 2);
     assert_eq!(shown["replaces"][0]["text"], json!(plain), "{shown}");
+    // An appeal about it.
+    let areas = vec![area("all", &[]), area("shifts", &shifts)];
+    run.change_areas(areas).unwrap();
+    let answer = submit(&run, "b", &waiting, json!([new])).unwrap();
+    assert_eq!(answer["state"], "refused", "{answer}");
+    let about = json!({
+        "about": "refused_idea", "submission": answer["submission"], "text": "why",
+    });
+    call(&run, "b", "ask_orchestrator", about).unwrap();
+    let [appeal] = &run.questions().unwrap()[..] else {
+        panic!("one question");
+    };
+    let Subject::RefusedIdea { replaces, .. } = &appeal.subject else {
+        panic!("{appeal:?}");
+    };
+    assert_eq!(replaces, std::slice::from_ref(&plain));
 
     drop(run);
     let run = test.resume();

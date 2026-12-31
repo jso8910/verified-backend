@@ -376,7 +376,7 @@ fn one_decision_for_each_idea() {
     };
     assert_eq!(with(&areas, "good", "changed"), asks(&[Part::New]));
     assert_eq!(with(&areas, "bad", "changed"), DENIED);
-    // A no to the new text takes back no yes to the old one, and also holds for later ones.
+    // The last answer counts: a no to the new text also ends the yes to the old one (Q510).
     let mut later = Areas::continued(model, areas.state().clone()).unwrap();
     assert!(answer(
         &mut later,
@@ -388,7 +388,9 @@ fn one_decision_for_each_idea() {
     ));
     assert_eq!(with(&later, "good", "changed"), DENIED);
     assert_eq!(with(&later, "good", "newest"), DENIED);
-    assert_eq!(with(&later, "good", NOTE), ORCHESTRATOR);
+    assert_eq!(with(&later, "good", NOTE), DENIED);
+    // But not the one about another operation.
+    assert_eq!(one(&later, "good", &compare), ORCHESTRATOR);
 
     // The lists come first, also if the orchestrator allowed the idea.
     answer(&mut areas, model, ("good", NOTE), Part::New, &sum, true);
@@ -569,13 +571,16 @@ fn replacing_and_removing_are_two_questions() {
     let idea = ("idea", NOTE);
     assert!(areas.decide(model, idea, (replace, Part::Old), true));
     assert_eq!(edits.map(|edit| one(&areas, edit)), [false, true]);
-    // A no to removing it takes back no yes to replacing it.
+    // A no to removing it also ends the yes to replacing it (Q510).
     assert!(areas.decide(model, idea, (remove, Part::Old), false));
     assert!(!areas.decide(model, idea, (remove, Part::Old), true));
     let removing = [remove];
     let submission = by("agent", "large", "idea", &removing);
     assert_eq!(decide(&areas, &submission), [DENIED]);
-    assert!(!areas.decide(model, idea, (replace, Part::Old), false));
+    assert_eq!(
+        decide(&areas, &by("agent", "large", "idea", &[replace]))[0],
+        DENIED
+    );
 
     assert!(both.decide(model, idea, (remove, Part::Old), true));
     assert_eq!(decide(&both, &submission), [ORCHESTRATOR]);

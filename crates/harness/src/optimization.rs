@@ -125,11 +125,9 @@ pub struct Work<'m> {
     /// The submissions that a thread works on. This does not follow from the log.
     busy: BTreeMap<u64, Stage>,
     /// The submissions that threads may work on, the next one first. The others of an agent
-    /// wait until it has a place, see [`Work::fill_queue`].
+    /// wait until it has a place, see [`Work::fill_queue`]. This does not follow from the log,
+    /// so after a restart, they get in again in the order in which they arrived.
     queue: Vec<u64>,
-    /// When each submission first got into the queue, counted from 0. This does not follow
-    /// from the log, so after a restart, they get in again in the order in which they arrived.
-    places: BTreeMap<u64, usize>,
     /// Whether submissions are measured after their proofs.
     measures: bool,
     /// While LLVM is being built, nobody tries to measure before this. It does not follow from
@@ -391,7 +389,6 @@ impl<'m> Harness<'m> for Improvement<'m> {
             lead: leading::Lead::default(),
             busy: BTreeMap::new(),
             queue: vec![],
-            places: BTreeMap::new(),
             measures: false,
             not_before: None,
             measured_again: BTreeSet::new(),
@@ -1452,7 +1449,8 @@ impl<'m> Optimization<'m> {
         );
         if open >= most {
             notes.limit = Some(Limit::OpenQuestions);
-            return Err(fill("ask too many", &[("open", &open), ("most", &most)]));
+            let wait = || fill("ask too many", &[("open", &open), ("most", &most)]);
+            return Err(own.nobody_answers().map_or_else(wait, Into::into));
         }
         let question = own.asked_by(agent, about, &arguments.text);
         let checked = self.is_short_question(own, &question);
@@ -1888,9 +1886,10 @@ impl<'m> Optimization<'m> {
         }
     }
 
-    /// Does the next step for the first submission of the queue that can go on, and says whether there was
-    /// one. The checks of a submission are one step, its proofs are another one, and measuring
-    /// it is the last one. That step only waits a moment if LLVM must be built first.
+    /// Does the next step for the first submission of the queue that can go on, and says
+    /// whether there was one. The checks of a submission are one step, its proofs are another
+    /// one, and measuring it is the last one. That step only waits a moment if LLVM must be
+    /// built first.
     pub fn work(&self) -> Result<bool, String> {
         let next = {
             let mut state = self.state()?;
@@ -2013,10 +2012,9 @@ impl<'m> Optimization<'m> {
         if open + new > most {
             let values: [(&str, &dyn std::fmt::Display); 3] =
                 [("new", &new), ("open", &open), ("most", &most)];
-            return Err((
-                Reason::TooManyQuestions,
-                fill("too many questions", &values),
-            ));
+            let wait = || fill("too many questions", &values);
+            let why = own.nobody_answers().map_or_else(wait, Into::into);
+            return Err((Reason::TooManyQuestions, why));
         }
         for (edit, part) in parts.iter().copied() {
             let submission = call;
@@ -2514,8 +2512,8 @@ impl<'m> Work<'m> {
     /// end of the measurement (Q426). An answer of the orchestrator can release many at once,
     /// and nobody should wait for all of them.
     fn fill_queue(&mut self, most: usize) {
+        self.leave_queue();
         let mut queue = mem::take(&mut self.queue);
-        queue.retain(|call| self.has_work(*call));
         let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
         for call in &queue {
             *counts.entry(&self.submissions[call].agent).or_default() += 1;
@@ -2529,12 +2527,17 @@ impl<'m> Work<'m> {
             if *count < most {
                 *count += 1;
                 queue.push(*call);
-                let place = self.places.len();
-                self.places.entry(*call).or_insert(place);
             }
         }
-        // One that is checked again keeps its place.
-        queue.sort_by_key(|call| self.places[call]);
+        self.queue = queue;
+    }
+
+    /// Whatever has nothing to do now loses its place, and gets in at the end later. Otherwise,
+    /// a submission that was in the queue during its first check would come back from the
+    /// orchestrator before all that arrived in the meantime.
+    fn leave_queue(&mut self) {
+        let mut queue = mem::take(&mut self.queue);
+        queue.retain(|call| self.has_work(*call));
         self.queue = queue;
     }
 
@@ -2712,7 +2715,7 @@ impl<'m> Work<'m> {
                     Part::Old => Subject::OldRule {
                         rule,
                         wants_to: match submission
-                            .judged(|submission| submission.edits[*edit].only_removes())
+                            .judged(|submission| submission.edits[*edit].removes())
                         {
                             true => OldRuleChange::Remove,
                             false => OldRuleChange::Replace,
@@ -3041,7 +3044,11 @@ impl<'m> Work<'m> {
                 };
                 self.submissions.insert(*call, submission);
             }
-            Happened::Moved { submission, to, .. } => self.moved(model, line, *submission, to),
+            Happened::Moved { submission, to, .. } => {
+                self.moved(model, line, *submission, to);
+                // Now, because an answer can come before a thread looks for work again.
+                self.leave_queue();
+            }
             Happened::Measured { submission, result } => {
                 let Some(measured) = self.submissions.get_mut(submission) else {
                     return;
@@ -3053,6 +3060,7 @@ impl<'m> Work<'m> {
                 if !self.calls.contains_key(submission) {
                     self.tell(&agent, line, Item::Ended(*submission));
                 }
+                self.leave_queue();
             }
             Happened::Renewed {
                 submission,
@@ -3650,6 +3658,37 @@ mod tests {
         assert_eq!(state(&run), SubmissionState::WaitsForProof);
         assert!(run.work().unwrap());
         assert_eq!(state(&run), SubmissionState::Proved);
+    }
+
+    /// Q426: a thread looks for work during the check of each submission, before it waits for
+    /// the orchestrator. That gives none of them a place before a later one of another agent.
+    #[test]
+    fn released_submissions_have_no_old_place_in_the_queue() {
+        let (run, _) = start("optimization-released");
+        run.begin("b", Some("own")).unwrap();
+        let note = json!({ "name": "idea", "text": "text" });
+        run.call_json("b", "write_notes", &note).unwrap();
+        for number in 1..=5 {
+            let rule = format!("select r{number}\n  (sub $a $b)\n  SUB rd=$dst ra=$a rb=$b");
+            at(&run, Step::Checked, |run| assert!(!run.work().unwrap()));
+            let arguments = json!({ "rules": rule, "note": "idea" });
+            run.call_json("a", "submit_change", &arguments).unwrap();
+        }
+        let rule = "select add\n  (add $a $b)\n  ADD rd=$dst ra=$a rb=$b";
+        let arguments = json!({ "rules": rule, "note": "idea" });
+        run.call_json("b", "submit_change", &arguments).unwrap();
+        let question = run.questions().unwrap()[0].question;
+        run.decide(question, true, "").unwrap();
+        let is_proved = |agent: &str, number: u64| {
+            let shown = json!({ "submission": number });
+            let shown = run.call_json(agent, "work_list", &shown).unwrap();
+            json!(shown)["state"] == "proved"
+        };
+        while !is_proved("b", 1) {
+            assert!(run.work().unwrap());
+        }
+        let before = (1..=5).filter(|number| is_proved("a", *number)).count();
+        assert!(before <= 2, "{before} were proved first");
     }
 
     #[test]

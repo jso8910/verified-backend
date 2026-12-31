@@ -53,7 +53,8 @@ struct Answers {
     /// The texts of the note for which it said yes. A changed note is another idea (Q424).
     /// For an old rule, `true` if it may also be removed, and not only replaced (Q434).
     allowed: BTreeMap<String, bool>,
-    /// A no holds for every text of the note, and for replacing and removing, but takes back no yes.
+    /// The last answer counts, so a no ends every earlier yes (Q510). It holds for every text
+    /// of the note, and for replacing and removing.
     is_denied: bool,
 }
 
@@ -112,8 +113,14 @@ impl<'a> Edit<'a> {
         }
     }
 
-    pub fn only_removes(self) -> bool {
-        matches!(self, Self::Remove(_))
+    /// Whether nothing is left of what the old rule was for. So a new rule with another
+    /// outermost operation does not count as a new version of it (Q509).
+    pub fn removes(self) -> bool {
+        match self {
+            Self::Add(_) => false,
+            Self::Replace { old, new } => outermost(old) != outermost(new),
+            Self::Remove(_) => true,
+        }
     }
 }
 
@@ -237,7 +244,7 @@ impl Answers {
     /// `None` if the orchestrator must be asked.
     fn about(&self, note: &str, edit: Edit) -> Option<bool> {
         match self.allowed.get(note) {
-            Some(may_remove) if *may_remove || !edit.only_removes() => Some(true),
+            Some(may_remove) if *may_remove || !edit.removes() => Some(true),
             _ => self.is_denied.then_some(false),
         }
     }
@@ -474,7 +481,7 @@ impl Areas {
     /// new rule, it holds for all versions with the same outermost operation until the end of
     /// the round. For an old one, only for that version of it, until it changes. A yes only
     /// holds for this text of the note, and one to replacing an old rule does not allow
-    /// removing it. False if there is an answer already, or no such rule.
+    /// removing it. A no holds for all of these, and ends an earlier yes. False if there is an answer already, or no such rule.
     pub fn decide(
         &mut self,
         model: &TargetModel,
@@ -494,11 +501,12 @@ impl Areas {
         match is_allowed {
             true => {
                 // The new one allows at least as much, or there would have been no question.
-                answers.allowed.insert(note.into(), edit.only_removes());
+                answers.allowed.insert(note.into(), edit.removes());
                 self.state.counts.allowed += 1;
             }
             false => {
                 answers.is_denied = true;
+                answers.allowed.clear();
                 self.state.counts.denied += 1;
             }
         }
