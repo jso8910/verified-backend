@@ -73,7 +73,7 @@ not every rule is proved
 
 the tool crashed while it worked on this submission. Please report this problem
 
-### shorter note
+### shorter text
 
 Say it in fewer words
 

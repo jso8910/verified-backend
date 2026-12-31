@@ -173,6 +173,7 @@ fn an_optimization_starts_with_the_steps_of_its_run() {
         has_areas: true,
         unfinished: 1,
         note_characters: 100,
+        question_characters: 100,
         measuring: None,
     };
     let start = Optimization::start(model, &folder, names, &rules, alone(LIMIT), options());

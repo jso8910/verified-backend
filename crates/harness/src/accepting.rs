@@ -60,7 +60,7 @@ pub fn decide(case: &Case) -> Result<(), No> {
     if !case.missing.is_empty() {
         return Err(No::Missing);
     }
-    // Q439 is open.
+    // Q439: the final compiler could be worse for other programs.
     if !case.lost_functions.is_empty() {
         return Err(No::LostFunction);
     }
@@ -86,7 +86,7 @@ pub fn decide(case: &Case) -> Result<(), No> {
             false => No::NotNoticed,
         });
     }
-    // Q438 is open: only removing may leave both means the same.
+    // Q438: only removing may leave both means the same.
     if case.has_new && means.cycles.compare() == Ordering::Equal {
         return match means.bytes.compare() {
             Ordering::Less => Ok(()),
@@ -111,7 +111,7 @@ fn has_failure(programs: &[ComparedProgram]) -> bool {
     results.any(|result| matches!(result, ProgramResult::Failed { .. }))
 }
 
-/// Only programs of a group count (Q436 is open). Any difference in cycles or bytes is enough,
+/// Only programs of a group count (Q436). Any difference in cycles or bytes is enough,
 /// at both levels.
 fn is_noticed(program: &ComparedProgram) -> bool {
     let differs =
@@ -155,7 +155,7 @@ impl Means {
                 Some(both(&program.levels[level], number).map(|numbers| (group, numbers)))
             });
             let numbers: Option<Vec<_>> = numbers.collect();
-            // Q437 is open: without a group, there is no mean.
+            // Q437: without a group, there is no mean.
             Ratio::of_groups(&numbers.unwrap_or_default()).ok_or(No::NoMean)
         };
         Ok(Self {

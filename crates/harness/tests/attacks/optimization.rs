@@ -697,8 +697,8 @@ fn a_report_is_not_longer_than_allowed() {
 /// Everything that the orchestrator reads costs its tokens, and it has only one limit for the
 /// whole run. So one agent must not be able to fill it.
 #[test]
-#[ignore = "succeeds: no limit for the open questions and notes of an agent, for the text of \
-            its questions, and for what the orchestrator gets at once (Q421, Q425)"]
+#[ignore = "succeeds: no limit for the open questions and notes of an agent, and for what the \
+            orchestrator gets at once (Q425)"]
 fn one_agent_does_not_flood_the_orchestrator() {
     let model = model("toymin");
     let folder = base("attack-flood");

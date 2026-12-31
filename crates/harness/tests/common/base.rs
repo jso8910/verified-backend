@@ -36,6 +36,7 @@ pub fn options() -> Options {
         has_areas: true,
         unfinished: 2,
         note_characters: 200,
+        question_characters: 300,
         measuring: None,
     }
 }

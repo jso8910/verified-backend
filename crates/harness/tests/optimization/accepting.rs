@@ -317,7 +317,7 @@ fn a_lost_answer_has_shown_nothing() {
     }
 }
 
-/// Q450 is open: a later measurement without the wrong result would not help, so there is none.
+/// Q450: a later measurement without the wrong result would not help, so there is none.
 #[test]
 fn a_wrong_result_is_never_accepted() {
     let test = Test::new("wrong-result");
@@ -675,7 +675,7 @@ fn the_areas_know_who_wrote_an_accepted_rule() {
     assert_eq!(author["state"], "waits_for_proof", "{author}");
 }
 
-/// A wrong list of programs must not lead to changes that nobody has compared (Q437 is open).
+/// A wrong list of programs must not lead to changes that nobody has compared (Q437).
 #[test]
 fn without_groups_nothing_is_accepted() {
     let mut test = Test::new("no-groups");

@@ -74,6 +74,8 @@ pub struct Options {
     /// that wait for the orchestrator do not count.
     pub unfinished: usize,
     pub note_characters: usize,
+    /// Of the text of `ask_orchestrator`. 10,000 in a real run, as for a report (Q421).
+    pub question_characters: usize,
     /// **A real run must always set it.** Only tests may leave it out: then nothing is
     /// measured, and the log says that nobody has checked the programs. An optimization cannot
     /// change this later.
@@ -432,13 +434,21 @@ impl<'m> Harness<'m> for Improvement<'m> {
     }
 
     fn is_short(&self, call: &Call) -> Result<(), (Limit, String)> {
-        let Call::WriteNotes(arguments) = call else {
-            return Ok(());
+        let options = self.options();
+        let (limit, what, most, written) = match call {
+            Call::WriteNotes(arguments) => {
+                let most = options.note_characters;
+                (Limit::NoteCharacters, "note", most, &arguments.text)
+            }
+            Call::AskOrchestrator(arguments) => {
+                let most = options.question_characters;
+                (Limit::QuestionCharacters, "question", most, &arguments.text)
+            }
+            _ => return Ok(()),
         };
-        let length = arguments.text.chars().count();
-        let most = self.options().note_characters;
-        no_longer_than(most, length, ("note", "characters"), text("shorter note"))
-            .map_err(|error| (Limit::NoteCharacters, error))
+        let length = written.chars().count();
+        no_longer_than(most, length, (what, "characters"), text("shorter text"))
+            .map_err(|error| (limit, error))
     }
 }
 
@@ -1699,7 +1709,7 @@ impl<'m> Optimization<'m> {
             self.log(&mut state, happened).map_err(failed)?;
             return Err((reason, why));
         }
-        // Q450 is open: until then, it stays refused, whatever a later measurement would say.
+        // Q450: it stays refused, whatever a later measurement would say.
         if submission.had_wrong_result {
             let why = fill("accept wrong result", &[("number", &number)]);
             return Ok(Some(Next::Refuse(call, (Reason::ProgramFailed, why))));
@@ -2335,7 +2345,7 @@ impl<'m> Work<'m> {
     }
 
     /// What an agent hears about each of its open questions if no orchestrator works any more.
-    /// They stay open for the final report. Q468 is open: another answer goes here.
+    /// They stay open for the final report (Q468).
     fn nobody_answers(&self) -> Option<&'static str> {
         self.lead.is_abandoned().then(|| text("nobody answers"))
     }
@@ -2984,8 +2994,7 @@ impl<'m> Work<'m> {
 
     /// What agents of earlier rounds left that belongs to this area now: submissions with a
     /// result, and those that still waited for the orchestrator. Not if another version of the
-    /// idea is accepted, or if a program had a wrong result. Q467 is open: another choice goes
-    /// here.
+    /// idea is accepted, or if a program had a wrong result (Q467).
     fn ideas_for(&self, model: &TargetModel, agent: &str, area: &str) -> Vec<u64> {
         let accepted = self.submissions.values().filter(|idea| idea.is_accepted);
         let accepted: BTreeSet<_> = accepted.map(|idea| &idea.idea).collect();
@@ -3287,6 +3296,7 @@ mod tests {
             has_areas: true,
             unfinished: 2,
             note_characters: 100,
+            question_characters: 100,
             measuring: None,
         };
         let first = Event::Optimizes(Box::new(Optimizes {

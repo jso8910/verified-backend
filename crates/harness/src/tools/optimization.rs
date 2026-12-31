@@ -409,6 +409,8 @@ pub enum ReportKind {
     Specification,
     RuleFormat,
     Harness,
+    /// How the work is divided into areas (Q470).
+    Areas,
     General,
 }
 

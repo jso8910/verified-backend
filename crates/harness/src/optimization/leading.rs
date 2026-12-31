@@ -18,7 +18,7 @@ use crate::{
 };
 
 /// How long `wait_for_news` waits without news. It also returns when nobody works any more, and
-/// when the run stops. Q461 is open: another limit goes here.
+/// when the run stops (Q461).
 const NEWS_WAIT: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 
 /// What the orchestrator may do. These are settings of the run, and none has a default.
@@ -119,7 +119,7 @@ impl Lead {
         if self.ended.is_some() {
             return Err(text("run ended").into());
         }
-        // Q460 is open: whether agents that still work are stopped instead.
+        // Q460: nothing of agents that still work is lost by mistake.
         match &*self.working() {
             [] => Ok(()),
             working => Err(fill("agents work", &[("areas", &quoted(working))])),
@@ -335,7 +335,7 @@ impl<'m> Optimization<'m> {
             let most = leading.agents_in_a_round;
             return Err(fill("no more agents", &[("most", &most)]));
         }
-        // Q463 is open: whether a later round may use a name again.
+        // Q463: also not in a later round, because notes and the report only have the name.
         if lead.wanted.iter().any(|wanted| wanted.area.name == name) {
             let area = quoted(&[name]);
             return Err(fill("area name taken", &[("area", &area)]));

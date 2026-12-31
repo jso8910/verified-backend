@@ -126,7 +126,7 @@ Tells the people who develop this tool about anything that gets in your way, als
 
 ### report_problem.kind
 
-What the report is about: the meaning of an instruction looks wrong (`specification`), a rule that would help cannot be written (`rule_format`), a tool fails or its answer is confusing (`harness`), or anything else (`general`).
+What the report is about: the meaning of an instruction looks wrong (`specification`), a rule that would help cannot be written (`rule_format`), a tool fails or its answer is confusing (`harness`), the division into areas gets in the way of your work (`areas`), or anything else (`general`).
 
 ### report_problem.text
 

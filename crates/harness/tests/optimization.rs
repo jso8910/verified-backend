@@ -312,6 +312,15 @@ fn a_submission_that_cannot_be_read_gets_no_number() {
     let error = call(&run, "a", "write_notes", arguments).unwrap_err();
     assert!(error.contains("at most 200"), "{error}");
     assert_eq!(reasons(&folder).1, Some(Limit::NoteCharacters));
+    let ask = |length| {
+        let text = "x".repeat(length);
+        let arguments = json!({ "about": "area_too_large", "text": text });
+        call(&run, "a", "ask_orchestrator", arguments)
+    };
+    let error = ask(301).unwrap_err();
+    assert!(error.contains("at most 300"), "{error}");
+    assert_eq!(reasons(&folder).1, Some(Limit::QuestionCharacters));
+    ask(300).unwrap();
     let arguments = json!({ "name": "../b", "text": "" });
     call(&run, "a", "write_notes", arguments).unwrap_err();
 
@@ -396,6 +405,8 @@ fn nobody_sees_what_another_agent_does() {
         call(&run, "b", "report_problem", arguments)
     };
     assert_eq!(report("unclear").unwrap(), json!({ "is_done": true }));
+    let about_areas = json!({ "kind": "areas", "text": "too small" });
+    call(&run, "b", "report_problem", about_areas).unwrap();
     let error = report(&"x".repeat(10_001)).unwrap_err();
     assert!(error.contains("at most 10000"), "{error}");
     assert_eq!(reasons(&folder).1, Some(Limit::ReportCharacters));

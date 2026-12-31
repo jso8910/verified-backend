@@ -466,7 +466,7 @@ pub struct ComparedRules {
     /// have. See [`CompilerNote::UnneededClasses`].
     pub has_unneeded_classes: bool,
     /// The library functions that compile with the accepted rules, and not with the
-    /// submission. `accept` refuses such a submission, which Q439 still asks about.
+    /// submission. `accept` refuses such a submission (Q439).
     pub broken_functions: Vec<BrokenFunction>,
     /// Only for people.
     pub notes: Vec<String>,
@@ -1111,6 +1111,7 @@ pub enum Limit {
     ReportCharacters,
     CallsAtOnce,
     NoteCharacters,
+    QuestionCharacters,
     Submissions,
 }
 

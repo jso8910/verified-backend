@@ -78,6 +78,8 @@ You are finished when you have no idea left that is likely to help. Before that,
 
 {{reports}}
 
+If the division into areas gets in your way, for example because it keeps you from a good idea, report that with the kind `areas`.
+
 **Some helpers are not built yet:**
 
 {{missing}}
