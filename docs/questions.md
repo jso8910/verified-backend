@@ -8,7 +8,7 @@ Every recommendation is Claude's and not a decision. Work that does not depend o
 
 ## Attacks between agents: `attack-answers`
 
-Q509 and Q510 block the merge of `attack-answers` ([#137](https://github.com/jso8910/verified-backend/pull/137)), since 31 December 2026, 11:10. The practice run waits for this merge. Both come from its review.
+Q509 and Q510 block the merge of `attack-answers` ([#137](https://github.com/jso8910/verified-backend/pull/137)), since 31 December 2026, 11:03. The practice run waits for this merge. Both come from its review.
 
 ### Q509: may a yes to replacing a rule be used for a rule of another operation?
 
