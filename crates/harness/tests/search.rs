@@ -18,36 +18,15 @@ use rules::{
     RuleSet,
     work_list::{SearchState, State},
 };
-use search::{Compared, Found, Undecided, Unread, pattern::patterns};
+use search::{Compared, Undecided, Unread};
 
 mod common;
+#[path = "common/saved.rs"]
+mod saved;
 use common::{LIMIT, folder, model, versions};
-
-const RUN: &str = "run";
+use saved::{RULES, RUN, found, save};
 
 type Target = &'static TargetModel<'static>;
-
-/// A result with these rules, as if everything else had been compared. Rules for larger
-/// patterns are left out.
-fn found(model: &TargetModel, rules: &str) -> Found {
-    let rules = RuleSet::split(model, rules).unwrap();
-    let compared = patterns().into_iter().map(|pattern| {
-        let own = rules
-            .iter()
-            .filter(|(_, rule)| rule.pattern == pattern.node);
-        Compared {
-            pattern: pattern.node.text(model),
-            proved: own.map(|(text, _)| format!("{text}\n")).collect(),
-            undecided: vec![],
-        }
-    });
-    Found::complete(model, LIMIT, compared.collect())
-}
-
-fn save(folder: &Path, found: &Found) {
-    fs::create_dir_all(folder.join(RUN)).unwrap();
-    fs::write(folder.join(RUN).join("search.json"), found.save()).unwrap();
-}
 
 /// Any public ISA.
 fn target(name: &str) -> Target {
@@ -101,24 +80,7 @@ fn measure() {
     println!("missing: {missing:?}");
 }
 
-/// Right for toymin, each for another entry, in the order of the search.
-const RULES: &str = "\
-select add
-  (add $a $b)
-  ADD rd=$dst ra=$a rb=$b
-
-select sub
-  (sub $a $b)
-  SUB rd=$dst ra=$a rb=$b
-
-select and
-  (and $a $b)
-  AND rd=$dst ra=$a rb=$b
-
-select xor
-  (xor $a $b)
-  XOR rd=$dst ra=$a rb=$b
-";
+/// The names of [`RULES`].
 const NAMES: [&str; 4] = ["add", "sub", "and", "xor"];
 const COPY: &str = "select copy\n  (copy $a)\n  MOV rd=$dst rs=$a";
 /// For toyshort. The compiler needs a rule for copies before it can use it.
