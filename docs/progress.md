@@ -141,11 +141,9 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-**The draw of the hidden half waits for Q295 and Q296,** about new programs in the benchmark and our memory functions. Q297 has time.
+None are open. **The draw of the hidden half waits** for [the new programs and memory functions](decisions.md#more-programs-for-the-benchmark), and then for the designer's own message.
 
-**`combine` rules in the rule format and the prover wait for Q298,** and their last steps for Q299 to Q301.
-
-Q286 to Q293 are open, all about [phase C](next-steps.md#6-optimization-harness). No work of phase B waits for them. The plan for phase C follows after the answers. [Four parts of it](decisions.md#harnesses-for-the-llm) may already start.
+Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
 ## 3. Instructions
 
@@ -1118,6 +1116,11 @@ In the order in which the designer made them, since this work began:
 - 30 December 2026, with the recommended answers and two additions, passed on by vb-advisor ("all Qs look good", after an explanation of each with an example): Q280 a: [four parts of phase C may start beside phase B](decisions.md#harnesses-for-the-llm). Q281 a and c, Q282 a: [choosing by the cost of whole expressions](decisions.md#choosing-by-the-cost-of-whole-expressions), with a measurement at `-Os` as an addition. Q284 a: [only totals of the hidden half before the last run](decisions.md#test-programs), and the command closes the secret file again as an addition. Q285 a: [speed at `-O2`, size at `-Os`](decisions.md#harnesses-for-the-llm). Q294 a: [the breakdown of a run](decisions.md#the-breakdown-of-a-run).
 - 30 December 2026, about 18:00, in the chat: "Start the run with only the search on the six fast ISAs as soon as #81 is merged. Afterwards, analyse all of its output." The proposal named toyshort, toymin, toymixed, toyflags, RV32IM and OpenRISC, about 35 minutes together, without an LLM.
 - 30 December 2026: Q283, in a version of the designer instead of a, b or c: [an overview of the time spent on each rule, and a tool that lets agents ask about their own patterns](decisions.md#harnesses-for-the-llm). The designer's words, passed on by vb-advisor: "for 283 I worry about manually labeling patterns. perhaps the patterns can be submitted by the LLM? or things can be more simple: x amount of time spent on y types of instructions", and "yesh" to this version.
+- 30 December 2026, passed on by vb-advisor ("yes on all questions", after an explanation of each with an example): all open questions, Q286 to Q301, with the recommended answers, and these additions or limits:
+  - Q286 to Q292: [areas](decisions.md#areas-of-the-optimization-harness) and [runs of the optimization harness](decisions.md#runs-of-the-optimization-harness). Addition to Q292: a new optimization may start from the rules that a stopped one has accepted.
+  - Q293: only the first two stages. The size of the experiment and the model of its orchestrator stay open. Every run still needs the designer's own message.
+  - Q295 to Q297: [more programs for the benchmark](decisions.md#more-programs-for-the-benchmark), the pairs 1, 2 and 4 first. Addition: why the newest version of micro-ecc does not compile.
+  - Q298, Q299, Q301: [`combine` rules](decisions.md#combining-). Q300: [undefined operands](decisions.md#one-value-one-calculation), with an additional test for exactly the example.
 
 ## 5. Merged pull requests
 
