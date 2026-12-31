@@ -57,4 +57,16 @@ Until the answer, the coordinator and all agents do as in a, and look at no numb
 - **(b)** The lower limit holds for all areas at once. The harness for selection does this today. It saves tokens sooner, but can end an agent that has a result waiting.
 - **(c)** The run refuses to continue with another limit. This is simplest to explain, but a wrong setting then needs a new run.
 
-The next one is Q407.
+## Two details of the budget: Q407 and Q408
+
+Nothing waits for these before the practice run. The orchestrator is built with the stricter option of each, and both are small changes. The agent that builds this part asked, and the coordinator checked the facts in decisions.md and in the code.
+
+**Q407: May you raise the budget of an optimization run that ended because too little was left for another round?** Decided is that [a run whose budget is used up can go on with a larger one](decisions.md#the-runner), if you say so. But an optimization run also ends earlier: it starts no round for which the rest is too small. The code allows a raise only after the budget is really used up.
+- **(a, recommended)** Yes, also then, because the budget is the reason for the end here too. It still needs your order each time.
+- **(b)** No, only if it is really used up. It is built like this now. A larger budget then needs a new run.
+
+**Q408: How many tokens may the agent that writes the final report use?** Decided is only that the runner keeps a part back for the report, 500,000 weighted tokens in the practice run. If a run ends early, much more is left.
+- **(a, recommended)** At most the part that was kept back, also together with an agent that replaces it after a crash. It is built like this now.
+- **(b)** Everything that is left of the budget. The report could then be more thorough, but a report rarely needs that much, and nobody would notice an agent that goes on for too long.
+
+The next one is Q409.
