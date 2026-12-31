@@ -151,7 +151,7 @@ A `select` rule needs nothing here: each of its operands has one register for th
 - **Loads, calls and copies around the region** cost the same before and after the step, so they do not count.
 - **If a cost is not known before or after the step, there is no step** (31 December 2026, Q515): no rule can write the expression, or the search reached one of its limits.
 
-**In two cases, a step can make the program more expensive** (open: Q518). They change its speed, never its meaning:
+**In two cases, a step can make the program more expensive** (accepted: Q518, 31 December 2026). They can make it slower, never wrong:
 
 - **Long expressions.** Selection cuts them into trees from the real outermost operation, but the comparison starts 4 operations above the replaced one. If an instruction covers two operations of a chain, the cuts decide which ones make a pair.
 - **The condition of a `select`** starts again with 4 operations. A rule that contains the replaced operation in such a condition, and also operations further above, is not seen.
