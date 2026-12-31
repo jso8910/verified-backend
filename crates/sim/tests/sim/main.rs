@@ -12,7 +12,7 @@ use isa_spec::{
 use sim::{Device, Failure, Options, Program, Reason, Simulator};
 use toy_isas::{
     asm::{
-        Arg::{To, Value},
+        Arg::{self, To, Value},
         Item::{self, Inst, Label, Word32},
         Toy,
     },
@@ -56,6 +56,90 @@ fn a_linked_c_program_runs() {
     assert_eq!(call("factorial", &[5]), 120);
     assert_eq!(call("mix", &[100, 7]), (100 ^ 7) / 3 + 100 % 7);
     assert_eq!(program.symbol("missing"), None);
+}
+
+/// Runs both versions of the simulator, which must do the same after every instruction.
+#[test]
+fn both_versions_run_a_linked_c_program() {
+    let machine = isa_riscv::machine();
+    let file = include_bytes!("../data/program.elf");
+    let program = Program::load(&machine, &isa_riscv::abi::ilp32(), file).unwrap();
+    for has_interrupts in [false, true] {
+        let options = Options {
+            has_interrupts,
+            records_executed: true,
+            ..Options::steps(10_000)
+        };
+        assert_eq!(program.run_both(options), program.run_with(options));
+    }
+    let stopped = Options::steps(100);
+    assert_eq!(program.run_both(stopped), program.run_with(stopped));
+}
+
+/// A loop with loads, stores and a branch that depends on random values. It never
+/// ends, so both versions run it up to the limit. Branches have delay slots on some.
+#[test]
+fn both_versions_run_a_loop_on_every_isa() {
+    let run = |machine: Machine, abi: Abi, program: &[Item]| {
+        let toy = Toy::new(machine);
+        let program = load(&toy, &abi, program);
+        let failure = program.run_both(Options::steps(3000)).unwrap_err();
+        assert_eq!(failure.reason, Reason::StepLimit, "{failure}");
+    };
+    /// `NAME VALUE... -> LABEL`, separated by commas.
+    fn loop_of(text: &str) -> Vec<(&str, Vec<Arg<'static>>)> {
+        let instruction = |text| {
+            let mut words = str::split_whitespace(text);
+            let name = words.next().unwrap();
+            let argument = |word| match word {
+                "loop" => To("loop"),
+                number => Value(number.parse().unwrap()),
+            };
+            (name, words.map(argument).collect())
+        };
+        text.split(',').map(instruction).collect()
+    }
+    let same = "ADD 1 1 2, SW 1 -8 14, XOR 2 2 1, LW 3 -8 14, ADD 2 2 3";
+    let (toymin, toyflags, toyshort, toymixed);
+    toymin = format!("{same}, BLT 1 2 loop, XOR 1 1 3, J loop");
+    toyflags = format!("{same}, CMP 1 2, BLT loop, XOR 1 1 3, J loop, ADD 3 1 2");
+    toymixed = "ADD 5 5 6, SW 5 -8 2, XOR 6 6 5, LW 7 -8 2, BLT 5 6 loop, CADD 5 7, J loop";
+    toyshort = "ADD 1 2, STSP 1 4, XOR 2 1, LDSP 3 4, ADD 2 3, CMP 1 2, BLT loop, XOR 1 3, J loop";
+    let or1k = "ADD 3 3 4, SW -8 1 3, XOR 4 4 3, LWZ 5 -8 1, SFLTS 3 4, BF loop, ADD 4 4 5, \
+                J loop, XOR 3 3 5";
+    // Its branches have absolute addresses, and the loop starts at 4096.
+    let lanai = "ADD_R 9 10 9, ST_RM 9 -8 4, XOR_R 10 9 10, LD_RM -8 4 11, SUBS_R 9 10 12, \
+                 BLT 4096, ADD_R 10 11 10, BT 4096, XOR_R 9 11 9";
+    let rv32im = "ADD 5 5 6, SW 5 -8 2, XOR 6 6 5, LW 7 -8 2, BLT 5 6 loop, XOR 5 5 7, JAL 0 loop";
+    let arm = "ADD_R 1 1 2, STR_I 1 13 -8, EOR_R 2 2 1, LDR_I 3 13 -8, CMP_R 1 2, BLT loop, \
+               EOR_R 1 1 3, B loop";
+    let mut toys = toy_isas::all().into_iter();
+    let mut toy = || toys.next().unwrap();
+    let programs = [
+        (toy(), &*toymin),
+        (toy(), &toyflags),
+        (toy(), toyshort),
+        (toy(), toymixed),
+        ((isa_or1k::machine(), isa_or1k::abi::abi()), or1k),
+        ((isa_lanai::machine(), isa_lanai::abi::abi()), lanai),
+        ((isa_riscv::machine(), isa_riscv::abi::ilp32()), rv32im),
+        ((isa_arm::machine(), isa_arm::abi::aapcs32()), arm),
+    ];
+    for ((machine, abi), text) in programs {
+        let instructions = loop_of(text);
+        // The stores of toyshort are above the stack pointer.
+        let mut items = match &*machine.name {
+            "toyshort" => vec![Inst("ADDSP", &[Value(-8)])],
+            _ => vec![],
+        };
+        items.push(Label("loop"));
+        items.extend(
+            instructions
+                .iter()
+                .map(|(name, arguments)| Inst(name, arguments)),
+        );
+        run(machine, abi, &items);
+    }
 }
 
 /// The cycles are counted by hand from the disassembly and Ibex's table.

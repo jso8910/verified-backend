@@ -12,7 +12,7 @@ use isa_spec::{
 };
 use rand::{prelude::*, rngs::StdRng};
 
-use crate::{Device, Program, load::Region};
+use crate::{Device, Exit, Program, load::Region};
 
 pub struct State<'a> {
     program: &'a Program<'a>,
@@ -84,6 +84,62 @@ impl<'a> State<'a> {
         }
         let order = self.program.machine.data_endianness;
         Some(number(&order.bits_from_bytes(&self.exit)) as u32)
+    }
+
+    pub fn into_exit(self, status: Option<u32>, steps: u64) -> Exit {
+        Exit {
+            status: status.expect("only an exit stops the program"),
+            output: self.output,
+            steps,
+            cycles: self.cycles,
+            executed: self.executed,
+        }
+    }
+
+    /// What differs from `other`, if anything does. Forgets the loads and stores.
+    ///
+    /// In memory, it compares only the places of these loads and stores, unless
+    /// `all_memory` holds.
+    pub fn difference(&self, other: &Self, all_memory: bool) -> Option<String> {
+        let registers = self.program.registers.len();
+        for index in 0..registers {
+            let numbers = [self, other].map(|state| (state.high[index], state.values[index]));
+            if numbers[0] != numbers[1] {
+                return Some(format!("register {index} is {numbers:#x?}"));
+            }
+        }
+        let [accesses, others] = [self, other].map(|state| {
+            let accesses = state.accesses.as_ref();
+            accesses.expect("they are wanted").take()
+        });
+        if accesses != others {
+            return Some(format!("they access {accesses:#x?} and {others:#x?}"));
+        }
+        for (_, address, bytes) in accesses {
+            let [found, wanted] = [self, other].map(|state| {
+                let bytes_at = state.bytes_at(address);
+                &bytes_at[..bytes_at.len().min(bytes.into())]
+            });
+            if found != wanted {
+                return Some(format!(
+                    "memory at {address:#x} has {found:x?} and {wanted:x?}"
+                ));
+            }
+        }
+        let rest = |state: &Self| {
+            let last = state.output.last().copied();
+            (state.cycles, state.output.len(), last, state.exit.clone())
+        };
+        let rests = [self, other].map(rest);
+        if rests[0] != rests[1] {
+            return Some(format!("cycles, output and status are {rests:?}"));
+        }
+        let regions = || self.regions.iter().zip(&other.regions);
+        let is_same = !all_memory
+            || self.output == other.output
+                && self.executed == other.executed
+                && regions().all(|(a, b)| a.data == b.data);
+        (!is_same).then(|| "the memory, output or executed addresses at the end".into())
     }
 
     /// The bytes from `address` up to the end of its region.

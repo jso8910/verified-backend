@@ -12,14 +12,17 @@ mod engine;
 mod fast;
 mod interrupts;
 mod load;
+mod run;
 mod state;
 mod translate;
+#[cfg(test)]
+mod versions;
 
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
     fmt,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use isa_abi::{
@@ -34,8 +37,8 @@ use isa_spec::{
 };
 
 use engine::Engine;
-use interrupts::Interrupts;
 use load::Region;
+use run::Run;
 use state::{State, number};
 
 /// A machine and an ABI that are checked, for any number of programs. Checking a
@@ -187,13 +190,12 @@ pub enum Reason {
     Register(String),
     /// A called function changed its caller's stack at this address.
     Stack(u32),
+    /// [`Program::run_both`] found a difference between the versions of the simulator.
+    Versions(String),
 }
 
 /// Stack that belongs to the caller of [`Program::call`].
 const CALLER_BYTES: u32 = 256;
-
-/// How many instructions run between two looks at the clock.
-const STEPS_PER_CHECK: u64 = 100_000;
 
 impl Caller<'_> {
     /// Calls functions as [`Program::run_with_interrupts`] runs a program.
@@ -271,6 +273,14 @@ impl<'a> Program<'a> {
     }
 
     pub fn run_with(&self, options: Options) -> Result<Exit, Failure> {
+        let mut engine = Engine::new(self);
+        let mut run = Run::new(self, &mut engine, self.first_state(), None, options);
+        let status = run.finish()?;
+        Ok(run.state.into_exit(status, run.steps))
+    }
+
+    /// At the entry point.
+    fn first_state(&self) -> State<'_> {
         let mut state = State::new(self);
         state.set(self.machine.isa.pc, self.entry);
         // As after a call, so that the entry point can be a compiled function.
@@ -278,14 +288,7 @@ impl<'a> Program<'a> {
         let sp = self.stack_top - registers.return_address.pushed_bytes();
         state.set(registers.stack_pointer, sp);
         self.set_constants(&mut state);
-        let (status, steps) = self.steps(&mut Engine::new(self), &mut state, None, options)?;
-        Ok(Exit {
-            status: status.expect("only an exit stops the program"),
-            output: state.output,
-            steps,
-            cycles: state.cycles,
-            executed: state.executed,
-        })
+        state
     }
 
     /// Only the registers that always have the same value by convention, such as
@@ -314,9 +317,9 @@ impl<'a> Program<'a> {
         self.caller().call(address, arguments, max_steps)
     }
 
-    fn call_with(
-        &self,
-        engine: &mut Engine,
+    fn call_with<'p>(
+        &'p self,
+        engine: &mut Engine<'p>,
         are_interrupts: bool,
         address: u32,
         arguments: &[u32],
@@ -363,8 +366,10 @@ impl<'a> Program<'a> {
             has_interrupts: are_interrupts,
             ..Options::steps(max_steps)
         };
-        let (status, steps) = self.steps(engine, &mut state, Some(return_address), options)?;
-        let fail = |reason| Err(self.failure(reason, &state, steps));
+        let mut run = Run::new(self, engine, state, Some(return_address), options);
+        let status = run.finish()?;
+        let Run { state, steps, .. } = &run;
+        let fail = |reason| Err(run.failure(reason));
         if let Some(status) = status {
             return fail(Reason::Exited(status));
         }
@@ -380,70 +385,14 @@ impl<'a> Program<'a> {
         }
         let results = self.abi.call.results.iter();
         let results = results.map(|&register| state.get(register)).collect();
-        let accesses = state.accesses.expect("they are wanted").into_inner();
+        let accesses = state.accesses.as_ref().expect("they are wanted").borrow();
         Ok(Call {
             results,
-            accesses: accesses
-                .into_iter()
-                .map(|(_, a, bytes)| (a, bytes))
-                .collect(),
-            output: state.output,
-            steps,
+            accesses: accesses.iter().map(|&(_, a, bytes)| (a, bytes)).collect(),
+            output: state.output.clone(),
+            steps: *steps,
             cycles: state.cycles,
         })
-    }
-
-    /// Runs until the program exits, which returns the status, or reaches the
-    /// instruction at `stop`.
-    fn steps(
-        &self,
-        engine: &mut Engine,
-        state: &mut State,
-        stop: Option<u32>,
-        options: Options,
-    ) -> Result<(Option<u32>, u64), Failure> {
-        let Options { max_steps, .. } = options;
-        let start = Instant::now();
-        engine.prepare(state);
-        state.executed = options.records_executed.then(HashSet::new);
-        let mut interrupts = options.has_interrupts.then(|| Interrupts::new(self, state));
-        let mut last_sp = state.get(self.abi.registers.stack_pointer);
-        for steps in 0..=max_steps {
-            if let Some(status) = state.exit_status() {
-                return Ok((Some(status), steps));
-            }
-            if stop == Some(state.get(self.machine.isa.pc)) {
-                return Ok((None, steps));
-            }
-            if steps == max_steps {
-                break;
-            }
-            // Asking for the time at every step would be slow.
-            if steps.is_multiple_of(STEPS_PER_CHECK) && start.elapsed() >= options.max_time {
-                return Err(self.failure(Reason::TimeLimit, state, steps));
-            }
-            state.step = steps;
-            let pc = state.get(self.machine.isa.pc);
-            let reason = match engine.step(state) {
-                Ok(cycles) => {
-                    if let Some(executed) = &mut state.executed {
-                        executed.insert(pc);
-                    }
-                    state.cycles += u64::from(cycles);
-                    None
-                }
-                Err(reason) => Some(reason),
-            };
-            let sp = state.get(self.abi.registers.stack_pointer);
-            let reason = reason.or_else(|| self.unaligned_stack(last_sp, sp));
-            last_sp = sp;
-            let interrupted = || interrupts.as_mut()?.step(self, state).err();
-            if let Some(reason) = reason.or_else(interrupted) {
-                state.set(self.machine.isa.pc, pc);
-                return Err(self.failure(reason, state, steps));
-            }
-        }
-        Err(self.failure(Reason::StepLimit, state, max_steps))
     }
 
     /// Whether an instruction that changed the stack pointer from `last` to `sp` broke
@@ -578,6 +527,12 @@ impl fmt::Display for Reason {
             Self::Register(name) => write!(f, "the function did not restore {name}"),
             Self::Stack(address) => {
                 write!(f, "the function changed its caller's stack at {address:#x}")
+            }
+            Self::Versions(text) => {
+                write!(
+                    f,
+                    "the versions of the simulator differ, the slow one first: {text}"
+                )
             }
         }
     }

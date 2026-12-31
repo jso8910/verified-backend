@@ -3,6 +3,8 @@
 //! Each instruction in read-only memory is decoded and [translated](crate::translate)
 //! once. Code that the program can change is left to isa-spec, which reads it again at
 //! every step.
+use std::collections::HashMap;
+
 use isa_spec::{evaluator::PreparedInstruction, machine::Endianness};
 
 use crate::{
@@ -19,6 +21,9 @@ pub struct Fast<'a> {
     program: &'a Program<'a>,
     code: Vec<Code>,
     instructions: Vec<Instruction>,
+    /// By the bytes, because many programs have the same instruction at many addresses.
+    /// `None` if isa-spec refuses it.
+    prepared: HashMap<Vec<u8>, Option<(usize, PreparedInstruction)>>,
     constants: Constants,
     /// Address, number and bytes of each store of an instruction.
     stores: Vec<(u64, u64, u8)>,
@@ -55,6 +60,7 @@ impl<'a> Fast<'a> {
             program,
             code: vec![],
             instructions: vec![],
+            prepared: HashMap::new(),
             constants: Constants::new(program.registers.len()),
             stores: vec![],
             transfer: None,
@@ -88,6 +94,11 @@ impl<'a> Fast<'a> {
         self.transfer.is_some()
     }
 
+    #[cfg(test)]
+    pub fn forget_transfer(&mut self) {
+        self.transfer = None;
+    }
+
     /// Runs the instruction at the PC, and returns its cycles. `None` if isa-spec must
     /// run it. Then nothing has changed, except that loads may be recorded, which
     /// isa-spec records too.
@@ -105,7 +116,11 @@ impl<'a> Fast<'a> {
         let mut next = 0;
         while let Some(step) = translation.steps.get(next) {
             next += 1;
-            let [a, b, c] = [step.a, step.b, step.c].map(|place| value(state, place));
+            let (a, b, c) = (
+                value(state, step.a),
+                value(state, step.b),
+                value(state, step.c),
+            );
             let result = match step.op {
                 Op::Load => self.load(state, a, step.width)?,
                 Op::Store => {
@@ -228,14 +243,21 @@ impl<'a> Fast<'a> {
         let region = &self.program.regions[region];
         let start = (u64::from(address) - region.start) as usize;
         let bytes = region.data.get(start..start + decoder.max_bytes())?;
-        let decoded = decoder.decode(bytes).ok()?;
-        let prepared = PreparedInstruction::for_machine(&decoded, machine).ok()?;
+        if !self.prepared.contains_key(bytes) {
+            let prepare = || {
+                let decoded = decoder.decode(bytes).ok()?;
+                let prepared = PreparedInstruction::for_machine(&decoded, machine).ok()?;
+                Some((decoded.bits.len() / 8, prepared))
+            };
+            self.prepared.insert(bytes.to_vec(), prepare());
+        }
+        let (size, prepared) = self.prepared[bytes].as_ref()?;
         let read = address.wrapping_add(machine.pc_read_offset);
         let pc = (machine.isa.pc.identifier.into(), read.into());
         let registers = &self.program.registers;
         Some(Instruction {
-            translation: translate(&prepared, pc, registers, &mut self.constants)?,
-            after: address.wrapping_add((decoded.bits.len() / 8) as u32),
+            translation: translate(prepared, pc, registers, &mut self.constants)?,
+            after: address.wrapping_add(*size as u32),
             is_control_transfer: prepared.is_control_transfer(),
             delay_slots: prepared.delay_slots(),
         })

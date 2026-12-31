@@ -362,9 +362,10 @@ impl Translator<'_> {
         Some(place)
     }
 
-    /// Adds a step that is a [`Op::Skip`] or a similar one without a result.
+    /// Adds a step that is a [`Op::Skip`] or a similar one without a result. No result
+    /// has the place 0, so [`Self::write_registers`] never takes it for one.
     fn act(&mut self, op: Op, width: u8, a: Place, b: Place) {
-        let (to, c) = (a, a);
+        let (to, c) = (0, a);
         self.steps.push(Step {
             op,
             width,
@@ -546,4 +547,103 @@ pub fn translate(
         target,
         cycles,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use isa_spec::{
+        evaluator::evaluate, instruction_semantics as s, semantic_matching::MachineState,
+    };
+
+    use super::*;
+
+    /// All operands of up to 4 bits, and special ones of 32 and 64.
+    #[test]
+    fn operations_are_those_of_isa_spec() {
+        type Build = fn(Expr, Expr, Expr, u16) -> Expr;
+        let operations: [(&str, Build); 27] = [
+            ("add", |a, b, _, _| s::add(a, b)),
+            ("sub", |a, b, _, _| s::sub(a, b)),
+            ("mul", |a, b, _, _| s::mul(a, b)),
+            ("divide", |a, b, _, _| s::unsigned_divide(a, b)),
+            ("remainder", |a, b, _, _| s::unsigned_remainder(a, b)),
+            ("and", |a, b, _, _| s::and_expr(a, b)),
+            ("or", |a, b, _, _| s::or_expr(a, b)),
+            ("xor", |a, b, _, _| s::xor_expr(a, b)),
+            ("left", |a, b, _, _| s::shift_left(a, b)),
+            ("right", |a, b, _, _| s::logical_shift_right(a, b)),
+            ("signed right", |a, b, _, _| s::arithmetic_shift_right(a, b)),
+            ("rotate", |a, b, _, _| s::rotate_right(a, b)),
+            ("equal", |a, b, _, _| s::equal(a, b)),
+            ("less", |a, b, _, _| s::unsigned_less_than(a, b)),
+            ("signed less", |a, b, _, _| s::signed_less_than(a, b)),
+            ("not", |a, _, _, _| s::not_expr(a)),
+            ("ones", |a, _, _, _| s::count_ones(a)),
+            ("sign extend", |a, _, _, w| {
+                s::sign_extend(a, (2 * w).min(64))
+            }),
+            ("zero extend", |a, _, _, w| {
+                s::zero_extend(a, (2 * w).min(64))
+            }),
+            ("low half", |a, _, _, w| s::extract(a, w.div_ceil(2) - 1, 0)),
+            ("high half", |a, _, _, w| s::extract(a, w - 1, w / 2)),
+            ("concat", |a, _, c, w| {
+                s::concat([s::extract(a, w.min(63) - 1, 0), c])
+            }),
+            ("select", |a, b, c, _| s::select(c, a, b)),
+            ("add carry", s::add_carry_out),
+            ("add overflow", s::add_overflow),
+            ("sub carry", s::sub_carry_out),
+            ("sub overflow", s::sub_overflow),
+        ];
+        let mut constants = Constants::new(0);
+        let mut t = Translator {
+            pc: (0, 0),
+            registers: &[],
+            constants: &mut constants,
+            steps: vec![],
+            results: 0,
+            known: vec![],
+        };
+        for bits in [1, 2, 3, 4, 32, 64] {
+            let top = 1u128 << (bits - 1);
+            let all = (top << 1) - 1;
+            let values: Vec<_> = match bits {
+                32 | 64 => [
+                    0,
+                    1,
+                    2,
+                    31,
+                    32,
+                    33,
+                    63,
+                    64,
+                    top - 1,
+                    top,
+                    top + 1,
+                    all - 1,
+                    all,
+                ]
+                .into(),
+                _ => (0..=all).collect(),
+            };
+            let pairs = || {
+                values
+                    .iter()
+                    .flat_map(|a| values.iter().map(move |b| (*a, *b)))
+            };
+            for (name, build) in operations {
+                for ((a, b), c) in pairs().flat_map(|pair| [(pair, 0), (pair, 1)]) {
+                    let constant = s::constant;
+                    let expr = build(constant(a, bits), constant(b, bits), constant(c, 1), bits);
+                    let expected = evaluate(&expr, &MachineState::default()).unwrap().value;
+                    t.known.clear();
+                    let place = t.expr(&expr).unwrap();
+                    let found = t.constants.value(place).map(u128::from);
+                    let case = format!("{name} of {a:#x}, {b:#x} and {c} with {bits} bits");
+                    assert_eq!(found, Some(expected), "{case}");
+                }
+            }
+        }
+    }
 }
