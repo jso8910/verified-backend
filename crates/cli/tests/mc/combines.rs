@@ -366,6 +366,19 @@ const FUNCTIONS: &[(&str, Function)] = &[
             result: |a, b, _| a ^ b,
         },
     ),
+    // The target of a call has a register class before selection. The rule makes the address
+    // of the function of `(address + b) - b`.
+    (
+        "call_target",
+        Function {
+            body: "%f = ptrtoint ptr @called to i32\n %x = add i32 %f, %b\n \
+                   %o = or i32 %x, %b\n %t = add i32 %o, 20\n %q = inttoptr i32 %t to ptr\n \
+                   %r = call i32 %q(i32 %a)\n ret i32 %r\n}\n\n\
+                   define i32 @called(i32 %a) {\n %r = xor i32 %a, 5\n ret i32 %r",
+            rules: &["cheaper_alone"],
+            result: |a, _, _| a ^ 5,
+        },
+    ),
     // A whole stack address is one value, so no rule sees the addition in it. Otherwise
     // the function would return another difference.
     (
@@ -606,6 +619,16 @@ const ACCESSES: &[(&str, Function)] = &[
                %u = getelementptr i8, ptr %p, i32 2\n %r = load i32, ptr %u, align 1\n ret i32 %r",
             rules: &["aligned_load"],
             result: |a, _, _| a.rotate_left(16),
+        },
+    ),
+    (
+        "loaded_call_target",
+        Function {
+            body: "store ptr @called, ptr %p\n %f = load volatile ptr, ptr %p\n \
+                   %r = call i32 %f(i32 %a)\n ret i32 %r\n}\n\n\
+                   define i32 @called(i32 %a) {\n %r = xor i32 %a, 5\n ret i32 %r",
+            rules: &["aligned_load"],
+            result: |a, _, _| a ^ 5,
         },
     ),
     (
@@ -860,6 +883,14 @@ const COSTS: &[(&str, &str, &str, bool)] = &[
         "%o = or i32 %a, %b\n %x = add i32 %o, 20\n POINTER%t = icmp eq i32 %a, %c\n \
          br i1 %t, label %yes, label %end\nyes:\n %y = load i32, ptr %p\n br label %end\n\
          end:\n %r = phi i32 [%x, %0], [%y, %yes]\n ret i32 %r",
+        true,
+    ),
+    // The same for the target of a call.
+    (
+        "call_target",
+        "cheaper_alone",
+        "%o = or i32 %a, %b\n %x = add i32 %o, 20\n POINTER%r = call i32 %p(i32 %a)\n \
+         ret i32 %r",
         true,
     ),
     // The inner operation stays, so the step only exchanges one instruction for another.
