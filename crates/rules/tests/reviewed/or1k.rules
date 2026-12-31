@@ -38,7 +38,7 @@ select r0_written
   ADD rd=r0 ra=$a rb=$b
   ADD rd=$dst ra=$a rb=$b
 
-; unsupported: `JAL` writes r9 without an operand for it
+; refused: `JAL`: it changes `r9`. `r9` has the return address
 select jal_writes_r9_as_branch
   (branch (eq $a $b) @l)
   SFEQ ra=$a rb=$b

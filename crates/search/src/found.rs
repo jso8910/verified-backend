@@ -11,7 +11,7 @@ use std::{
 use model::TargetModel;
 use prover::solver_version;
 use rules::{
-    Action, Node, Rule, RuleSet,
+    Action, Node, Rule, RuleSet, refuse_combines,
     work_list::{Search, SearchState, WorkList},
 };
 use serde::{Deserialize, Serialize};
@@ -219,7 +219,7 @@ pub fn find_larger(
     let is_read = |form: usize| {
         let mut steps = used.iter().flat_map(|action| match action {
             Action::Select(steps) => &steps[..],
-            Action::Rewrite(_) => &[],
+            Action::Rewrite(_) | Action::Combine(_) => &[],
         });
         steps.any(|step| step.form == form)
     };
@@ -545,7 +545,10 @@ impl Found {
         let instructions = |rules: &mut dyn Iterator<Item = &str>| {
             let mut names: Vec<String> = vec![];
             for text in rules {
-                for rule in RuleSet::parse(model, text)?.rules {
+                let set = RuleSet::parse(model, text)?;
+                // The search makes none, and one has no instructions to name.
+                refuse_combines(&set.rules)?;
+                for rule in set.rules {
                     let steps = rule.steps().iter();
                     let steps = steps.map(|step| &*model.syntax.forms[step.form].form.name);
                     let name = steps.collect::<Vec<_>>().join(" + ");

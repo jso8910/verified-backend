@@ -2,7 +2,7 @@
 //! runs of the real instructions.
 mod common;
 
-use std::{cell::Cell, collections::HashMap, thread, time::Duration};
+use std::{cell::Cell, collections::HashMap, slice, thread, time::Duration};
 
 use common::{Before, Checker, Step, TestState, form_index, toys::*};
 use isa_abi::Abi;
@@ -16,7 +16,7 @@ use isa_spec::{
 use model::{
     TargetModel,
     conditions::either,
-    sequence::{Help, RequirementKind, Semantics, Sequence, Verdict},
+    sequence::{Case, Cases, Help, Optional, RequirementKind, Semantics, Sequence, Verdict},
 };
 use rand::{
     RngExt, SeedableRng,
@@ -555,11 +555,14 @@ fn a_fact_relates_products() {
     let fact = [about(unsigned_divide(a.clone(), b.clone()))];
     let ask = |assumptions: &[Expr], facts: &[Expr], conclusion: &Expr| {
         let limit = Duration::from_secs(5);
-        let nothing_more = |_: &Claim| Ok(None);
+        let nothing_more = |_: &Claim, _: &[Optional]| Ok(None);
         semantics.prove_with(
             &[&sequence],
             assumptions,
-            Help { facts, uses: &[] },
+            Help {
+                facts,
+                ..Help::default()
+            },
             conclusion,
             limit,
             &nothing_more,
@@ -588,11 +591,11 @@ fn a_fact_relates_products() {
     // A use can be about it, because it is true for every value. It shows no requirement.
     let use_fact = |sequences: &[&Sequence], used: &[Expr], conclusion: &Expr| {
         let help = Help {
-            facts: &[],
             uses: used,
+            ..Help::default()
         };
         let limit = Duration::from_secs(5);
-        semantics.prove_with(sequences, &[], help, conclusion, limit, &|_| Ok(None))
+        semantics.prove_with(sequences, &[], help, conclusion, limit, &|_, _| Ok(None))
     };
     let real = unsigned_divide(a.clone(), b.clone());
     let same = equal(quotient.clone(), quotient.clone());
@@ -628,6 +631,150 @@ fn a_fact_relates_products() {
         let actual = prove(&semantics, &[&sequence], assumptions, &conclusion);
         assert_eq!(actual, verdict);
     }
+}
+
+/// Two values count as equal only if the solver has shown it. Without time, it shows nothing.
+/// The other solver gets the question then, so it must still be the right one.
+#[test]
+fn values_that_nobody_compared_are_not_equal() {
+    let (machine, abi) = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let semantics = Semantics::new(&model);
+    let mut sequence = semantics.sequence();
+    let [a, b, c] = [1, 2, 3].map(|number| value(&mut sequence, &x(number)));
+    let by = |divisor: &Expr| unsigned_divide(a.clone(), divisor.clone());
+    let sum = |last: &Expr| add(a.clone(), last.clone());
+    for (unknown, left, right) in [
+        // Two quotients with names, and one of them is unknown too
+        (a.clone(), by(&b), by(&c)),
+        (by(&b), by(&b), by(&c)),
+        // Unknown values that are no products
+        (sum(&b), sum(&b), sum(&c)),
+    ] {
+        for (right, is_right) in [(&right, false), (&left, true)] {
+            let help = Help {
+                unknown: slice::from_ref(&unknown),
+                ..Help::default()
+            };
+            let conclusion = equal(left.clone(), right.clone());
+            let asked = Cell::new(0);
+            let verdict = semantics.prove_with(
+                &[&sequence],
+                &[],
+                help,
+                &conclusion,
+                Duration::ZERO,
+                &|claim, _| {
+                    asked.set(asked.get() + 1);
+                    Ok(Some(claim.check(LIMIT).unwrap()))
+                },
+            );
+            let verdict = verdict.unwrap();
+            // With the steps. If that shows nothing, also without them.
+            assert_eq!(asked.get(), if is_right { 1 } else { 2 }, "{conclusion:?}");
+            match is_right {
+                true => assert_eq!(verdict, Verdict::Proved, "{conclusion:?}"),
+                false => assert!(is_refuted(&verdict), "{conclusion:?}: {verdict:?}"),
+            }
+        }
+    }
+}
+
+/// Cases only show the claim for which they are shown to cover everything.
+#[test]
+fn cases_are_for_one_claim() {
+    let (machine, abi) = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let semantics = Semantics::new(&model);
+    // Loads from an address that is a product.
+    let mut loads = semantics.sequence();
+    let [a, b] = [6, 9].map(|number| value(&mut loads, &x(number)));
+    push(&model, &mut loads, "MUL", &[x(5), x(6), x(9)]);
+    push(&model, &mut loads, "LW", &[x(7), constant(0, 12), x(5)]);
+    let [product, loaded] = [5, 7].map(|number| value(&mut loads, &x(number)));
+    let conclusion = equal(product, mul(b.clone(), a.clone()));
+
+    let nothing_more = |_: &Claim, _: &[Optional]| Ok(None);
+    let cover = |sequences: &[&Sequence], assumptions: &[Expr], help: Help, conditions: &[Expr]| {
+        let cases = conditions.iter().map(|condition| Case {
+            condition: condition.clone(),
+            uses: vec![],
+            unknown: vec![],
+        });
+        let cases = cases.collect();
+        semantics.cover(sequences, assumptions, help, cases, LIMIT, &nothing_more)
+    };
+    let ask = |sequences: &[&Sequence], assumptions: &[Expr], cases: &Cases| {
+        let cases = Some(cases);
+        let help = Help {
+            cases,
+            ..Help::default()
+        };
+        semantics.prove_with(
+            sequences,
+            assumptions,
+            help,
+            &conclusion,
+            LIMIT,
+            &nothing_more,
+        )
+    };
+    let is = |value: &Expr, number| equal(value.clone(), constant(number, 32));
+
+    // With these assumptions, the load is aligned.
+    let is_8 = [is(&a, 8)];
+    let cases = cover(&[&loads], &is_8, Help::default(), &is_8)
+        .unwrap()
+        .unwrap();
+    assert_eq!(ask(&[&loads], &is_8, &cases), Ok(Verdict::Proved));
+    // Without them, the only case leaves out everything else.
+    let error = ask(&[&loads], &[], &cases).unwrap_err().to_string();
+    assert!(error.contains("to cover another claim"), "{error}");
+    let help = Help {
+        cases: Some(&cases),
+        ..Help::default()
+    };
+    let error = cover(&[&loads], &is_8, help, &is_8)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("cannot cover each other"), "{error}");
+
+    // A gap, also if one case is impossible or there is none
+    let aligned = [is_aligned(a.clone())];
+    for conditions in [vec![is(&a, 8), is(&a, 9)], vec![differ(&a, &a)], vec![]] {
+        let verdict = cover(&[&loads], &aligned, Help::default(), &conditions);
+        assert!(is_refuted(&verdict.unwrap().unwrap_err()));
+    }
+    let impossible = [is(&a, 8), is(&a, 9)];
+    let verdict = cover(&[&loads], &impossible, Help::default(), &is_8).unwrap();
+    assert_eq!(verdict.unwrap_err(), Verdict::Contradiction);
+
+    // About a value that an instruction calculates.
+    let conditions = [is(&loaded, 5), differ(&loaded, &constant(5, 32))];
+    let cases = cover(&[&loads], &is_8, Help::default(), &conditions);
+    let cases = cases.unwrap().unwrap();
+    assert_eq!(ask(&[&loads], &is_8, &cases), Ok(Verdict::Proved));
+
+    // These cases cover everything only beside the other sequence.
+    let mut other = semantics.sequence();
+    let address = value(&mut other, &x(10));
+    let two = [(x(8), a.clone()), (x(8), constant(8, 32))];
+    other.place(&address, &two).unwrap();
+    let cases = cover(&[&loads, &other], &aligned, Help::default(), &[is(&a, 8)]);
+    let cases = cases.unwrap().unwrap();
+    let error = ask(&[&loads], &aligned, &cases).unwrap_err().to_string();
+    assert!(error.contains("to cover another claim"), "{error}");
+
+    // Only one value can be in a register, so `a` is 8. This only counts once all
+    // requirements are shown, and must not help to show that the load is aligned.
+    let mut placed = semantics.sequence();
+    let [theirs, address] = [6, 10].map(|number| value(&mut placed, &x(number)));
+    let two = [(x(8), theirs.clone()), (x(8), constant(8, 32))];
+    placed.place(&address, &two).unwrap();
+    let cases = cover(&[&placed], &[], Help::default(), &[is(&theirs, 8)]);
+    let cases = cases.unwrap().unwrap();
+    let verdict = ask(&[&loads, &placed], &[], &cases).unwrap();
+    assert!(matches!(verdict, Verdict::Broken { .. }), "{verdict:?}");
 }
 
 /// Two factors can be equal only where a value is chosen. This says nothing about the same
@@ -698,7 +845,7 @@ fn another_solver_gets_the_same_questions() {
         assert_eq!(is_broken, assumptions.is_empty(), "{expected:?}");
         let count = Cell::new(0);
         let ask = |answer: &dyn Fn(&Claim) -> Option<Answer>| {
-            let answer = |claim: &Claim| {
+            let answer = |claim: &Claim, _: &[Optional]| {
                 count.set(count.get() + 1);
                 Ok(answer(claim))
             };

@@ -9,9 +9,9 @@
 //! `vb prove <isa> <file> --seconds <limit> [--again]` decides for each rule whether it
 //! is correct for all inputs, and writes the answers into a file beside the rules, which
 //! ends in `.proofs`. The limit is for the solver and one rule. After bits have used it
-//! up for a `rewrite` rule, whole numbers get it again, so that can take twice as long. A
-//! proof from that file counts if nothing has changed. With `--again`, all proofs are
-//! repeated. For an unseen ISA, it only prints them, and stores nothing.
+//! up for a `rewrite` or `combine` rule, whole numbers get it again, so that can take
+//! twice as long. A proof from that file counts if nothing has changed. With `--again`, all
+//! proofs are repeated. For an unseen ISA, it only prints them, and stores nothing.
 //! `vb prompt <isa> <entry>...` prints everything that an agent gets for these entries of
 //! the work list at the start of a run.
 //! `vb mcp selection <isa> <run> --seconds <limit>` starts a run without agents, and
@@ -46,7 +46,7 @@ use cli::{
     breakdown::{self, breakdown},
     find_public,
     generate::{generate, generate_for_trials, trial_rules},
-    rule_files::{self, RuleSource, proofs_of, read_proofs},
+    rule_files::{self, RuleSource, proofs_of, read_proofs, without_combines},
     targets,
     unseen::{self, Scope},
     versions, with_model_within,
@@ -344,6 +344,7 @@ fn print_work_list(
         let mut rules = RuleSet::parse(model, &text).map_err(explain)?;
         let marked = rule_files::mark(scope, model, Path::new(file), &mut rules);
         marked.map_err(|error| anyhow!("{file}: {error}"))?;
+        let rules = without_combines(rules);
         let mut list = work_list(model, &rules).map_err(explain)?;
         if let Some(limit) = limit {
             let found = search::find(model, limit, &Progress::quiet());
@@ -396,7 +397,7 @@ fn check_rules(model: &TargetModel, text: &str) -> Result<(), String> {
             Err(failure) => problems.push(format!("{}: {failure}", rule.name)),
         }
     }
-    let list = work_list(model, &set)?;
+    let list = work_list(model, &without_combines(set.clone()))?;
     problems.extend(list.refused.clone());
     problems.extend(missing(&list));
     for warning in &list.warnings {

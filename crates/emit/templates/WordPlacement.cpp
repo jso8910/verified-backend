@@ -295,24 +295,34 @@ bool @ID@WordPlacement::runOnMachineFunction(MachineFunction &MF) {
 
   for (auto Block = MF.begin(); Block != MF.end(); ++Block) {
     MachineBasicBlock *MBB = &*Block;
+    // Nothing can come between the branches at the end of a block.
+    auto After = [&](MachineBasicBlock::iterator I) {
+      return I == MBB->end() || I->isTerminator() ? MBB->end() : std::next(I);
+    };
+    // Whether the words cannot wait until after so many bytes and the instructions
+    // at I, which may need a word too.
+    auto MustPlace = [&](MachineBasicBlock::iterator I, int64_t Before) {
+      int64_t Size = Before + WordSize;
+      for (const MachineInstr &MI : make_range(I, After(I)))
+        Size += sizeOf(MI);
+      return !Waiting.empty() && !canWait(Size);
+    };
+    // Words before the first instruction also come before the entry of the block.
+    // So this has to be decided before Position counts the entry. Otherwise a later
+    // load would believe that they are nearer than they are.
     int64_t EntrySize = entrySizeOf(*MBB);
-    if (!Waiting.empty() && !canWait(EntrySize))
+    if (MustPlace(MBB->begin(), EntrySize))
       interrupt(*MBB, MBB->begin());
     Position += EntrySize;
     for (auto I = MBB->begin(); I != MBB->end();) {
-      // Nothing can come between the branches at the end of a block.
-      auto Last = I->isTerminator() ? std::prev(MBB->end()) : I;
-      int64_t Size = 0;
-      for (const MachineInstr &MI : make_range(I, std::next(Last)))
-        Size += sizeOf(MI);
-      // This instruction may need a word too.
-      if (!Waiting.empty() && !canWait(Size + WordSize))
+      if (MustPlace(I, 0))
         interrupt(*MBB, I);
-      for (MachineInstr &MI : make_range(I, std::next(Last))) {
+      auto Next = After(I);
+      for (MachineInstr &MI : make_range(I, Next)) {
         use(MI);
         Position += sizeOf(MI);
       }
-      I = std::next(Last);
+      I = Next;
     }
     MBB = &split(*MBB);
     Block = MBB->getIterator();
