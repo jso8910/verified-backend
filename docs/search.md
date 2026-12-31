@@ -1,6 +1,6 @@
 # Search for rules
 
-**State: finding out what an ISA can do in one or two instructions is built,** in `crates/search`, and so are [larger patterns](#larger-patterns) for one instruction. `vb run search` takes all proved rules in [a run](harnesses.md#the-search-runs-first), also those for larger patterns. Not built: longer sequences. For ARM, [the search for sequences does not end yet](#sequences-of-two).
+**State: finding out what an ISA can do in one or two instructions is built,** in `crates/search`, and so are [larger patterns](#larger-patterns) for one instruction. `vb run search` takes all proved rules in [a run](harnesses.md#the-search-runs-first), also those for larger patterns. Not built: longer sequences.
 
 ## What it does
 
@@ -116,18 +116,19 @@ This is the number of ways to fill the operands of the first instruction, times 
 
 The search meets fewer: nobody knows the flags before the first instruction, so it cannot be one with a condition. For ARM, at most 44,678 ways are left for a first instruction, and 1.8 trillion pairs. Their results fit into 60 MB, by calculation.
 
-**On ARM, the search for sequences does not end yet.** The complete search ran on 30 December 2026 and ended after 56 minutes, because it needed more than the 4 GB of memory that a process gets here:
+**On ARM, the complete search takes about 47 minutes.** It ran once in one process on 31 December 2026, on a server with 8 threads, in a debug build, with 60 seconds for each proof and 600 for each pattern. It needed at most 0.8 GB, and no shape reached the time limit for its pairs.
 
-- With one instruction, everything was decided but 30 candidates for values from one register and one constant. This took 34 minutes, nearly all for that one shape. In an earlier run, 30 rules for `mul` by a constant were undecided: they multiply by 2^k - 1 with `RSB` or `RSBS` and a shift. ARM's register 15 is read in another way than the others, and Z3 does not see early enough that `$a` cannot be there.
-- The pairs of five shapes were found, in at most 9 minutes for each. For values from two registers, 2 billion runs were needed. None of these pairs was decided in this run.
-- The memory was not enough for the pairs of values from three registers and no constant. The other shapes did not run.
+- The search for pairs took 23 minutes. The longest part, 9 minutes, is for the 30 patterns with a value from three registers without a constant (`Value 3 0`): 9.8 billion runs, and 3.9 million pairs that agree.
+- Single instructions took 11 minutes, nearly all of them for `mul` by a constant.
+- **For `mul` by a constant, the [time for one pattern](#decisions) is not enough.** 389 candidates are undecided. Nine took 60 seconds each, and soon after them no proof started any more. These nine multiply by 2^k - 1 with `RSB` and a shift. ARM's register 15 is read in another way than the others, and Z3 does not see early enough that `$a` cannot be there. Without this limit, an earlier version found 27 more rules for `mul`, in 42 minutes for this pattern alone. Everything else is decided.
 
 No solver and no random tester can look at each. So pairs are sorted out by results:
 
 1. **Each first instruction runs once for each input.** First instructions with the same results for all inputs form one group. They stay in a list, because equal results for a few inputs are no proof.
 2. **Each second instruction runs once for each result that a first one can have**, one input after the other. After each input, only groups remain that still agree with some pattern. So most of the groups are never looked at one by one.
 3. **For each group that agrees with a pattern for every input,** every pair in it is kept.
-4. **Pairs with too few comparisons run again.** Each constant had only one set of registers so far. A pair that applies to only two constants was compared with two inputs. A bit field has no defined result for most registers, so nearly every input says nothing about it. Such a pair runs with up to 30 more sets of registers for each constant, until 128 inputs had a defined result (`compare_again`). In half of these sets, some registers are below 32, because they can be a distance or a size. Whoever agrees with all becomes a candidate.
+4. **Pairs with too few comparisons run again.** Each constant had only one set of registers so far. A pair that applies to only two constants was compared with two inputs. A bit field has no defined result for most registers, so nearly every input says nothing about it. Such a pair runs with up to 30 more sets of registers for each constant, until 128 inputs had a defined result (`More::compare`). In half of these sets, some registers are below 32, because they can be a distance or a size. A pattern without constants has only its registers, and starts with 16 sets of them. So its pairs always run with more, up to 128 (`enough_samples`). Whoever agrees with all becomes a candidate.
+5. **Each pattern keeps only its best 4,096 candidates** (`MOST`), in the order in which they are decided. So the memory does not grow with the number of pairs. Each shape is decided directly after its search. If the best ones do not decide a pattern, the shape is searched again for those behind the last one. This goes on until nothing is left that could still be needed, so no candidate is left out silently. The exact cost of a pair takes much longer than a lower bound for it (`least_quality`). So a pair is left out early if already the bound is behind the last one that is kept.
 
 Without step 4, Lanai's search did not end in 90 minutes: thousands of wrong pairs for multiplications, divisions and bit fields agreed by chance, and the solver needed up to two seconds for each. With it, 4 minutes are enough. The rules of the four toy ISAs and RV32IM are the same with and without it.
 
@@ -137,7 +138,7 @@ For constants, each of the two instructions can also have a part: the lower or t
 
 The second instruction can use the results of the first one, and the flags that it always writes. A register that nobody wrote before is unknown, so such a pair is no candidate.
 
-The search looks at most 30 minutes for the pairs of one shape, which is a kind of pattern with a number of registers and constants (`SHAPE_LIMIT`). The time for decisions does not count. If the time is over, nothing that was found for this shape counts, and `vb find-operations` names each of its patterns as not searched for sequences. The work list then says `not_searched` instead of "nothing fits".
+The search looks at most 30 minutes for the pairs of one shape, which is a kind of pattern with a number of registers and constants (`SHAPE_LIMIT`). All repeated searches of a shape count together, and so does the time to put its candidates in order. The time for decisions does not count. If the time is over, nothing that was found with two instructions counts for the patterns that were still searched, and `vb find-operations` names each of its patterns as not searched for sequences. The work list then says `not_searched` instead of "nothing fits".
 
 This leaves out a pair only if it is wrong for some input, or for one of these reasons, which do not depend on luck. The result counts or names the last two:
 
@@ -153,8 +154,10 @@ This leaves out a pair only if it is wrong for some input, or for one of these r
 - when the search for the pairs of a shape begins
 - when it ends: the time, the number of candidates, the second instructions that took longest, and the two instructions that most candidates come from
 - when the last decision for a shape has ended: the number of candidates, the time for pairs and for decisions, how many questions the solver got, how many are undecided, and whether the time limit stopped the search for pairs
+- after that, a line for each pattern with undecided candidates, with their number. So their names are not lost if the search is aborted later.
+- when a shape is searched again, because its best candidates were not enough
 
-Patterns of different shapes are decided at the same time. So the time for decisions is added up over all processors.
+For two instructions, each shape is decided before the next one is searched, and the patterns of one shape are decided at the same time. So the time for decisions is added up over all processors.
 
 ### Saved results
 
@@ -200,7 +203,7 @@ Measured on 30 December 2026 in a release build, with 60 seconds for each proof.
 | toymixed | 161 s | 1.0 GB | 18 | 527 | 242 | 0 |
 | Lanai | 268 s | 2.3 GB | 50 | 341 | 380 | 0 |
 | OpenRISC | 532 s | 1.0 GB | 12 | 168 | 213 | 8 |
-| ARM | [Did not end](#sequences-of-two) | More than 4 GB | | | | |
+| ARM, [on a server, in a debug build](#sequences-of-two) | 2,835 s | 0.8 GB | 2,105 | 454 | 301 | 389 |
 
 OpenRISC's undecided ones are all for `mul` by a constant, such as `MULI` with `c - 1` and then `ADD`. They take nearly all of its time. The one of toymin is for a symbol, and its reason is that two relocations with the same operator do different things.
 
@@ -238,11 +241,12 @@ Nothing. A mistake here can miss a rule, or take longer, but cannot make a wrong
 - `cargo test -p source-hash` changes files in several ways and expects another hash.
 - `cargo test -p search`
   - compares the trials with the random tester: for three toy ISAs, the tester must find an example against every candidate that the trials leave out. The only exception is a rule that shifts only by 0.
-  - does the same for about 14,000 random sequences on each of four toy ISAs. If the tester finds nothing, the prover must find the mistake. Rules for constants that are not tried are an exception too.
+  - does the same for about 14,000 random sequences on each of four toy ISAs. If the tester finds nothing, the prover must find the mistake. Rules for constants that are not tried are an exception too. It also checks that the lower bound for the order is never behind the exact order.
   - compares `code.rs` with the evaluator, for random operands of every form
   - checks that the trials keep an instruction that the evaluator cannot run, that a question about the target without an answer is an error, and that the hash covers every crate that the search is built from
   - checks on two ISAs that leaving out pairs early by the cost of their forms leaves out exactly those that cost more
-  - checks on Lanai that two wrong sequences that agree by chance are left out, and that a right one for few constants stays
+  - checks on Lanai that two wrong sequences that agree by chance are left out, and that a right one for few constants stays. On toymin, it checks the same for three wrong ones without constants, which agree for the first 16 inputs.
+  - keeps only 1, 2 or 10 candidates for each of nine patterns on two toy ISAs, and expects the same result as when all are kept. For some of them, the best ones are all wrong or undecided. It also checks that the log names each undecided pattern.
   - checks that a pattern is named as not compared, also if the same sequence is right for another pattern
   - uses up the time for all proofs of a pattern before, during and after the first one, and expects that no new proof starts, that random inputs still find the wrong candidate, and that another pattern has its own time
   - puts a larger pattern into both rounds, and expects that the time of the first one counts in the second

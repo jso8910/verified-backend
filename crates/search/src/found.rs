@@ -2,7 +2,7 @@
 //! continues later.
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    fmt, mem,
+    fmt,
     num::NonZero,
     thread,
     time::{Duration, Instant},
@@ -19,13 +19,18 @@ use serde::{Deserialize, Serialize};
 use crate::{
     candidates,
     constant::single_constants,
-    judge::{Group, Judged, judge, judge_and_say},
+    judge::{Group, Judged, Judging, judge, judge_and_say},
     limits::Limits,
-    pairs::{Pairs, pairs},
-    pattern::{Pattern, patterns},
-    progress::{Decisions, Progress},
+    pairs::{Again, Last, Pairs, Search as PairSearch},
+    parallel::try_in_parallel,
+    pattern::{Pattern, by_shape, patterns},
+    progress::{Decisions, Looked, Progress},
     reading::{Read, read},
 };
+
+/// How many candidates with two instructions are kept for each pattern. If these do not
+/// decide it, its shape is searched again for those behind them.
+pub const MOST: usize = 4096;
 
 /// How long the search may look for sequences for all patterns of one shape. If the time
 /// is over, the result names these patterns as not searched.
@@ -310,6 +315,19 @@ pub fn find_and_measure(
     limits: impl Into<Limits>,
     progress: &Progress,
 ) -> Result<(Found, Works), String> {
+    find_in_parts(model, patterns, instructions, limits, MOST, progress)
+}
+
+/// Like [`find_and_measure`], with `most` instead of [`MOST`]. It changes the time and
+/// the memory, but not the result, unless [`SHAPE_LIMIT`] is over.
+pub fn find_in_parts(
+    model: &TargetModel,
+    patterns: &[Pattern],
+    instructions: usize,
+    limits: impl Into<Limits>,
+    most: usize,
+    progress: &Progress,
+) -> Result<(Found, Works), String> {
     let limits = limits.into();
     let threads = threads();
     let mut works = Works {
@@ -330,10 +348,14 @@ pub fn find_and_measure(
     let groups = candidates.into_iter().map(Group::new);
     let groups: Vec<_> = groups.collect();
     progress.say("candidates with one instruction: end, and decisions begin");
-    let no_pairs = HashMap::new();
-    let decisions = Decisions::new(progress, 1, patterns, &no_pairs);
+    let decisions = Decisions::new(progress, 1, model, patterns);
     let end = |index: usize, judged: &Judged| {
-        decisions.end(index, groups[index].candidates.len(), judged);
+        decisions.end(
+            index,
+            groups[index].candidates.len(),
+            judged,
+            Looked::default(),
+        );
     };
     let single = judge_and_say(model, &groups, limits, threads, &end)?;
 
@@ -349,31 +371,90 @@ pub fn find_and_measure(
         })
     });
     let cost_limits = cost_limits.collect::<Result<Vec<_>, String>>()?;
-    let start = Instant::now();
-    works.pairs = pairs(model, patterns, &cost_limits, SHAPE_LIMIT, progress)?;
-    works.looking[1] = start.elapsed();
+    works.pairs = Pairs::new(patterns.len());
+    let mut all_judging = BTreeMap::new();
+    // Each shape is decided before the next one, so that its candidates are freed.
+    let search = PairSearch {
+        limits: &cost_limits,
+        time: SHAPE_LIMIT,
+        most,
+    };
+    let decisions = Decisions::new(progress, 2, model, patterns);
+    for (shape, same) in by_shape(patterns) {
+        let known = |index: &usize| {
+            let Judged { proved, used, .. } = &single[*index];
+            (*index, Judging::new(proved.clone(), *used))
+        };
+        let mut judging: BTreeMap<_, _> = same.iter().map(|(index, _)| known(index)).collect();
+        // The patterns that are not decided, with the last candidate of those that are
+        // searched again.
+        let mut open: BTreeMap<usize, Option<Last>> =
+            same.iter().map(|(i, _)| (*i, None)).collect();
+        let mut is_first = true;
+        while !open.is_empty() {
+            let start = Instant::now();
+            let numbers: Vec<_> = open.keys().copied().collect();
+            let again = open.into_iter().filter_map(|(index, last)| {
+                let judging = &judging[&index];
+                Some((
+                    index,
+                    Again {
+                        last: last?,
+                        judging,
+                    },
+                ))
+            });
+            let again: BTreeMap<_, _> = again.collect();
+            let again = (!is_first).then_some(&again);
+            is_first = false;
+            let pairs = &mut works.pairs;
+            pairs.add(model, shape, same.clone(), search, again, progress)?;
+            works.looking[1] += start.elapsed();
+            let pairs = &works.pairs;
+            let is_done = |index: usize, judging: &Judging| {
+                !pairs.last.contains_key(&index) || !judging.is_open()
+            };
+            let decide = |index: &usize| {
+                let index = *index;
+                let mut judging = match pairs.not_searched.contains(&index) {
+                    // Nothing that was found for it before counts.
+                    true => known(&index).1,
+                    false => judging[&index].clone(),
+                };
+                let has_more = pairs.last.contains_key(&index);
+                judging.go_on(model, &pairs.candidates[index], has_more, limits)?;
+                if is_done(index, &judging) {
+                    let looked = pairs.looked.get(&shape).copied().unwrap_or_default();
+                    decisions.end(index, pairs.agreed[index], &judging.judged, looked);
+                }
+                Ok(judging)
+            };
+            let decided = try_in_parallel(&numbers, decide, |_: &String| true)?;
+            open = BTreeMap::new();
+            for (index, decided) in numbers.into_iter().zip(decided) {
+                if !is_done(index, &decided) {
+                    open.insert(index, pairs.last.get(&index).cloned());
+                }
+                judging.insert(index, decided);
+            }
+        }
+        for (index, _) in same {
+            // Free their memory.
+            works.pairs.candidates[index] = vec![];
+        }
+        all_judging.append(&mut judging);
+    }
+    let mut judged: Vec<_> = all_judging.into_values().map(|j| j.judged).collect();
     let never_applied = works
         .pairs
         .effort
         .iter()
         .map(|(_, effort)| effort.never_applied);
     let never_applied = never_applied.sum();
-    let candidates = mem::take(&mut works.pairs.candidates).into_iter();
-    let both = candidates.zip(&single).map(|(candidates, single)| Group {
-        proved: single.proved.clone(),
-        candidates,
-        used: single.used,
-    });
-    let both: Vec<_> = both.collect();
-    let decisions = Decisions::new(progress, 2, patterns, &works.pairs.looked);
-    let end = |index: usize, judged: &Judged| {
-        decisions.end(index, both[index].candidates.len(), judged);
-    };
-    let mut judged = judge_and_say(model, &both, limits, threads, &end)?;
     let of_constants = constants.undecided;
     for (index, (all, single)) in judged.iter_mut().zip(single).enumerate() {
         works.patterns[index] = Work {
-            candidates: groups[index].candidates.len() + both[index].candidates.len(),
+            candidates: groups[index].candidates.len() + works.pairs.agreed[index],
             questions: single.questions + all.questions,
             time: single.time + all.time,
         };
@@ -706,10 +787,82 @@ impl fmt::Display for Found {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
     use rules::RuleSet;
     use toy_isas::toymin;
 
     use super::*;
+    use crate::LIMIT;
+
+    /// Keeping only the best candidates of each pattern never changes the result: if they
+    /// are not enough, the shape is searched again.
+    #[test]
+    fn finds_the_same_with_few_candidates() {
+        for (isa, limit, wanted) in [
+            // The 24 best candidates of the first one are wrong, and the next one is right.
+            // The second one has 74 candidates, all wrong, and the third one many for
+            // different constants.
+            (
+                "toymin",
+                LIMIT,
+                [
+                    "(branch (eq $a -1) @l)",
+                    "(fshl #c #d $a)",
+                    "(addsats $a #c)",
+                ],
+            ),
+            // One right rule with one instruction is better than some of these.
+            (
+                "toyshort",
+                LIMIT,
+                ["(bfxu #c #d $a)", "(add $a #c)", "(or $a $b)"],
+            ),
+            // The solver has no time, so all of them are undecided.
+            (
+                "toymin",
+                Duration::ZERO,
+                ["(leu $a 1)", "(ne $a -1)", "(fshl $a #c $b)"],
+            ),
+        ] {
+            let mut targets = cli::targets().into_iter();
+            let (machine, abi) = targets.find(|(m, _)| m.name == isa).unwrap();
+            let model = TargetModel::derive(&machine, &abi).unwrap();
+            let mut patterns = patterns();
+            patterns.retain(|p| wanted.contains(&&*p.node.text(&model)));
+            assert_eq!(patterns.len(), wanted.len());
+            let find = |most: usize| {
+                let lines = Mutex::new(vec![]);
+                let write = |line: &str| lines.lock().unwrap().push(line.to_owned());
+                let progress = Progress::new(&write);
+                let start = Instant::now();
+                let (found, works) =
+                    find_in_parts(&model, &patterns, 2, limit, most, &progress).unwrap();
+                let lines = lines.into_inner().unwrap();
+                let again = lines.iter().filter(|line| line.contains("searched again"));
+                let again = again.count();
+                // An abort must not lose the names of undecided patterns.
+                for (pattern, compared) in patterns.iter().zip(&found.compared) {
+                    let name = format!(" undecided for {}", pattern.node.text(&model));
+                    let is_named = lines.iter().any(|line| line.ends_with(&name));
+                    assert_eq!(is_named, !compared.undecided.is_empty(), "{name}");
+                }
+                println!("{isa}, {most}: {again} times again, {:?}", start.elapsed());
+                (found, works.pairs.agreed, again)
+            };
+            let all = find(usize::MAX);
+            assert_eq!(all.2, 0);
+            let is_undecided = |compared: &Compared| !compared.undecided.is_empty();
+            let mut compared = all.0.compared.iter();
+            assert_eq!(limit.is_zero(), compared.all(is_undecided), "{isa}");
+            for most in [1, 2, 10] {
+                let some = find(most);
+                assert!(some.2 > 0, "{isa}, {most}");
+                assert_eq!(some.0, all.0, "{isa}, {most}");
+                assert_eq!(some.1, all.1, "{isa}, {most}");
+            }
+        }
+    }
 
     /// Q311: a pattern that is in both rounds gets the time only once.
     #[test]
