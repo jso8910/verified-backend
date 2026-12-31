@@ -160,7 +160,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-[Q554](questions.md) is open: estimated costs, and rules outside of an area. Q402 to Q532 and Q534 to Q553 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it ([section 4](#4-decisions)). The next question is Q555.
+No question is open. Q402 to Q532 and Q534 to Q554 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it ([section 4](#4-decisions)). The next question is Q555.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
@@ -1299,6 +1299,7 @@ In the order in which the designer made them, since this work began:
 - 31 December 2026, recorded at 16:03, passed on by vb-advisor ("sure. make sure we're making progress towards the final runs tonight! it would be amazing if we don't even have to run over the weekend. btw I will be potentially inaccessible from 6pm onwards so let's try to get any approvals for anything after then done preemptively to avoid waiting" to "Should I tell vb-build that you choose option a for Q545 and for both parts of Q546, and that the plan for the RV32IM run with at most $1.20 is OK?"): Q545 a, [our part of `quicksort` prints all vectors](decisions.md#compared-with-other-compilers); Q546 1a and 2a, [ideas that waited, at the end of a round](decisions.md#more-details-of-the-optimization-harness); [the numbers of the first real run](decisions.md#order-of-the-work-and-long-tests). This does not start the run.
 - 31 December 2026, recorded at 16:35, passed on by vb-advisor ("final prompts are ok with the extra sentences. Qs are good." to "should I tell vb-build that all the new prompt texts are OK, including the two corrected sentences and my extra sentence about LLVM, and that you choose option a for every part of Q547 to Q553?"): the final prompts, with one more sentence about combining rules of LLVM; Q547 a, Q552 a and Q553 a, [changes that no visible program notices](decisions.md#runs-of-the-optimization-harness); Q548 a, [when a submission waits](decisions.md#details-of-the-optimization-harness); Q549 a, [rules that need each other](decisions.md#areas-of-the-optimization-harness); Q550 a, [what Claude may do while the designer cannot be reached](decisions.md#small-details-that-the-coordinator-may-settle); Q551 a, [ideas that waited, without areas](decisions.md#more-details-of-the-optimization-harness)
 - 31 December 2026, 16:35, the designer's own message: [the order for the first real runs](#the-first-real-runs-of-the-optimization-harness), on RV32IM, and under conditions on OpenRISC and ARM
+- 31 December 2026, recorded at 16:39, passed on by vb-advisor ("y" to "Should I tell vb-build that you choose option a for Q554?"): Q554 a, [estimated costs, and rules outside of an area](decisions.md#areas-of-the-optimization-harness)
 
 ## 5. Merged pull requests
 

@@ -1683,6 +1683,7 @@ Decided on 29 December 2026. [The part that decides is built](harnesses.md#areas
   - **When a rule needs one outside of the area** (Q549, option a for all three parts, 31 December 2026, passed on by vb-advisor):
     - Only `combine` rules can need another rule, because only their costs show it.
     - If the tool does not know whether the rule inside is worthwhile without the other one, the need is not shown. If the rules cannot write one side at all without the other one, it is shown.
+      - **[An estimated cost](#costs-before-the-proof) counts as not known** (Q554, option a, on the same day). Then the need is not shown, and the answer says so. If the other rule fits no list, the orchestrator is asked, as always.
     - If the need ends before the submission is accepted, `accept` refuses it.
 - If its new owner wants to change or remove it, the measurement shows the effect on all programs, as always. The answer may say that accepted rules depend on it.
 
