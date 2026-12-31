@@ -1688,7 +1688,10 @@ fn check_distinct(isa: &str, model: &TargetModel, tools: &Tools) {
         let mir = mir.replace("RETURN,", "RETURN");
         let path = tools.write("distinct.mir", &mir);
         let stop = format!("-stop-before={}-asm-printer", model.names.triple);
-        let arguments = [&FROM_FRAMES[..], &[&stop, "-o", "-"]].concat();
+        // Another way can be cheaper. This is about the registers of this rule.
+        let triple = &model.names.triple;
+        let prefer = format!("-{triple}-test-preferred-rule={}", rule.name);
+        let arguments = [&FROM_FRAMES[..], &[&prefer, &stop, "-o", "-"]].concat();
         let run = tools.llc(&arguments, &path);
         run.succeeded();
         for opcode in &opcodes {
@@ -1696,7 +1699,7 @@ fn check_distinct(isa: &str, model: &TargetModel, tools: &Tools) {
         }
         // The encoder refuses equal registers.
         let object = tools.path("distinct.o");
-        let output = ["-filetype=obj", "-o", object.to_str().unwrap()];
+        let output = [&prefer, "-filetype=obj", "-o", object.to_str().unwrap()];
         let arguments = [&FROM_FRAMES[..], &output].concat();
         tools.llc(&arguments, &path).succeeded();
         println!("stack addresses keep registers of {} apart", rule.name);
