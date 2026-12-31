@@ -20,4 +20,12 @@ The prover asks the solver two things: can the claim be wrong, and can all assum
 - **(a, recommended)** Yes, if the solver runs out of time there too. The example has to make the assumptions true and give the pattern a result. So it has to show more than in Q414, not less.
 - **(b)** No. A proof that only misses this stays without an answer.
 
-The next one is Q497.
+## A larger budget after the end of an optimization: Q497
+
+**Q497: How does a run go on after the orchestrator has ended it?** Decided is that you may [raise the budget of an optimization run](decisions.md#the-runner) that ended because too little was left for another round (Q407). The agent that joins the harness read the code on 31 December: the orchestrator then hears that no round fits any more, ends the run itself, and another agent writes the final report. So your larger budget would come after both, and the code has no way back from there. **Waits:** nothing. The first runs only need it if one ends for this reason.
+
+- **(a, recommended)** The raise is allowed if the log shows that a round was refused for this reason. A new line in the log opens the run again, and a new orchestrator leads it, with the text that a replaced one gets too. The old report stays in the log, and a new one is written at the end. The number of rounds stays as at the start, so this only helps if some were left.
+- **(b)** The same, but no second report is written. This saves its tokens, but the final report then says nothing about the later rounds.
+- **(c)** No way back. A new run starts from the rules of the old one, and Q407 only holds for the rare end before the first round.
+
+The next one is Q498.
