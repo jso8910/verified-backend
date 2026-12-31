@@ -411,14 +411,27 @@ impl Found {
         Ok(Some(found))
     }
 
-    /// Every proved rule.
+    /// Every proved rule, which is what a run takes. Those for larger patterns come last.
+    /// The compiler prefers them anyway, see [`Rule::priority`].
     pub fn rules(&self) -> impl Iterator<Item = &str> {
-        self.rules_for_operations().chain(proved(&self.larger))
+        proved(&self.compared).chain(proved(&self.larger))
     }
 
-    /// The proved rules for one operation, which a run takes.
-    pub fn rules_for_operations(&self) -> impl Iterator<Item = &str> {
-        proved(&self.compared)
+    /// The instructions that could not be read as a pattern, a line for each reason.
+    pub fn unread_by_reason(&self) -> Vec<String> {
+        let mut all: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for Unread {
+            instruction,
+            reason,
+        } in &self.unread
+        {
+            all.entry(reason).or_default().push(&**instruction);
+        }
+        let lines = all.into_iter().map(|(reason, instructions)| {
+            let (reason, all) = (reason.replace('\n', " "), instructions.join(", "));
+            format!("Not read as a pattern, because {reason}: {all}")
+        });
+        lines.collect()
     }
 
     /// What was not compared with the operations of the catalogue, a line for each reason.
@@ -612,17 +625,8 @@ impl fmt::Display for Found {
         for pattern in larger {
             writeln!(f, ";   {pattern}")?;
         }
-        let mut unread: BTreeMap<_, Vec<_>> = BTreeMap::new();
-        for Unread {
-            instruction,
-            reason,
-        } in &self.unread
-        {
-            unread.entry(reason).or_default().push(&**instruction);
-        }
-        for (reason, instructions) in unread {
-            let (reason, all) = (reason.replace('\n', " "), instructions.join(", "));
-            writeln!(f, "; Not read as a pattern, because {reason}: {all}")?;
+        for line in self.unread_by_reason() {
+            writeln!(f, "; {line}")?;
         }
         for rule in self.rules() {
             write!(f, "\n{rule}")?;

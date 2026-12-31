@@ -14,7 +14,7 @@ use std::{
 
 use prover::{Method, Times};
 use rules::Rule;
-use search::{Found, Versions};
+use search::{Compared, Found, Versions};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -134,26 +134,44 @@ pub struct Searched {
     pub versions: Versions,
     /// For the solver and one candidate.
     pub limit_seconds: u64,
-    /// Those with one operation, also in the next two numbers. The saved result has the
-    /// larger ones, which a run does not use.
-    pub patterns: usize,
-    pub proved: usize,
-    pub undecided: usize,
+    /// Of the patterns with one operation.
+    #[serde(flatten)]
+    pub operations: Counts,
+    /// Of the patterns with several operations. `None` in an old log: at that time, a run
+    /// did not take their rules.
+    #[serde(default)]
+    pub larger: Option<Counts>,
     /// `None` if the program was killed right after it had saved the result. Then nobody
     /// knows the time any more.
     pub milliseconds: Option<u64>,
 }
 
+/// What a search has found for some patterns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Counts {
+    pub patterns: usize,
+    pub proved: usize,
+    pub undecided: usize,
+}
+
+impl Counts {
+    fn new(all: &[Compared]) -> Self {
+        Self {
+            patterns: all.len(),
+            proved: all.iter().map(|compared| compared.proved.len()).sum(),
+            undecided: all.iter().map(|compared| compared.undecided.len()).sum(),
+        }
+    }
+}
+
 impl Searched {
     pub fn new(found: &Found, file: &str, milliseconds: Option<u64>) -> Self {
-        let compared = found.compared.iter();
         Self {
             file: Some(file.into()),
             versions: found.versions.clone(),
             limit_seconds: found.limit_seconds,
-            patterns: found.compared.len(),
-            proved: found.rules_for_operations().count(),
-            undecided: compared.map(|compared| compared.undecided.len()).sum(),
+            operations: Counts::new(&found.compared),
+            larger: Some(Counts::new(&found.larger)),
             milliseconds,
         }
     }

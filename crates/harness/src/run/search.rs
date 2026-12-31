@@ -152,7 +152,7 @@ impl<'m> Run<'m> {
         };
         let (line, usable) = self.found(&list, limit)?;
         let start = Instant::now();
-        let texts: Vec<_> = usable.found.rules_for_operations().collect();
+        let texts: Vec<_> = usable.found.rules().collect();
         let proofs = Proofs {
             mark: |text: &str, limit| Marked::new(self.model, text, limit),
             prove,

@@ -1,6 +1,6 @@
 # Search for rules
 
-**State: finding out what an ISA can do in one or two instructions is built,** in `crates/search`, and so are [larger patterns](#larger-patterns) for one instruction. `vb run search` takes the rules for one operation in [a run](harnesses.md#the-search-runs-first), and only counts the larger patterns. Not built: longer sequences. For ARM, sequences were [not searched for all patterns](#sequences-of-two) yet.
+**State: finding out what an ISA can do in one or two instructions is built,** in `crates/search`, and so are [larger patterns](#larger-patterns) for one instruction. `vb run search` takes all proved rules in [a run](harnesses.md#the-search-runs-first), also those for larger patterns. Not built: longer sequences. For ARM, sequences were [not searched for all patterns](#sequences-of-two) yet.
 
 ## What it does
 

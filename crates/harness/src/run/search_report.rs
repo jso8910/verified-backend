@@ -6,7 +6,7 @@ use rules::{
     stack_pointer::StackPointer,
     work_list::{Entry, Search, SearchState, State as EntryState},
 };
-use search::{Compared, Found, SHAPE_LIMIT, TRIED, Undecided};
+use search::{SHAPE_LIMIT, TRIED, Undecided};
 
 use super::Run;
 use crate::{Group, log::LeftOut, proved::View};
@@ -57,14 +57,25 @@ impl Run<'_> {
         ));
         let views = state.rules.views();
         let taken: Vec<_> = views.filter(|view| view.number == *line).collect();
+        let one = searched.operations;
         say(&format!(
-            "Rules for one operation: {} found for {} patterns, {} taken, {} left out. {} candidates were not \
-             decided.",
-            searched.proved,
-            searched.patterns,
+            "Rules for one operation: {} found for {} patterns. {} candidates were not decided.",
+            one.proved, one.patterns, one.undecided
+        ));
+        say(&match searched.larger {
+            Some(larger) => format!(
+                "Rules for larger patterns, only looked for with one instruction: {} found for {} \
+                 patterns. {} candidates were not decided.",
+                larger.proved, larger.patterns, larger.undecided
+            ),
+            None => "Rules for larger patterns: not known, because the log is too old. At that \
+                     time, a run did not take them."
+                .into(),
+        });
+        say(&format!(
+            "Of all these rules, {} were taken and {} left out.",
             taken.len(),
-            checked.left_out.len(),
-            searched.undecided
+            checked.left_out.len()
         ));
         let is_late = |view: &&View| view.rule.moves_sp == Some(StackPointer::Unknown);
         say(&format!(
@@ -105,39 +116,25 @@ impl Run<'_> {
         match self.searches.get() {
             Some(usable) => {
                 let found = &usable.found;
-                let undecided = undecided(&found.compared);
+                let all = found.compared.iter().chain(&found.larger);
+                let undecided = all.flat_map(|compared| &compared.undecided);
                 let undecided =
                     undecided.map(|Undecided { rule, reason }| with_reason(rule, reason));
                 list(&mut say, "Not decided:", undecided);
                 list(&mut say, "Not compared:", found.gaps().into_iter());
-                say(&larger(found));
+                let title = "Larger patterns with a proved rule:";
+                list(&mut say, title, found.larger_patterns().into_iter());
+                let unread = found.unread_by_reason().into_iter();
+                list(&mut say, "Instructions without a larger pattern:", unread);
             }
             None => say(
                 "\nThe saved result of the search is missing, damaged, changed or of another version. So \
                  this report cannot say what it found for the open entries, which candidates were \
-                 not decided or not compared, and which larger patterns there are.",
+                 not decided, not compared or not read, and which larger patterns there are.",
             ),
         }
         Ok(text)
     }
-}
-
-fn undecided(compared: &[Compared]) -> impl Iterator<Item = &Undecided> {
-    compared.iter().flat_map(|compared| &compared.undecided)
-}
-
-/// Larger patterns are only counted (Q270).
-fn larger(found: &Found) -> String {
-    let rules = found.rules().count() - found.rules_for_operations().count();
-    format!(
-        "\nLarger patterns, only looked for with one instruction: {rules} rules found for {} \
-         patterns, where those that differ in one number count once. The run has none of these \
-         rules. {} candidates were not decided, and {} instructions could not be read as a \
-         pattern.",
-        found.larger_patterns().len(),
-        undecided(&found.larger).count(),
-        found.unread.len()
-    )
 }
 
 /// An open entry, and what the search says about it.

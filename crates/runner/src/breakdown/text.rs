@@ -310,11 +310,21 @@ impl<'a> Text<'a> {
         let has_states = search.checked.last();
         let has_states = has_states.is_some_and(|(_, checked)| checked.states.is_some());
         self.title("The search without an LLM");
+        let one = searched.operations;
         self.say(&format!(
             "- It found {} rules for {} patterns with one operation. Candidates without an answer: \
              {}",
-            searched.proved, searched.patterns, searched.undecided
+            one.proved, one.patterns, one.undecided
         ));
+        self.say(&match searched.larger {
+            Some(larger) => format!(
+                "- It found {} rules for {} larger patterns. Candidates without an answer: {}",
+                larger.proved, larger.patterns, larger.undecided
+            ),
+            None => "- The log is too old to say how many rules for larger patterns it found. The \
+                     run did not take them"
+                .into(),
+        });
         self.say(&format!(
             "- It added {} rules to the run, and {} are left at the end. No other number of \
              accepted rules has them",
