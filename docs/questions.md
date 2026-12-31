@@ -372,7 +372,7 @@ With (a), an agent can still ask again under a new name after each no. I would l
 
 ## Stored proofs with steps: Q442 to Q444
 
-**Waits:** the last part of storing proofs that were made in [steps](harnesses.md#intermediate-steps). The rest is being built. Until the answers, `vb prove` only repeats steps that are in the file already. If the rule has changed, or the proof is not repeated, it stops with an error that names the rule, and changes nothing. In all options, an old proof never counts for a changed rule.
+**Waits:** the merge of stored proofs with [steps](harnesses.md#intermediate-steps) (branch `stored-steps`). Q443 and Q444 are built with (a), each in a commit of its own, so an answer (a) changes nothing. For Q442, nothing is built: until the answer, `vb prove` only repeats steps that are in the file already. In all options, an old proof never counts for a changed rule. If a rule was renamed or removed, `vb prove` prints its steps, so that they are not lost without a word.
 
 **Q442: How does a person give steps to `vb prove` for a rule file?** [Decided](harnesses.md#intermediate-steps) is only that agents give them in an argument of `submit_rule`, and that the format of rule files stays.
 
@@ -380,11 +380,11 @@ With (a), an agent can still ask again under a new name after each no. I would l
 - **(b)** `vb prove ISA FILE --steps STEPS`, once for each proof. Afterwards they are in the file of the proofs.
 - **(c)** A file beside the rules, such as `or1k.steps`, for good.
 
-**Q443: What does `vb prove` do with the stored steps of a rule that has changed?** Today, it proves a changed rule again, and the old line is gone.
+**Q443: What does `vb prove` do with the stored steps of a rule that has changed?** On main, where no proof has steps yet, it proves a changed rule again, and the old line is gone.
 
 - **(a, recommended)** It tries the old steps on the changed rule. The tool makes the claim from the rule alone, so old steps can help and can never prove too much. If they do not fit any more, the answer is an error with the reason, and the steps stay in the file.
 - **(b)** It forgets the steps, and tries the rule without them.
-- **(c)** It stops with an error that names the rule, as until the answer.
+- **(c)** It stops with an error that names the rule.
 
 **Q444: Do the steps stay in the file if a repeated proof has no answer in time, or ends with an error?** [Today](decisions.md#stored-proofs), the proof is forgotten then, and the rule is refused until it is proved again (Q237).
 
