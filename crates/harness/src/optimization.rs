@@ -6167,14 +6167,15 @@ mod tests {
 
     /// Q512, also if nothing goes away: here the solver cannot say for which constants the new
     /// rule applies, so nobody would know the cost of the accepted one any more. The work list
-    /// has no entry for so large patterns, so that it has no question for the solver.
+    /// has no entry for so large patterns, so that it has no question for the solver. The two
+    /// conditions differ, because what is decided for a path is not asked again.
     #[test]
     fn a_new_rule_can_hide_the_costs_of_an_accepted_one() {
         let and = "select and\n  (and $a $b)\n  AND rd=$dst ra=$a rb=$b";
         let xor = "select xor\n  (xor $a $b)\n  XOR rd=$dst ra=$a rb=$b";
         let zero = "select zero\n  (and (xor $a $a) #c)\n  XOR rd=$t ra=$a rb=$a\n  \
                     MOV rd=$dst ra=$t";
-        let combine = "combine same\n  (xor (and (xor $a $a) #c) $b)\n  $b";
+        let combine = "combine same\n  (xor (and (xor $a $a) #c) $b)\n  if c * 5 == 15\n  $b";
         let rules = [and, xor, zero, combine].map(|text| StartRule {
             text: text.into(),
             line: 0,
