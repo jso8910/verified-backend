@@ -13,6 +13,7 @@ use model::TargetModel;
 use programs::measure::{
     self, Arithmetic, Changed, Comparison, List, Measure, Measured, Outcome, Problem, Ratios,
 };
+use rules::RuleSet;
 
 use crate::{
     accepting::{bytes, cycles},
@@ -40,8 +41,29 @@ const LIMIT_AT_START: &str = "the optimization does not start, because the \
     compiler reaches its limit of combining steps with its first rules, so some rules undo each \
     other. Those of LLVM count too";
 
-/// How often [`Measurer::start`] looks whether LLVM is built.
+/// How often [`built_with`] looks whether LLVM is built.
 const PAUSE: Duration = Duration::from_millis(200);
+
+/// Prepares these rules for a measurement, and waits until LLVM is built.
+pub fn built_with(
+    trials: &Trials,
+    rules: (&RuleSet, u64),
+    notes: &mut Vec<CompilerNote>,
+) -> Result<Side, String> {
+    loop {
+        match trials.accepted(rules, notes) {
+            Ok(Some(side)) => return Ok(side),
+            // The next question starts the build for these rules.
+            Ok(None) | Err(Failed::BuildAgain(_)) => thread::sleep(PAUSE),
+            Err(
+                Failed::Agent(why)
+                | Failed::Tool(why)
+                | Failed::Build(why)
+                | Failed::WrongResult { why, .. },
+            ) => return Err(format!("there is no compiler for the measurements: {why}")),
+        }
+    }
+}
 
 /// What an optimization needs to measure its submissions.
 #[derive(Clone)]
@@ -117,19 +139,7 @@ impl<'m> Measurer<'m> {
         notes: &mut Vec<CompilerNote>,
     ) -> Result<Vec<[ProgramResult; 2]>, String> {
         let set = set_of(&rules.marked());
-        let side = loop {
-            match trials.accepted((&set, rules.version()), notes) {
-                Ok(Some(side)) => break side,
-                // The next question starts the build for these rules.
-                Ok(None) | Err(Failed::BuildAgain(_)) => thread::sleep(PAUSE),
-                Err(
-                    Failed::Agent(why)
-                    | Failed::Tool(why)
-                    | Failed::Build(why)
-                    | Failed::WrongResult { why, .. },
-                ) => return Err(format!("there is no compiler for the measurements: {why}")),
-            }
-        };
+        let side = built_with(trials, (&set, rules.version()), notes)?;
         let (failures, reason) = match self.accepted(&side) {
             Ok((measured, _)) => {
                 let failures = failures(&measured, &side, false);

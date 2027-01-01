@@ -211,15 +211,35 @@ pub fn visible<'a>(list: &'a str, names: &str) -> Result<Vec<Group<'a>>, String>
         }
     }
     groups.retain_mut(|group| {
-        group.programs.retain(|program| {
-            let Instructions {
-                smallest, largest, ..
-            } = program.instructions;
-            smallest >= TOO_SHORT && largest <= TOO_LONG
-        });
+        group
+            .programs
+            .retain(|program| why_not_measured(program).is_none());
         chosen.contains(group.name) && !group.programs.is_empty()
     });
     Ok(groups)
+}
+
+/// The programs of the groups in `names` that [`visible`] leaves out, with the reason. This is
+/// only about visible groups too.
+pub fn not_measured<'a>(list: &'a str, names: &str) -> Result<Vec<String>, String> {
+    // It checks `names`, so nothing below can be about a hidden group.
+    visible(list, names)?;
+    let mut groups = read(list)?;
+    groups.retain(|group| names.lines().any(|line| line.trim_end() == group.name));
+    let programs = groups.iter().flat_map(|group| &group.programs);
+    let why = |program: &Program| {
+        let reason = why_not_measured(program)?;
+        Some(format!("{} {}: {reason}", program.suite, program.name))
+    };
+    Ok(programs.filter_map(why).collect())
+}
+
+fn why_not_measured(program: &Program) -> Option<&'static str> {
+    match program.instructions {
+        i if i.smallest < TOO_SHORT => Some("too few instructions on one of the ISAs"),
+        i if i.largest > TOO_LONG => Some("too long for the simulator on one of the ISAs"),
+        _ => None,
+    }
 }
 
 #[test]
@@ -241,6 +261,12 @@ fn only_the_visible_groups_are_measured() {
     };
     assert_eq!(found("# x\n\nd\na\n"), Ok(vec![("a", vec!["a"])]));
     assert_eq!(found("b, too\nc\n"), Ok(vec![("b, too", vec!["b"])]));
+    let long = |name| format!("Embench {name}: too long for the simulator on one of the ISAs");
+    let short = "Embench short: too few instructions on one of the ISAs".to_owned();
+    let left_out = |names: &str| not_measured(list, names);
+    assert_eq!(left_out("a\nd\n"), Ok(vec![short, long("long"), long("d")]));
+    assert_eq!(left_out("b, too\nc\n"), Ok(vec![long("c")]));
+    assert!(left_out("a\n").is_err());
     let pairs = |wrong| {
         let text = "one group of each pair is visible, but this is not so for";
         Err(format!("{text} {wrong} of 2 pairs"))

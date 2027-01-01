@@ -13,15 +13,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use isa_spec::{
-    instruction_semantics::{Effect, constant, register_field, select},
-    isa_specification::Undefined,
-};
+use cli::mature::{UNDEFINED_SHIFT, with_meaningless_shifts};
 use model::TargetModel;
 use programs::{
     FAR_CALLS, ONLY_USED, Output, PROGRAMS, host_output, in_parallel,
     measure::{self, OMIT_FRAME_POINTER},
-    options_of, programs, run_limited, stem,
+    options_of, programs, run_limited, set_machine_number, stem,
     suites::{
         self, Suite, limits,
         lists::{Excuse, excuse_of},
@@ -32,10 +29,7 @@ use sim::{Caller, Exit, Program, Reason, Simulator};
 use crate::{
     codegen::return_mir,
     suites::{downloaded, read_lists},
-    tools::{
-        ElfFile, InstalledClang, Mistake, Tools, decode, has_code, set_machine_number,
-        undefined_values,
-    },
+    tools::{ElfFile, InstalledClang, Mistake, Tools, decode, has_code, undefined_values},
     unread::wrong_marks,
 };
 
@@ -189,7 +183,6 @@ pub fn compile_file(
         |options: &[&str]| programs::compile_file(tools, prefix, file, Output::Object, options);
     if tools.installed_clang.is_some() {
         let (object, _) = compile(options)?;
-        set_machine_number(&object, tools.abi.elf.machine);
         return Ok(object);
     }
     let limit = tools.fails_at_limit(options);
@@ -318,11 +311,6 @@ enum Machine {
     Qemu(Qemu),
 }
 
-/// The reason that the Lanai specification gives.
-const UNDEFINED_SHIFT: &str = "the shift amount in Rs2 is not from -31 to 31";
-/// Easy to recognize in a wrong result, and no address of a program.
-const MEANINGLESS: u128 = 0x5bad_f00d;
-
 struct Qemu {
     command: &'static str,
     /// The ELF number of the ISA. That of the generated target is another one.
@@ -411,7 +399,7 @@ impl Machine {
                 exit.map_err(|failure| failure.to_string())
             }
             Self::Qemu(qemu) => {
-                set_machine_number(program, qemu.machine_number);
+                set_machine_number(program, qemu.machine_number).unwrap();
                 let mut permissions = fs::metadata(program).unwrap().permissions();
                 permissions.set_mode(0o755);
                 fs::set_permissions(program, permissions).unwrap();
@@ -707,39 +695,13 @@ pub fn run_all(isa: &str, model: &TargetModel, tools: &Tools, kind: &str, tests:
 /// can show a mistake in it. Prints which forms ran.
 ///
 /// Its programs also shift by amounts that the manual leaves undefined, and then
-/// do not use the result. Only for them, such a shift writes [`MEANINGLESS`], so
+/// do not use the result: see [`with_meaningless_shifts`]. Only for them, so
 /// a program that does use it goes wrong.
 pub fn check_installed_clang(isa: &str, model: &TargetModel, tools: &Tools) {
     if isa != "lanai" {
         return;
     }
-    let mut machine = model.machine.clone();
-    for name in ["sh_rr", "sha_rr"] {
-        let mut instructions = machine.isa.instructions.iter_mut();
-        let instruction = instructions.find(|i| i.name == name).unwrap();
-        let mut condition = None;
-        for form in &mut instruction.forms {
-            let is_shift = |case: &Undefined| case.reason == UNDEFINED_SHIFT;
-            let index = form.undefined.iter().position(is_shift).unwrap();
-            condition = Some(form.undefined.remove(index).condition);
-        }
-        for effect in &mut instruction.effects {
-            let Effect::WriteRegister {
-                register, value, ..
-            } = effect
-            else {
-                panic!("a shift only writes registers");
-            };
-            // All others are flags.
-            let width = if *register == register_field("rd") {
-                32
-            } else {
-                1
-            };
-            let meaningless = constant(MEANINGLESS & ((1 << width) - 1), width);
-            *value = select(condition.clone().unwrap(), meaningless, value.clone());
-        }
-    }
+    let machine = with_meaningless_shifts(model.machine);
     // The errors name the first line that is wrong, but not the wrong value if that
     // can be an address.
     let mistake = |why: &str, errors: &[&str], programs| Mistake {

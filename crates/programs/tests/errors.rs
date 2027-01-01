@@ -7,7 +7,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use programs::{ElfFile, Output, Tools, c_files, compile_file, library, link, programs, stem};
+use programs::{
+    ElfFile, Output, Tools, c_files, compile_file, library, link, programs, set_machine_number,
+    stem,
+};
 
 fn tools(bin: &str) -> Tools {
     let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("errors");
@@ -87,6 +90,35 @@ fn objects_and_assembly_have_their_own_files() {
             1
         );
     }
+}
+
+/// Bytes 18 and 19 are the machine number, and byte 5 says in which order.
+#[test]
+fn an_object_file_gets_another_machine_number() {
+    let tools = tools("/nonexistent");
+    let script = "#!/bin/sh\nwhile [ \"$1\" != -o ]; do shift; done\n\
+        printf '\\177ELF\\1\\2--------------------' >\"$2\"\n";
+    let clang = tools.write("stand-in-elf", script).unwrap();
+    fs::set_permissions(&clang, fs::Permissions::from_mode(0o700)).unwrap();
+    let tools = tools.with_clang(&clang, "none", "numbers").unwrap();
+    let tools = tools.with_machine_number(0x1234);
+    let program = &programs().unwrap()[0];
+    let made = |output| {
+        let (file, _) = compile_file(&tools, "n-", program, output, &[]).unwrap();
+        (fs::read(&file).unwrap(), file)
+    };
+    let (mut elf, file) = made(Output::Object);
+    assert_eq!(elf, *b"\x7fELF\x01\x02------------\x12\x34------");
+    // Assembly has no such number.
+    assert!(!made(Output::Assembly).0.contains(&0x12));
+
+    elf[5] = 1;
+    fs::write(&file, &elf).unwrap();
+    set_machine_number(&file, 0x5678).unwrap();
+    assert_eq!(fs::read(&file).unwrap()[18..20], [0x78, 0x56]);
+    fs::write(&file, "short").unwrap();
+    let error = set_machine_number(&file, 1).unwrap_err();
+    assert!(error.ends_with("it is no ELF file"), "{error}");
 }
 
 #[test]

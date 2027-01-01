@@ -2024,7 +2024,7 @@ Decided on 29 December 2026. Built: GCC's torture tests and TACLeBench as tests,
 
 ### Compared with other compilers
 
-Decided on 31 December 2026, passed on by vb-advisor. Not built. It extends the comparison of RV32IM with LLVM's own backend ([Q324](next-steps.md#stages)).
+Decided on 31 December 2026, passed on by vb-advisor. Built: [`vb compare-compilers`](testing.md#compared-with-a-mature-compiler). It extends the comparison of RV32IM with LLVM's own backend ([Q324](next-steps.md#stages)).
 
 After each run on a real ISA, the visible benchmark programs are compiled in four versions, and their cycles in our simulator and their size are compared:
 

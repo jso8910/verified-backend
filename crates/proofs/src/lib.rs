@@ -39,6 +39,9 @@ pub struct Allowed {
     pub unproved: bool,
 }
 
+/// How the line of [`ProofFile::allow`] about rules without a valid proof begins.
+pub const UNPROVED: &str = "UNPROVED: nothing has proved these rules";
+
 /// What [`prove`] has found out about a rule.
 pub struct Proved<'p> {
     pub rule: &'p Rule,
@@ -369,7 +372,7 @@ impl ProofFile {
             return Err(reasons.collect::<Vec<_>>().join("\n"));
         }
         let notes = [
-            ("UNPROVED: nothing has proved these rules", unproved),
+            (UNPROVED, unproved),
             (
                 "HAND-WRITTEN: these rules do not come from a run",
                 hand_written,

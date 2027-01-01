@@ -1,10 +1,16 @@
 //! Compiles, links and runs a list of programs with one set of rules.
-use std::{fs, path::PathBuf};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 use sim::Options;
 
 use super::{Cost, Failure, Measure, Problem, Run, hash_of};
-use crate::{ElfFile, Output, Tools, at, compile_file, in_parallel, is_from_outside, link};
+use crate::{
+    ElfFile, Output, Tools, at, compile_file, in_parallel, is_from_outside, library_files, link,
+    stem,
+};
 
 /// The optimization levels: the first is for speed and the second for size.
 pub const LEVELS: [&str; 2] = ["-O2", "-Os"];
@@ -36,9 +42,19 @@ pub struct Rules {
     pub tools: Tools,
     /// Clang's options that load the rules.
     pub options: Vec<String>,
-    /// The object files of the functions that programs can call. The caller compiles them
-    /// with these rules, always at `-O2` and with [`OMIT_FRAME_POINTER`].
+    /// The object files of the functions that programs can call. [`library`] makes
+    /// them, always at `-O2` and with [`OMIT_FRAME_POINTER`].
     pub library: Vec<PathBuf>,
+}
+
+/// What a compiler made of the functions that programs can call.
+#[derive(Debug, Default)]
+pub struct Library {
+    /// The object files.
+    pub objects: Vec<PathBuf>,
+    /// The name of each function that does not compile, with the error. A program that needs it
+    /// cannot be linked.
+    pub failed: Vec<(String, String)>,
 }
 
 /// A linked program, and its run.
@@ -73,6 +89,25 @@ impl Failure {
             ..self
         }
     }
+}
+
+/// Compiles the functions that programs can call for [`Rules::library`]. `llvm` is the source of
+/// LLVM. Fails only if the list of functions cannot be read.
+pub fn library(llvm: &Path, tools: &Tools, options: &[String]) -> Result<Library, String> {
+    let files = library_files(llvm)?;
+    let options = options.iter().map(|option| &**option);
+    let options: Vec<_> = options.chain(["-O2", OMIT_FRAME_POINTER]).collect();
+    let compiled = in_parallel(&files, |file| {
+        compile_file(tools, "library-", file, Output::Object, &options)
+    });
+    let mut library = Library::default();
+    for (file, compiled) in files.iter().zip(compiled) {
+        match compiled {
+            Ok((object, _)) => library.objects.push(object),
+            Err(error) => library.failed.push((stem(file).to_owned(), error)),
+        }
+    }
+    Ok(library)
 }
 
 impl Measure<'_> {

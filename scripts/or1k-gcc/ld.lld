@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# GNU ld for OpenRISC, called with the arguments that crates/programs gives to LLD. It has no
+# --start-lib, so the library becomes an archive.
+set -euo pipefail
+bin=/usr/or1k-elf/bin
+output='' is_library='' arguments=() library=()
+while (($#)); do
+    case $1 in
+    --start-lib) is_library=1 ;;
+    --end-lib) is_library='' ;;
+    -o)
+        output=$2
+        arguments+=(-o "$2")
+        shift
+        ;;
+    *) if [[ $is_library ]]; then library+=("$1"); else arguments+=("$1"); fi ;;
+    esac
+    shift
+done
+rm -f "$output.a"
+"$bin/ar" rcs "$output.a" "${library[@]}"
+# GCC takes r0 as 0, but OpenRISC does not set it, and the simulator starts with random values. So
+# each program begins with two instructions more. The second one is in the delay slot.
+"$bin/as" -o "$output.start.o" - <<'START'
+.section .text._start, "ax"
+.globl vb_start
+vb_start:
+    l.j _start
+    l.movhi r0, 0
+START
+exec "$bin/ld" "${arguments[@]}" --entry=vb_start "$output.start.o" "$output.a"
