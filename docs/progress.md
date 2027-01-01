@@ -97,7 +97,7 @@ The most important rules in short. Each link has the designer's own words.
 | [Independent check of the specifications](decisions.md#independent-checks-of-the-isa-specifications) | For Lanai before the first full run on it | RV32IM and ARM are merged, [isa-spec #18](https://github.com/jso8910/isa-spec/pull/18). For Lanai, the programs from Google's backend work, [#34](https://github.com/jso8910/verified-backend/pull/34) is merged. Another model compared the other 154 forms with the manual, and found no new mistake. **Done.** |
 | [The fact about division](decisions.md#a-fact-about-division), [#35](https://github.com/jso8910/verified-backend/pull/35), and then [whole numbers after a timeout](decisions.md#proof-timeouts-) | Any time. The search (B3) profits from it | **Both are merged,** [#49](https://github.com/jso8910/verified-backend/pull/49). `remu` and `rems` are proved. The harness does not log the method yet (Q215) |
 | [A faster simulator](decisions.md#order-of-the-work-and-long-tests): measure, then propose | Before B6 | Measured, and tried on the branch `sim-trial`. Decided. Part A is [merged](https://github.com/jso8910/verified-backend/pull/42), and so is [part B](https://github.com/jso8910/verified-backend/pull/124) |
-| [Calculating constants again](decisions.md#undefined-values) instead of storing them on the stack: measure with a small trial, then tell the designer | Any time | The trial has started (1 January 2027). In the functions of `tests/c` on RV32IM, our code has 7,783 saves and reloads of registers, and Clang's 3,968 |
+| [Calculating constants again](decisions.md#undefined-values) instead of storing them on the stack: measure with a small trial, then tell the designer | Any time | The trial is done (1 January 2027), and [Q588](questions.md) asks what is built. In the functions of `tests/c` on RV32IM, our code has 7,783 saves and reloads of registers, and Clang's 3,968 |
 | [Empty inline assembly](decisions.md#empty-inline-assembly) | Any time | Not started |
 | [Calculations with vectors](decisions.md#calculations-with-vectors) | Any time after 10 | Not started |
 | 13. [Large structures](decisions.md#large-structures-passed-by-value), and [calls with very many arguments](decisions.md#calls-with-very-many-arguments) | After 10, may be after the first full run | The first part is built, [#56](https://github.com/jso8910/verified-backend/pull/56), and waits for its review |
@@ -171,12 +171,13 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 
 - [Q579 and Q580](questions.md): slow checks, as in the second run on ARM. The correction waits for Q580. **The run on Lanai has stood still since 7:08** because of such a check, which would need more than a day. A correction only in the harness is being prepared, so that the run can go on. Q578 is withdrawn: the run ended without a correction.
 - [Q582 to Q587](questions.md): which share of the cycles each rule and each pattern takes. Two later pieces wait, and one function of the first (Q587).
+- [Q588](questions.md): calculate cheap constants again? The small trial is done: up to 2.6% fewer cycles at `-O2` and up to 6.4% fewer bytes at `-Os`, but no variant is best on all ISAs. A second small trial waits, and it should come before the runs whose results count.
 - [Q581](questions.md): cycles in the answers of `compile`, in both harnesses or only in one. That part of the work waits, and runs whose results count need it.
 - [Q571](questions.md): one half sentence in an explanation for agents. Nothing waits for it.
 - [Q572](questions.md): a contradiction about the rule that replaces a refused one. Nothing waits for it.
 - [Q573 to Q577](questions.md): how an optimization writes its final rules. The building of this part waits for them, and no run does.
 
-Q402 to Q532 and Q534 to Q570 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q588.
+Q402 to Q532 and Q534 to Q570 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q589.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 

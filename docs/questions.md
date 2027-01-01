@@ -33,6 +33,26 @@ Three details of it, also only for this run until the designer decides:
 - b) No. Then the check stays slow, and only a limit (Q579) protects a run.
 - What it brings: with the 16 rules, the whole list takes 12.4 minutes instead of 73 in the run. The two numbers are not measured in the same way, and the version is not tested yet. Most of the questions that are left are new ones. Their answers could perhaps be used for more cases too, if Z3 names the conditions that it needed. Nobody has tried that.
 
+**Q588: should the compiler calculate cheap constants again, instead of keeping them in registers?** [Q122](decisions.md#undefined-values) asked for a small trial first, and it is done. No run waits, but this changes the generated compiler, so it should be decided before the runs whose results count. Measured on 1 January 2027 on the server, in the visible half of the benchmark, which is only partly representative:
+
+| Cycles at `-O2`, bytes at `-Os` | RV32IM | ARM | OpenRISC | Lanai |
+|---|---|---|---|---|
+| F: LLVM hears which constants and frame addresses it may calculate again, and which are as cheap as a copy | -0.8%, -2.7% | **-2.6%**, -3.8% | -0.1%, -0.2% | -1.2%, -3.9% |
+| DA: it hears which it may calculate again, and LLVM's pass `Localizer` puts constants beside their uses | **-1.9%**, -2.7% | 0.0%, -5.2% | **-1.2%**, -1.9% | -1.2%, -4.4% |
+| DF: F and `Localizer` | -1.7%, -3.0% | -0.4%, **-6.4%** | -1.0%, -1.5% | **-1.3%**, -4.2% |
+
+Lanai used the hand-written rules, and the others those of stage 4. On the four toy ISAs, the best of the three saves 0.5% to 1.7% of the cycles. No comparison had a wrong result. `mc` passed on RV32IM and ARM with DF, with the hand-written rules, and did not run on the other six ISAs. `Localizer` alone costs 0.9% of the cycles on ARM, because it puts constants that are loaded from memory into loops.
+
+1. **What is built?**
+   - a) (recommended) First a second small trial: `Localizer` leaves constants that need a load where they are. If this works, one version can be good on all ISAs, and only one strict review is needed.
+   - b) F now. No mean of the cycles got worse with it on any ISA.
+   - c) DA now.
+   - d) DF now.
+2. **Constants and symbols that need two instructions?** Today only the first one can be calculated again, and its result is then sometimes saved on the stack.
+   - a) (recommended) The second trial also measures them as one pseudo-instruction until registers are chosen, as LLVM does for RISC-V.
+   - b) They stay as they are.
+3. **These three cases stay out, as in the trial?** I recommend yes. Each would loosen the condition of Q122, or needs a check of its own: ARM's constants that are loaded from memory, calculations that need another register, and frame addresses where the addition changes flags (OpenRISC and toyflags).
+
 **Q581: does `compile` show cycles in the optimization harness too?** [Q400](decisions.md#details-of-the-optimization-harness) decides it only for the selection harness. But both harnesses have the same tool with the same description (read in the code), and the texts of the optimization harness are approved as they are. This part of the work waits for the answer, and it is needed before the runs whose results count. The run on Lanai keeps the old text in any case.
 
 - The description now: "Shows its size in bytes, how many instructions it runs, the names of the rules that the compiler used for it, and the names of its functions. The size and the instructions include the library functions that the program needs, the names do not."
