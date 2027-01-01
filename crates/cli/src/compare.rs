@@ -305,7 +305,7 @@ fn report(
             ),
         ] {
             let number = |level: usize, of: fn(Ratios) -> f64| {
-                means[level].map_or("none".into(), |means| format!("{:.2}", of(means)))
+                means[level].map_or("none".into(), |means| format!("{:.3}", of(means)))
             };
             line(&format!(
                 "| {name} | {groups} | {} | {} | {} | {} |",

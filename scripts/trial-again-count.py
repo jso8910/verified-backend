@@ -35,7 +35,7 @@ def compile(job):
         command = [clang, f"--target=vb{isa}", "-mllvm", f"-vb{isa}-rules={library}"]
         if "+" in version:
             command += ["-mllvm", f"-vb{isa}-test-again={version.split('+')[1]}"]
-    run = subprocess.run(["timeout", "120", *command, level, *COMMON, file], capture_output=True, text=True)
+    run = subprocess.run(["timeout", "120", *command, level, *COMMON, file], stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
     if run.returncode:
         return job, None, run.stderr[-300:]
     return job, count(run.stdout), ""

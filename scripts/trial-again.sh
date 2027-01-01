@@ -10,9 +10,9 @@ VB_MATURE_BIN=$(dirname "$(command -v clang)")
 export VB_MATURE_BIN
 ls "$VB_MATURE_BIN"/{clang,ld.lld} || exit 1
 cargo build -q -p cli --bin vb || exit 1
-scripts/heavy.sh target/debug/vb compare-compilers "$isa" "${versions[@]}" 2>again.err | cut -c1-300
+scripts/heavy.sh target/debug/vb compare-compilers "$isa" "${versions[@]}" 2>again.err | grep -v UNPROVED | cut -c1-300
 code=${PIPESTATUS[0]}
-grep -v '^|' again.err | cut -c1-600 | tail -60
+grep -v '^|\|never used\|^flock' again.err | cut -c1-600 | tail -60
 build=${VB_ROOT:?}/build/run-$isa.compare-$(basename "$PWD")
 library=$(ls -t "$PWD/target/compare-compilers/$isa/compiler/rules/"*/rules.so | head -1)
 python3 scripts/trial-again-count.py "$isa" "$build/bin/clang" "$library" "$@"
