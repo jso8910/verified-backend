@@ -12,6 +12,7 @@ mod inputs;
 mod instruction;
 mod limits;
 pub mod meaning;
+pub mod processor;
 mod products;
 mod relocation;
 pub mod sequence;

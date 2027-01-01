@@ -45,6 +45,8 @@ public:
   /// passes see static code.
   bool wantsPositionIndependent() const { return WantsPositionIndependent; }
 
+  TargetTransformInfo getTargetTransformInfo(const Function &F) const override;
+
   void registerPassBuilderCallbacks(PassBuilder &PB) override;
 
   TargetPassConfig *createPassConfig(PassManagerBase &PM) override;
