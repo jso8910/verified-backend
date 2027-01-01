@@ -61,8 +61,8 @@ pub use compiler::{Compiler, Side, Trials, step_limit};
 pub use groups::{Group, groups, is_general_access, is_in_frame};
 pub use measuring::{Measuring, built_with};
 pub use optimization::{
-    Idea, Job, Leading, News, OldRuleChange, OpenQuestion, Optimization, Options, Subject, Wanted,
-    Worker, folder_in, lines_in,
+    Beginning, Idea, Job, Leading, News, OldRuleChange, OpenQuestion, Optimization, Options,
+    Subject, Wanted, Worker, folder_in, lines_in,
 };
 pub use origins::{ReadLog, full_name, origin_mismatches};
 pub use proved::{Change, Logged, NotProved, rules_after};

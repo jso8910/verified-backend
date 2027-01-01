@@ -21,8 +21,8 @@ use cli::{
     versions,
 };
 use harness::{
-    Calculations, Compiler, Measuring, Optimization, default_folder, folder_in, full_name,
-    lines_in,
+    Beginning, Calculations, Compiler, Measuring, Optimization, default_folder, folder_in,
+    full_name, lines_in,
     log::{Event, complete, parse},
     log_of,
 };
@@ -239,7 +239,13 @@ impl Options {
         let names = (&*self.run, &*self.name);
         let logs = default_folder()?;
         let rules = Path::new(RULES);
-        for problem in Optimization::tell_run(model, &logs, names, rules, self.is_continued)? {
+        let beginning = match self.is_continued {
+            true => Beginning::Continue,
+            false => Beginning::Start {
+                from: self.from.as_deref(),
+            },
+        };
+        for problem in Optimization::tell_run(model, &logs, names, rules, beginning)? {
             eprintln!("{problem}");
         }
         if let Some(rule) = self.search_again.as_ref().filter(|_| !self.is_continued) {
@@ -478,7 +484,7 @@ impl FinalRules {
         (logs, finished): (&Path, &Path),
     ) -> Result<String, String> {
         let names = (&*self.run, &*self.name);
-        for problem in Optimization::tell_run(model, logs, names, finished, true)? {
+        for problem in Optimization::tell_run(model, logs, names, finished, Beginning::Continue)? {
             eprintln!("{problem}");
         }
         write_rules(model, (logs, finished), names, self.settings)

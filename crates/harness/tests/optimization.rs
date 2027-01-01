@@ -10,7 +10,7 @@ use std::{
 };
 
 use harness::{
-    News, OpenQuestion, Optimization, Options, Run, Settings, Subject,
+    Beginning, News, OpenQuestion, Optimization, Options, Run, Settings, Subject,
     areas::{Allowed, Area, Decision, Part},
     log::{
         Asked, DecidedAbout, Event, Limit, Line, OptimizationEvent, Progress, Reason, RoundEndedBy,

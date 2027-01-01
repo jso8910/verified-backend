@@ -715,6 +715,15 @@ pub fn folder_in(runs: &Path, run: &str, name: &str) -> Result<PathBuf, String> 
     folder_of(&folder_of(runs, run)?, name)
 }
 
+/// How an optimization begins to work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Beginning<'a> {
+    /// With the rules of the run, or with those of this stopped optimization of it.
+    Start { from: Option<&'a str> },
+    /// Where it stopped.
+    Continue,
+}
+
 /// Whose rules an optimization starts with.
 struct Base<'a> {
     /// The folder of all runs, and a finished run of the selection harness in it.
@@ -1153,23 +1162,17 @@ impl Place {
         }
     }
 
-    /// Q605: an error if another optimization has found a contradiction about a rule that this
-    /// one has now, before anybody works on it. A rule that it has replaced or removed since does
-    /// not count, as for a start (Q483).
-    fn may_go_on(&self, model: &TargetModel) -> Result<Vec<String>, String> {
+    /// Q605 and Q619: an error if another optimization has found a contradiction about a rule
+    /// that this one has now, before anybody works on it. Then `what` happens. A rule that it has
+    /// replaced or removed since does not count, as for a start (Q483).
+    fn may_use_rules(&self, model: &TargetModel, what: &str) -> Result<Vec<String>, String> {
         let lines = lines_in(&folder_in(&self.runs, &self.run, &self.name)?)?;
         let mut rules = vec![];
         for rule in rules_after(model, &lines)? {
             rules.extend(without_names(model, &rule.text)?);
         }
-        let name = full_name(&self.run, &self.name);
-        let old = self.nor_use_old_files(model);
         let asked = self.ask_others(model, &rules);
-        let told = asked.map_err(|why| {
-            why.explain(&format!(
-                "{name} does not go on with its rules, and its final rules are not written{old}"
-            ))
-        })?;
+        let told = asked.map_err(|why| why.explain(what))?;
         // This one has replaced the rule, but the log of the run has it now, and Q475 is about
         // all rules of the run.
         match reason_of(&told.of_run) {
@@ -1590,9 +1593,9 @@ impl<'m> Optimization<'m> {
         runs: &Path,
         (run, name): (&str, &str),
         finished: &Path,
-        is_continued: bool,
+        beginning: Beginning,
     ) -> Result<Vec<String>, String> {
-        let told = Self::tell_first(model, runs, (run, name), finished, is_continued)?;
+        let told = Self::tell_first(model, runs, (run, name), finished, beginning)?;
         Ok(told.problems)
     }
 
@@ -1602,14 +1605,16 @@ impl<'m> Optimization<'m> {
         runs: &Path,
         (run, name): (&str, &str),
         finished: &Path,
-        is_continued: bool,
+        beginning: Beginning,
     ) -> Result<Told, String> {
-        let place = Place {
-            runs: runs.into(),
-            finished: finished.into(),
-            run: run.into(),
-            name: name.into(),
+        let base = Base {
+            runs,
+            run,
+            from: None,
+            finished,
         };
+        let place = base.place(name);
+        let is_continued = beginning == Beginning::Continue;
         let (names, folder, who) = if is_continued {
             (vec![name.into()], folder_in(runs, run, name)?, name.into())
         } else {
@@ -1634,14 +1639,32 @@ impl<'m> Optimization<'m> {
         };
         let why = match why {
             Some(why) => why,
-            // Q484. When one continues, `may_go_on` says which log cannot be read.
+            // Q484. When one continues, `may_use_rules` says which log cannot be read.
             None if told.is_unsure && !is_continued => {
                 format!("nobody knows whether the prover contradicts itself about a rule of {run}")
             }
             None => {
-                if is_continued {
-                    add_problems(&mut told.problems, place.may_go_on(model)?);
-                }
+                let full = full_name(run, name);
+                let more = match beginning {
+                    Beginning::Continue => {
+                        let old = place.nor_use_old_files(model);
+                        let what = format!(
+                            "{full} does not go on with its rules, and its final rules are not \
+                             written{old}"
+                        );
+                        place.may_use_rules(model, &what)?
+                    }
+                    // If there is no such log, `read_stopped` says so.
+                    Beginning::Start { from: Some(from) } if names.iter().any(|n| n == from) => {
+                        let what = format!(
+                            "{full} does not start with the rules of {}",
+                            full_name(run, from)
+                        );
+                        base.place(from).may_use_rules(model, &what)?
+                    }
+                    Beginning::Start { .. } => vec![],
+                };
+                add_problems(&mut told.problems, more);
                 return Ok(told);
             }
         };
@@ -1718,7 +1741,9 @@ impl<'m> Optimization<'m> {
             Self::has_rule(model, base.runs, base.run, rule)?;
         }
         // Opening a log makes the folder, so this must know that there is a run.
-        let told = Self::tell_first(model, base.runs, (base.run, name), base.finished, false)?;
+        let names = (base.run, name);
+        let beginning = Beginning::Start { from: base.from };
+        let told = Self::tell_first(model, base.runs, names, base.finished, beginning)?;
         let mut of_run = base.place(name).answers_of_run(model, told.answers)?;
         for (other, again) in &told.refused {
             let log = format!("{}/{other}", base.run);
@@ -1814,7 +1839,7 @@ impl<'m> Optimization<'m> {
             finished,
         };
         let place = base.place(name);
-        let told = Self::tell_first(model, runs, (run, name), finished, true)?;
+        let told = Self::tell_first(model, runs, (run, name), finished, Beginning::Continue)?;
         let mut origins = BTreeMap::new();
         let may_continue = |lines: &[Line]| {
             let start = started(lines, isa, (run, name))?;
