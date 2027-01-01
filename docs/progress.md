@@ -171,10 +171,10 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-- [Q596](questions.md): how does `vb breakdown` show the `combine` rules of an optimization? The merge of the final rules waits for it.
-- [Q597](questions.md): does the prover itself forget flags that the next instruction does not read? Nothing waits for it.
+- [Q599 to Q603](questions.md): how are three models compared in the optimization harness? Only these runs wait for it, and each needs an order of the designer.
+- [Q604 to Q606](questions.md): three gaps when another optimization finds a rule contradicted. Nothing waits for them.
 
-Q402 to Q532, Q534 to Q577 and Q579 to Q595 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q598.
+Q402 to Q532, Q534 to Q577 and Q579 to Q598 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q607.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
@@ -1385,6 +1385,11 @@ In the order in which the designer made them, since this work began:
 - 1 January 2027, recorded at 12:33, passed on by vb-advisor ("yes." to "Should I tell vb-build to go with a for Q594 and c for Q595?"):
   - Q594 a: [an optimization reads the logs of all others before it writes its final rules](decisions.md#starting-and-continuing-an-optimization)
   - Q595 c: [the work list compares Rust and the solver directly](decisions.md#more-details-of-the-optimization-harness). The designer sees the numbers first if a list takes more than about 5% longer.
+- 1 January 2027, recorded at 12:40, passed on by vb-advisor ("yes" to "Should I tell vb-build to go with a for Q596 and Q597 and b for Q598, and to prepare the proposal for comparing Haiku, Sonnet and Opus on RV32IM, without starting anything?"):
+  - Q596 a: [the breakdown and `combine` rules](decisions.md#starting-and-continuing-an-optimization)
+  - Q597 a: [the prover forgets flags that the next instruction does not read](decisions.md#what-llvm-asks-about-the-processor). The designer sees the numbers first if proofs get clearly slower.
+  - Q598 b: [one warning for many rules](decisions.md#details-of-the-pass-for-combine-rules). The designer sees the text before the next run.
+  - A proposal for [comparing three models](decisions.md#runs-of-the-optimization-harness) in the optimization harness. Nothing is started.
 
 ## 5. Merged pull requests
 
