@@ -6,53 +6,53 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-The next question is Q563.
+The next question is Q566.
 
-**Q561: How do agents see all rules of a long group on ARM?** Only the ordered run on ARM waits for this, and it comes after OpenRISC. `list_rules` now shows at most 30,000 characters, and a narrower pattern shows the rest. But nothing is narrower than `(mul _ #_)`. On RV32IM, this group grew from 6,700 to 25,800 characters during the run. On ARM it starts with 16,300, so with the same growth it would reach about 35,000. Then no agent can see its newest rules, which are cut first (numbers and estimate by the reviewer).
+**Q562, what remains: does "Lanai's flags after a false condition are unknown" (Q409) also mean `select`?** The effect is built now, and only its use for `select` depends on this. `select` has a condition too and can set flags. But it always writes its result, and the flags come from this result. So the writer and the coordinator read [Q409](decisions.md#an-unknown-value-and-a-load-that-is-thrown-away) as not being about `select`.
 
-- a) The newest rules come first if the list is cut.
-- b) The tool gets an argument for the next part of the list, and the note names it.
-- c) A larger limit if the agent gave a pattern.
-
-Recommendation: b. It always works, and the other two only move the limit.
-
-Q559 and Q560 are about [the answers that the generator gives LLVM about the processor](decisions.md#what-llvm-asks-about-the-processor). **Only the merge of this part waits for them,** and the steps of LLVM that are built after it. The ordered runs do not wait.
-
-With all answers and LLVM's pass LoopTermFold, compared with today (rules of stage 4, means over the groups of the visible half, measured by the writer on `469d98bb`, and the coordinator has compared the numbers with the files of results):
-
-| | Cycles `-O2` | Bytes `-Os` | Cycles `-Os` | Bytes `-O2` |
-|---|---|---|---|---|
-| RV32IM | -1.0% | -0.3% | -1.5% | -0.5% |
-| OpenRISC | -1.0% | +0.4% | -1.5% | -0.2% |
-| ARM | -0.4% | -0.1% | -0.6% | -0.2% |
-| Lanai | +0.2% | +0.1% | +0.1% | +0.1% |
-
-**Q559: Does a load count that adds two registers, if the rule check does not let a rule use it?** On Lanai, LLVM chooses such addresses, and then each needs one more instruction. The writer tried a rule for one of these loads, and the check refused it: some operators of this instruction read the carry flag, and the check does not see that addition does not. [Q556](decisions.md#what-llvm-asks-about-the-processor) says that the answers come from the ISA description, and accepted this risk before anybody knew the numbers.
-
-- a) Yes, as now. Lanai gets 0.2% slower than today.
-- b) No: an instruction whose description reads a flag for any of its operators does not count. This still comes from the ISA description, and not from the rules. Of the eight ISAs, only Lanai's answer changes. Lanai then needs 0.3% fewer cycles than today at `-O2` and 0.8% fewer at `-Os`, with 0.3% more bytes at `-Os` and 0.4% fewer at `-O2`.
-- c) Teach the rule check that the operator decides whether a flag is read, so that rules can use these loads. This changes what the check accepts, is larger, and is not measured.
-
-Recommendation: b now, and c later as its own strict piece. After c, b is not needed any more.
-
-**Q560: Does "fewer instructions first" stay for all ISAs (Q555), although two things are slightly worse?** You wanted to hear this before the merge. With Q559 a, Lanai needs 0.1% more cycles than with LLVM's default order (registers first). With Q559 b, nobody has compared the two orders yet. Programs for OpenRISC have 0.4% more bytes at `-Os` than today (with LLVM's order, they would have less than 0.1% more). On RV32IM, OpenRISC and ARM, this order saves 0.5%, 0.6% and 0.1% of the cycles at `-O2`.
-
-- a) Yes, for all ISAs.
-- b) Yes at `-O2`, and LLVM's own order at `-Os`, where size matters more. Not measured, and RV32IM would lose 1.0% of its cycles and 0.2% of its bytes at `-Os`.
+- a) `select` is not meant, and its flags stay as they are.
+- b) `select` is meant too, and its flags become unknown.
 
 Recommendation: a.
 
-**Q562: Lanai's unknown flags (Q409) are more work than expected. Build them now, and which flags become unknown?** Nothing waits for this, except a run on Lanai whose results count. [Q409](decisions.md#an-unknown-value-and-a-load-that-is-thrown-away) calls it a small change in `isa-spec`. But it needs the effect "this register or flag gets an unknown value", which was decided on 29 December and does not exist yet. The writer estimates about 300 lines in `isa-spec` and 350 here, with tests. The same effect would also allow rules to use some other instructions again, such as ARM's `muls`.
+**Q563: which form does the effect "this register or flag gets an unknown value" have in `isa-spec`?** [Q562](decisions.md#an-unknown-value-and-a-load-that-is-thrown-away) decided that it is built now, but not its form. The writer waits for the answer since 31 December 2026, 21:25, and with it Lanai's flags (Q409). No run waits. All three forms can say what was decided for Lanai, for the carry flag after ARM's `muls` and for Lanai's `popc`. In all three, each execution gets a new unknown value.
 
-It concerns nine instructions, such as `and.f.eq`. None of the present rules for Lanai uses one of them, neither those of stage 4 nor the hand-written ones. So no proof should change.
+- a) The existing effect "write a register" gets one more field: whether the value is known. If it is not, the register gets any value. An overwritten flag counts as overwritten without new logic. Risk: code that ignores the new field would take the value as known, and the compiler does not warn. So the writer goes through all of about 40 places by hand, and the strict review does it again.
+- b) A second effect, "forget this register". The compiler then reports most places that do not handle it. But Lanai needs two effects for one flag, with opposite conditions, and two analyses must learn that they belong together. Otherwise the old flag counts as still needed.
+- c) An unknown value as an expression, so that also single bits of a register can be unknown. This goes further than what was decided, and needs a new check that refuses unknown addresses and conditions. The writer knows of no instruction that needs it, but has not searched the manuals.
 
-1. When?
-   - a) Now, in the task that is running. It can be merged only after the ordered runs.
-   - b) Later, as a task of its own before the next run on Lanai.
-2. Which flags are unknown after a false condition?
-   - a) Only those that the instruction would write. `and`, `or` and `xor` between registers never change the carry flag, so it stays known there. Both readings of LLVM's description agree on this.
-   - b) All four flags. This is stricter than both readings.
+Two details belong to a): the description of such an instruction, which rule-writing agents see too, says `if COND: z = VALUE, otherwise z is unknown`. And when two forms of an instruction are compared, an unknown value is equal to nothing, which is the strict choice.
 
-`select` has a condition too and can set flags, but it always writes its result, and the flags come from this result. So the writer and the coordinator read Q409 as not being about `select`. Please say if you meant it too.
+Source: the writer's reading of the code. Nothing of it is built or measured.
 
-Recommendation: 1a and 2a. The work is decided and needed anyway, and the writer has already read everything for it.
+Recommendation of the writer and the coordinator: a, with both details.
+
+**Q564: six settings for merging globals.** [Merging globals and type promotion](decisions.md#llvms-other-steps) are written and measured, but not reviewed yet. LLVM's pass GlobalMerge puts variables next to each other, so that one address in a register is enough for several of them. Their merge waits for this answer since 31 December 2026, 21:45, and for the answers about the processor. No run waits.
+
+With option a everywhere, and both passes, compared with neither (rules of stage 4, means over the groups):
+
+| ISA | Cycles at `-O2` | Bytes at `-Os` |
+|---|---|---|
+| RV32IM | -0.7% | -3.7% |
+| ARM | -1.5% | -3.7% |
+| OpenRISC | -0.5% | -3.0% |
+| Lanai | -0.5% | -2.4% |
+
+No mean of the four ISAs gets worse with both. Type promotion alone makes Lanai 0.05% larger at `-Os`, and nobody knows why yet.
+
+1. **When to merge.** a) From `-O1` on, like LLVM's RISC-V backend. b) Only at `-Oz`, like its ARM backend below `-O3`. With b, nothing changes at `-O2` and `-Os`.
+2. **Variables that other files can use.** a) They are merged too, like in both backends. b) Only `static` ones.
+3. **Constants.** a) They are not merged, like in both backends. b) They are. Not measured.
+4. **The largest size of merged variables.** a) Every load, store and addition reaches everything in it: 2047 bytes on RV32IM, 32767 on OpenRISC, 511 on Lanai, 255 on ARM. b) Only loads and stores of whole words do: 32767 on Lanai and 4095 on ARM, and the other two stay. Compared with a, b makes ARM 0.4% smaller at `-Os`, and nothing there worse. But it makes Lanai 0.4% slower at `-O2`, and 0.2% smaller at `-Os`.
+5. **An ISA whose loads and stores have no such offsets.** a) Nothing is merged. b) What its additions reach counts. None of the eight ISAs is concerned.
+6. **With Clang's option `-fdata-sections`,** the linker can leave out each unused variable, but merged ones only together. a) They are merged anyway, like in LLVM's RISC-V backend. b) They are not merged then. In one small program with a large unused table, merging left 408 bytes of data instead of 8. Our measurements do not use this option.
+
+Sources: measurements of the writer with `vb compare-compilers`, and the source of the pinned LLVM for its backends, checked by the coordinator.
+
+Recommendation of the writer and the coordinator: a for all six. "Q564: a" is enough as an answer.
+
+**Q565: may the faster check for the warning "it is never used" take more steps than the limit?** [Q423](decisions.md#choosing-by-the-cost-of-whole-expressions) set 2,000 steps for one rule, and no warning if they are reached. A new version first tries up to 10 examples for each better rule, because this often shows quickly that the better rule alone is not enough. Each example has 2,000 steps of its own, which are not counted. Only the last commit of the branch `faster-checks` waits for this, since 31 December 2026, 22:07. The rest is reviewed and can be merged without it.
+
+- a) Allow it as built (recommended by the reviewer and the coordinator). On ARM with the 3,033 rules of stage 4, making the work list takes 27 s and not 72 s, almost only because of this. Which rules get a warning stays the same. Only near the limit, the text can name one better rule where it named several. The review found no error in about 3,400 random sets of rules.
+- b) Count these steps too. Then a rule near the limit can lose its warning.
+- c) Leave the faster check out.

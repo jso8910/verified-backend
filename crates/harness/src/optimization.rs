@@ -48,8 +48,8 @@ use crate::{
     review::{endless, missing, objections, review, selection},
     shared::{
         COMPILER, Harness, Settings, Shared, State, Step, also, contradictions_in, current,
-        files_of, fitting, folder_of, log_of, no_longer_than, not_again, proofs_in, reason_of,
-        shown_length, store,
+        files_of, fitting, fitting_by, folder_of, log_of, no_longer_than, not_again, proofs_in,
+        reason_of, shown_length, store,
     },
     texts::{answer as text, fill},
     tools::{
@@ -1728,8 +1728,8 @@ impl<'m> Optimization<'m> {
             // It is in the log. The number of its line would show how much others do.
             (_, Call::Report(_)) if !is_reporter => Answer::Done(Done { is_done: true }),
             (true, Call::Overview(arguments)) => self.overview(agent, is_reporter, &arguments)?,
-            (true, Call::ListAllRules(ListAllRulesArguments { pattern })) => {
-                self.list_rules(None, pattern.as_deref())?
+            (true, Call::ListAllRules(ListAllRulesArguments { pattern, after })) => {
+                self.list_rules(None, pattern.as_deref(), after.as_deref())?
             }
             (true, Call::ReadAllNotes(arguments)) => self.read_all_notes(&arguments)?,
             (true, Call::WriteReport(arguments)) if is_reporter => {
@@ -1747,8 +1747,14 @@ impl<'m> Optimization<'m> {
             (true, Call::EndRun(arguments)) if !is_reporter => self.end_run(agent, arguments)?,
             (false, Call::Submissions(arguments)) => self.show(number, agent, &arguments)?,
             (false, Call::ListAreas(arguments)) => self.list_areas(agent, &arguments)?,
-            (false, Call::ListRules(ListRulesArguments { pattern, others })) => {
-                self.list_rules(Some((agent, others)), pattern.as_deref())?
+            (false, Call::ListRules(arguments)) => {
+                let ListRulesArguments {
+                    pattern,
+                    after,
+                    others,
+                } = arguments;
+                let agent = Some((agent, others));
+                self.list_rules(agent, pattern.as_deref(), after.as_deref())?
             }
             (false, Call::Check(arguments)) => self.check_or_run(arguments, notes)?,
             (false, Call::Compile(arguments)) => self.compile(number, &arguments)?,
@@ -1982,11 +1988,13 @@ impl<'m> Optimization<'m> {
             })
     }
 
-    /// For the orchestrator or for this agent, which can also want those of others.
+    /// For the orchestrator or for this agent, which can also want those of others. With
+    /// `after`, only the rules that come after the one with this name.
     fn list_rules(
         &self,
         agent: Option<(&str, bool)>,
         pattern: Option<&str>,
+        after: Option<&str>,
     ) -> Result<Answer, String> {
         let pattern = pattern.map(|text| Outline::parse(self.model, text));
         let pattern = pattern.transpose()?;
@@ -1994,7 +2002,16 @@ impl<'m> Optimization<'m> {
         let sides = self.costs_of_combining()?;
         let state = self.state()?;
         let own = &state.own;
-        let wanted = state.rules.views().filter_map(|view| {
+        // A new version of a rule takes the place of the old one, so that the numbers do not
+        // follow the order, but the name of a rule stays a good place to go on.
+        let seen = match after {
+            None => 0,
+            Some(name) => {
+                let last = state.rules.views().position(|view| view.rule.name == name);
+                last.ok_or_else(|| fill("no rule to go on", &[("name", &name)]))? + 1
+            }
+        };
+        let wanted = state.rules.views().skip(seen).filter_map(|view| {
             let left_side = &view.rule.pattern;
             if pattern
                 .as_ref()
@@ -2029,16 +2046,19 @@ impl<'m> Optimization<'m> {
         });
         let wanted: Vec<_> = wanted.collect();
         let count = wanted.len();
-        let rules = fitting(wanted.into_iter(), self.settings.listed_characters);
+        let most = self.settings.listed_characters;
+        // A rule that is too long alone fills a whole answer. Otherwise, nobody would ever see it.
+        let length = |rule: &ListedRule| shown_length(rule).min(most);
+        let rules = fitting_by(wanted.into_iter(), most, &mut 0, length);
         let left_out = count - rules.len();
+        let note = match rules.last() {
+            Some(last) if left_out > 0 => fill("more rules", &[("name", &last.rule.id.name)]),
+            _ => text("no uses").into(),
+        };
         Ok(Answer::Rules(ListedRules {
             left_out,
             rules,
-            note: text(if left_out > 0 {
-                "more rules"
-            } else {
-                "no uses"
-            }),
+            note,
         }))
     }
 
