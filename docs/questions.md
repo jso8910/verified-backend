@@ -6,7 +6,7 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-The next question is Q564.
+The next question is Q565.
 
 **Q562, what remains: does "Lanai's flags after a false condition are unknown" (Q409) also mean `select`?** The effect is built now, and only its use for `select` depends on this. `select` has a condition too and can set flags. But it always writes its result, and the flags come from this result. So the writer and the coordinator read [Q409](decisions.md#an-unknown-value-and-a-load-that-is-thrown-away) as not being about `select`.
 
@@ -26,3 +26,27 @@ Two details belong to a): the description of such an instruction, which rule-wri
 Source: the writer's reading of the code. Nothing of it is built or measured.
 
 Recommendation of the writer and the coordinator: a, with both details.
+
+**Q564: six settings for merging globals.** [Merging globals and type promotion](decisions.md#llvms-other-steps) are written and measured, but not reviewed yet. LLVM's pass GlobalMerge puts variables next to each other, so that one address in a register is enough for several of them. Their merge waits for this answer since 31 December 2026, 21:45, and for the answers about the processor. No run waits.
+
+With option a everywhere, and both passes, compared with neither (rules of stage 4, means over the groups):
+
+| ISA | Cycles at `-O2` | Bytes at `-Os` |
+|---|---|---|
+| RV32IM | -0.7% | -3.7% |
+| ARM | -1.5% | -3.7% |
+| OpenRISC | -0.5% | -3.0% |
+| Lanai | -0.5% | -2.4% |
+
+No mean of the four ISAs gets worse with both. Type promotion alone makes Lanai 0.05% larger at `-Os`, and nobody knows why yet.
+
+1. **When to merge.** a) From `-O1` on, like LLVM's RISC-V backend. b) Only at `-Oz`, like its ARM backend below `-O3`. With b, nothing changes at `-O2` and `-Os`.
+2. **Variables that other files can use.** a) They are merged too, like in both backends. b) Only `static` ones.
+3. **Constants.** a) They are not merged, like in both backends. b) They are. Not measured.
+4. **The largest size of merged variables.** a) Every load, store and addition reaches everything in it: 2047 bytes on RV32IM, 32767 on OpenRISC, 511 on Lanai, 255 on ARM. b) Only loads and stores of whole words do: 32767 on Lanai and 4095 on ARM, and the other two stay. Compared with a, b makes ARM 0.4% smaller at `-Os`, and nothing there worse. But it makes Lanai 0.4% slower at `-O2`, and 0.2% smaller at `-Os`.
+5. **An ISA whose loads and stores have no such offsets.** a) Nothing is merged. b) What its additions reach counts. None of the eight ISAs is concerned.
+6. **With Clang's option `-fdata-sections`,** the linker can leave out each unused variable, but merged ones only together. a) They are merged anyway, like in LLVM's RISC-V backend. b) They are not merged then. In one small program with a large unused table, merging left 408 bytes of data instead of 8. Our measurements do not use this option.
+
+Sources: measurements of the writer with `vb compare-compilers`, and the source of the pinned LLVM for its backends, checked by the coordinator.
+
+Recommendation of the writer and the coordinator: a for all six. "Q564: a" is enough as an answer.
