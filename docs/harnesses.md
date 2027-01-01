@@ -979,7 +979,7 @@ With a generated compiler, `scripts/e2e.sh ISA mc` has three tests:
 - An answer has at most `listed_characters`, as in `list_rules`, and names the rule for `after`. If a new measurement ends between two parts, the order can change, so a rule can be missing or come twice.
 - **No answer and no error names a program or a group.** Why a measurement failed is only in the log, which names the program.
 
-**Built as proposed, but not decided** (Q615 to Q618):
+**When it is measured, and who sees it,** is [decided](decisions.md#harnesses-for-the-llm) (Q615 to Q618):
 
 - It starts only if no submission waits for a thread and none is being measured. As soon as one does, it stops, after the files and programs that are running at that moment.
 - After a failure, there are no numbers at all, also no old ones, until a later measurement works. If the tool fails, it is tried once more, and otherwise only after the next accepted change.
