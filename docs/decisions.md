@@ -1968,6 +1968,10 @@ Decided on 31 December 2026, in the morning, passed on by vb-advisor. [Built](ha
   - An option of the start names the rule. It works only for this rule, and only if the prover of the run was another version and today's prover refuses the rule. For every other rule that is not proved again, the start stops as before.
   - The start searches for the pattern of this rule without an LLM. The new rule is proved like every other one. Its origin is the search of this optimization, such as `search:stage4-lanai/first`.
   - The log of the optimization has the old rule, the reason and the new rule. The result says openly that one rule was replaced. The files of the run stay as they are.
+  - **For exactly this rule, the old "proved" does not count any more** (Q570, option a, 1 January 2027, passed on by vb-advisor). Otherwise, the first agent that tries the rule again would end the run for good, as [a contradiction of the prover](#stored-proofs). It is none, because a proof has to show more since Q420. Not built yet.
+    - This holds only for answers of a prover with another version than the one that refused the rule. It holds in this optimization, if it is continued, and if a later start reads its log. An agent that tries the rule hears "wrong" with the reason.
+    - The log of the run stays as it is. The log of the optimization says which old "proved" does not count, with the rule, both versions of the prover and the reason.
+    - If today's prover contradicts itself about this rule, the run still ends. Nothing changes for all other rules and for the stack pointer.
 
 ### The message board
 
