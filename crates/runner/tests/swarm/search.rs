@@ -405,27 +405,7 @@ fn a_second_ctrl_c_during_a_proof_does_not_hide_a_contradiction() {
     let mut search = found(model("toymin"), wrong);
     search.larger = vec![larger("slow", SLOW)];
     let test = with_search(CONTRADICTED, &search);
-    let mut runner = in_another_process(CONTRADICTED);
-    // Otherwise, the test program keeps the message and never prints it.
-    runner.arg("--nocapture");
-    let runner = runner.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut runner = runner.spawn().unwrap();
-    wait_until(|| test.log().contains("SERIOUS MISTAKE"));
-    for _ in 0..2 {
-        // Two signals at the same time would count as one.
-        thread::sleep(Duration::from_millis(500));
-        let waits = runner.try_wait().unwrap().is_none();
-        assert!(waits, "it waits for the slow proof");
-        interrupt(&runner);
-    }
-    let start = Instant::now();
-    let output = runner.wait_with_output().unwrap();
-    assert!(start.elapsed() < Duration::from_secs(20));
-    assert_eq!(output.status.code(), Some(130), "{output:?}");
-    let text = String::from_utf8_lossy(&output.stderr);
-    let message = "stopped by a second Ctrl-C. SERIOUS MISTAKE";
-    assert!(text.contains(message), "{text}");
-    assert!(!text.contains("Use --continue"), "{text}");
+    check_contradiction_at_second_ctrl_c(&test, CONTRADICTED, || true);
     assert!(test.agents().is_empty());
 }
 

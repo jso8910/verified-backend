@@ -1866,7 +1866,11 @@ fn runner_in_another_process() {
             if name.starts_with(LONG_PROOF) {
                 test.harness = harness::Settings::new(10 * LONG);
             }
-            drop(test.start().unwrap());
+            let outcome = match test.log().is_empty() {
+                true => test.start(),
+                false => test.resume(),
+            };
+            drop(outcome.unwrap());
         }
         Err(_) => {}
     }
@@ -2081,6 +2085,72 @@ fn a_second_ctrl_c_ends_the_runner_during_a_proof() {
         assert_eq!(test.resume().unwrap().spent, 3.0 * 150.0);
         assert!(test.arguments(FIRST, 1).contains(&"--resume".into()));
     }
+}
+
+/// Starts a runner that finds a contradiction while a slow proof runs, and sends Ctrl-C twice
+/// when `waits_for_proof`. The contradiction must be the last thing that it says.
+fn check_contradiction_at_second_ctrl_c(
+    test: &Test,
+    name: &str,
+    waits_for_proof: impl Fn() -> bool,
+) {
+    let mut runner = in_another_process(name);
+    // Otherwise, the test program keeps the message and never prints it.
+    runner.arg("--nocapture");
+    let runner = runner.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut runner = runner.spawn().unwrap();
+    wait_until(|| test.log().contains("SERIOUS MISTAKE") && waits_for_proof());
+    for _ in 0..2 {
+        // Two signals at the same time would count as one.
+        thread::sleep(Duration::from_millis(500));
+        let waits = runner.try_wait().unwrap().is_none();
+        assert!(waits, "it waits for the slow proof");
+        interrupt(&runner);
+    }
+    let start = Instant::now();
+    let output = runner.wait_with_output().unwrap();
+    assert!(start.elapsed() < Duration::from_secs(20));
+    assert_eq!(output.status.code(), Some(130), "{output:?}");
+    let text = String::from_utf8_lossy(&output.stderr);
+    let message = "stopped by a second Ctrl-C. SERIOUS MISTAKE";
+    assert!(text.contains(message), "{text}");
+    assert!(!text.contains("Use --continue"), "{text}");
+    let error = test.resume().unwrap_err();
+    assert!(error.starts_with("SERIOUS MISTAKE"), "{error}");
+}
+
+/// The agents have ended because of the contradiction, and only the proof is left.
+#[test]
+fn a_second_ctrl_c_during_the_proof_of_an_agent_does_not_hide_a_contradiction() {
+    let name = format!("{LONG_PROOF}_contradicted");
+    let mut test = Test::new(&name, 1);
+    test.harness = harness::Settings::new(10 * LONG);
+    let add = json!({ "rules": "select add\n  (add $a $b)\n  ADD rd=$dst ra=$a rb=$b" });
+    let check = format!("call check '{add}'\n");
+    let stops = print(&[begun("session"), refused(401)]);
+    test.step(FIRST, 0, &[&*check, &*stops].concat());
+    test.start().unwrap_err();
+    // As if the prover had said before that the rule is wrong.
+    let (proved, wrong) = (r#""answer":"proved""#, r#""answer":"wrong""#);
+    let log = test.log();
+    assert_eq!(log.matches(proved).count(), 1, "{log}");
+    let path = test.folder.join(RUN).join("log.jsonl");
+    fs::write(path, log.replace(proved, wrong)).unwrap();
+
+    // The slow proof must have begun before the run stops, and nothing in the log says it.
+    let slow = submit_text(SLOW);
+    test.default_step(&format!(
+        "{}{{ {slow}}} &\nsleep 3\n({})\nhang\n",
+        print(&[begun("session")]),
+        check.trim_end()
+    ));
+    let agents = test.folder.join(RUN).join("agents");
+    check_contradiction_at_second_ctrl_c(&test, &name, || !agents.exists());
+    let submitted = |line: &Line| match &line.event {
+        Event::Called { call, .. } => json!(call).to_string().contains("rewrite slow"),
+        _ => false,
+    };
+    assert!(test.lines().iter().any(submitted));
 }
 
 #[test]
