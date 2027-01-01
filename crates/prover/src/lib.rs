@@ -931,7 +931,14 @@ mod tests {
         // This reaches only the lowest addresses.
         let wrong = "select symbol\n (value @s)\n SLI imm=@s rd=$dst";
         let (answer, _) = with_open(&model, wrong, (0, 0));
-        assert!(matches!(answer, Ok(Answer::Wrong(_))), "{answer:?}");
+        let Ok(Answer::Wrong(example)) = answer else {
+            panic!("{answer:?}");
+        };
+        let (_, address) = example.split_once("for example 0x").expect(&example);
+        let digits = address.split(|c: char| !c.is_ascii_hexdigit()).next();
+        let address = u32::from_str_radix(digits.unwrap(), 16).unwrap();
+        // It has 21 bits for the address.
+        assert!(address >= 1 << 21, "{example}");
         for (text, open) in [(right, 1), (right, 2), (wrong, 1)] {
             let (answer, _) = with_open(&model, text, (open, open));
             let Ok(Answer::Unknown(reason)) = answer else {
