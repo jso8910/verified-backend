@@ -6,7 +6,7 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-The next question is Q623.
+The next question is Q626.
 
 **Q621: may LLVM also move floating-point constants that are loaded from memory to their uses?** This is about Q610, calculating constants again. You chose the variant DFk, in which `Localizer` moves constants to their uses, "except those that are loaded from memory". But the trial only made this exception for whole numbers and addresses, not for floating-point constants. Nobody noticed this before you decided. So the numbers that you saw include moved floating-point constants, and the text that you approved says that they stay. Of the real ISAs, this matters only on ARM, because the others do not load constants.
 
@@ -67,3 +67,30 @@ What was measured: no call in our real rule sets needs more than 1,250 steps, an
 **Source:** the report of the measurement of 1 January 2027, with the rules of all eight ISAs and of the runs until now. What a missed circle does is from the code and [the decisions about costs](decisions.md#choosing-by-the-cost-of-whole-expressions).
 
 **Waits:** only this change. The nine runs use the version that they started with.
+
+**Q623 to Q625: how a finished run takes the better rules of a new search.** You decided that they become a later part of the run, and that only old rules are replaced for which a better one was found (Q607, Q608). This is being built now, as a command of its own. Three cases are not decided. They are about what counts as proved, so I don't choose.
+
+**Q623: what happens with an old rule that today's prover refuses, if the new search finds nothing better?** On Lanai, this is `value_sli.2`: it cannot hold every address, which the prover only notices since Q420. By Q608, it stays. But then the command cannot prove all rules again, so it can never work for `stage4-lanai`.
+
+- a) The command gets the option `--search-again value_sli.2`, as [the start of an optimization has it](decisions.md#starting-and-continuing-an-optimization), with the same conditions (Q569, Q570). This rule is then replaced too, and its old "proved" does not count any more in this run.
+- b) The command refuses for Lanai.
+
+**Recommended:** a. You have already decided the same for this rule and optimizations.
+
+**Q624: what happens if today's prover calls one of the new rules wrong, although the new search had proved it?** In both options, no rule is written. The same holds, without any contradiction, if a proof only takes too long.
+
+- a) Only that. The run can be used as before.
+- b) The log of the run also gets the contradiction, and nobody can start from this run any more, as you decided for the new rule of `--search-again` (Q572).
+
+**Recommended:** b, the stricter one. Such a case means that one version of the prover is wrong, so somebody should look at it first.
+
+**Q625: does a contradiction about a replaced old rule still stop the run?** The older optimizations of the run still use the old rules, for example the first one on Lanai.
+
+- a) Yes, as now, for all replaced rules except the one of Q623.
+- b) No, as for a rule that an agent has replaced during a run.
+
+**Recommended:** a, the stricter one.
+
+**Source:** the author's reading of the logs and the code. I have checked that the log of Lanai's first optimization names `value_sli.2` as searched again, and what Q569 to Q572 say. Whether ARM has such a rule is not checked.
+
+**Waits:** the last part of this change. It starts with the strict options where they exist (Q623 b, Q625 a), and with Q624 a. The nine runs do not wait.
