@@ -219,7 +219,11 @@ The tool cannot yet show how often the benchmark uses a rule
 
 ### more rules
 
-These are not all rules that fit. To see the rest, call this again with a `pattern`, or with a narrower one, such as `(add _ #_)`. The tool cannot yet show how often the benchmark uses a rule
+These are not all rules that fit. To see the next ones, call this again with `{{name}}` as `after`, and leave the other arguments as they are. With a `pattern`, or with a narrower one, such as `(add _ #_)`, the list is shorter. The tool cannot yet show how often the benchmark uses a rule
+
+### no rule to go on
+
+there is no accepted rule `{{name}}` now. Call this again without `after`
 
 ### no submission
 
