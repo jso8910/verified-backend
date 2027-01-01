@@ -12,7 +12,7 @@ use super::{accepting::accept_and_work, *};
 mod measured;
 pub use measured::compiler::machine_number;
 use measured::compiler::{PROGRAM, StandIn};
-pub use measured::{OTHERS, RUNS, program};
+pub use measured::{OTHERS, RUNS, marked, program};
 
 /// Proved, and it needs an instruction that LLVM has to know first.
 pub const BRANCH: &str = "select branch_same\n  (branch (eq (add $a $c) (add $b $c)) @l)\n  \
@@ -109,22 +109,24 @@ pub fn wait_for(what: &str, is_done: impl Fn() -> bool) {
     }
 }
 
-/// Does this while a measurement waits because of `hold-measured`. If the state is locked, the
-/// measurement goes on after 10 seconds, so that the test fails instead of hanging.
-fn during_a_measurement<T: Send>(test: &Test, what: impl FnOnce() -> T + Send) -> T {
+/// Does this while a measurement waits because of `hold-measured` or `hold-shares`. If the
+/// state is locked, the measurement goes on after 10 seconds, so that the test fails instead
+/// of hanging.
+pub fn during_a_measurement<T: Send>(test: &Test, what: impl FnOnce() -> T + Send) -> T {
     let (send, done) = mpsc::channel();
     thread::scope(|scope| {
         scope.spawn(move || send.send(what()));
         let done = done.recv_timeout(Duration::from_secs(10));
         if done.is_err() {
             test.stand_in.remove("hold-measured");
+            test.stand_in.remove("hold-shares");
         }
         done.expect("the state is locked during a measurement")
     })
 }
 
 /// Lets the workers of a test end, also if the test fails.
-struct Stop<'a>(&'a AtomicBool);
+pub struct Stop<'a>(pub &'a AtomicBool);
 
 impl Drop for Stop<'_> {
     fn drop(&mut self) {

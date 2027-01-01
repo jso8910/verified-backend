@@ -22,15 +22,19 @@ mod compare;
 mod list;
 mod mark;
 mod named;
+mod shares;
 mod stored;
 mod time;
 
 pub use compare::{
     Changed, Compared, Comparison, Group, GroupMeans, List, Measured, Ratios, Totals,
 };
-pub use list::{LEVELS, Library, Linked, OMIT_FRAME_POINTER, Outcome, Program, Rules, library};
+pub use list::{
+    LEVELS, Library, Linked, OMIT_FRAME_POINTER, Outcome, Program, Rules, library, library_until,
+};
 pub use mark::{Mark, Purpose};
 pub use named::{Named, named};
+pub use shares::{NoShares, Share, Shares};
 pub use time::{Time, Timed, loads_the_same, marks};
 
 /// What most of the time of a group of programs goes to.

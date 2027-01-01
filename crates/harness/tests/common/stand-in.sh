@@ -26,8 +26,25 @@
 # with/NAME  the same if the program has the rule NAME. The first one counts, in the order of
 #           the rules. With `-INDEX-LEVEL` after the name, only for this program of a list.
 # with/NAME+NAME  the same if it has both rules. This comes before a single one.
+# marked/FILE  the linker makes this instead of `program` or a file in `with`, if the compiler
+#           had to write marks
+# hold-shares, sharing, killed-shares, killed-shares-INDEX-LEVEL  as hold-measured, measuring,
+#           killed and killed-INDEX-LEVEL, for the programs of the shares of the rules
+# hold-shares-library  the same for the library functions of the shares
+# shared-library  a line for each of these functions whose compiler has begun
 set -eu
 place=$(dirname "$(realpath "$0")")
+
+# Waits while the file hold-$1 is there, and adds its own file to the file $2.
+hold() {
+    if [ -e "$place/hold-$1" ]; then echo "$to" >>"$place/$2"; fi
+    while [ -e "$place/hold-$1" ]; do sleep 0.02; done
+}
+
+# As if somebody killed the compiler, if the file $1 or the one for this program is there.
+killed() {
+    if [ -e "$place/$1" ] || [ -e "$place/$1-$which" ]; then kill -KILL $$; fi
+}
 
 # The value after the last option $1.
 after() {
@@ -86,8 +103,15 @@ clang)
     *) touch "$place/limit-is-no-error" ;;
     esac
     to=$(after -o "$@")
+    which=$(basename "$to" | sed -E 's/^([0-9]+-O.).*/\1/')
     case $to in
     */library-*)
+        case $to in
+        */shares/*)
+            echo "$to" >>"$place/shared-library"
+            while [ -e "$place/hold-shares-library" ]; do sleep 0.02; done
+            ;;
+        esac
         if [ -e "$place/killed-library" ]; then kill -KILL $$; fi
         internal_error internal-error-library
         if [ -e "$place/library-errors" ]; then
@@ -98,12 +122,8 @@ clang)
     *)
         case $to in
         */measured/*)
-            while [ -e "$place/hold-measured" ]; do
-                touch "$place/measuring"
-                sleep 0.02
-            done
-            which=$(basename "$to" | sed -E 's/^([0-9]+-O.).*/\1/')
-            if [ -e "$place/killed" ] || [ -e "$place/killed-$which" ]; then kill -KILL $$; fi
+            hold measured measuring
+            killed killed
             if [ -e "$place/crashed" ]; then
                 cat "$place/crashed" >&2
                 ulimit -c 0
@@ -111,6 +131,10 @@ clang)
             fi
             internal_error internal-error
             internal_error "internal-error-$which"
+            ;;
+        */shares/*)
+            hold shares sharing
+            killed killed-shares
             ;;
         esac
         while [ -e "$place/hold-program" ]; do
@@ -123,11 +147,12 @@ clang)
         fi
         ;;
     esac
-    rules= used= level=
+    rules= used= level= marks=
     for option; do
         case $option in
         -*-test-used-rules=*) used=${option#*=} ;;
         -*-rules=*) rules=${option#*=} ;;
+        -*-test-rule-marks) marks=' with marks' ;;
         -O?) level=$option ;;
         esac
     done
@@ -137,6 +162,7 @@ clang)
     # LLVM writes a comment after each label.
     {
         printf '# rules:%s\n' "$(echo "$names" | sed 's/^/ /' | tr -d '\n')"
+        printf '# compiled%s\n' "$marks"
         printf '\t.type\tmain,@function\nmain: # @main\n'
         for name in $names; do printf '\t%s\n' "$name"; done
         printf '.Lfunc_end0:\n\t.type\thelper,@function\nhelper: # @helper\n\t%s\n.Lfunc_end1:\n' "$level"
@@ -147,8 +173,9 @@ ld.lld)
         cat "$place/no-link" >&2
         exit 1
     fi
-    # The functions of the library must come from the compiler with the same rules.
-    rules=
+    # The functions of the library must come from the compiler with the same rules, and with
+    # marks if the program has them.
+    rules= marks=
     for option; do
         case $option in
         *.o)
@@ -158,6 +185,12 @@ ld.lld)
                 exit 1
             fi
             rules=$own
+            own=$(sed -n 's/^# compiled/compiled/p' "$option")
+            if [ -n "$marks" ] && [ "$own" != "$marks" ]; then
+                echo "only some of the files were compiled with marks" >&2
+                exit 1
+            fi
+            marks=$own
             ;;
         esac
     done
@@ -168,13 +201,17 @@ ld.lld)
         for file in "$place/with"/*+*; do
             both=$(basename "$file")
             case " $rules " in *" ${both%+*} "*) ;; *) continue ;; esac
-            case " $rules " in *" ${both#*+} "*) cp "$file" "$to"; exit ;; esac
+            case " $rules " in *" ${both#*+} "*) from=$file; break ;; esac
         done
         for name in $rules; do
+            if [ "$from" != "$place/program" ]; then break; fi
             for file in "$name-$which" "$name"; do
                 if [ -e "$place/with/$file" ]; then from=$place/with/$file; break 2; fi
             done
         done
+    fi
+    if [ "$marks" = "compiled with marks" ] && [ -e "$place/marked/${from#"$place/"}" ]; then
+        from=$place/marked/${from#"$place/"}
     fi
     cp "$from" "$to"
     ;;

@@ -22,11 +22,16 @@ pub mod compiler;
 #[allow(dead_code)]
 mod elf;
 use compiler::{StandIn, machine_number};
-use elf::{EXIT, Elf};
+use elf::{CODE, EXIT, Elf, Symbol};
 
 /// How many instructions the program runs, how many follow that never run, and its status.
 /// Three more end it.
 pub fn program(runs: usize, others: usize, status: i64) -> Vec<u8> {
+    marked(runs, others, status, &[])
+}
+
+/// The same with these marks, each at the instruction with this index.
+pub fn marked(runs: usize, others: usize, status: i64, marks: &[(usize, &str)]) -> Vec<u8> {
     let nop = || Inst("NOP", &[]);
     let zero = [Number(13), Number(13), Number(13)];
     let set = [Number(1), Number(13), Number(status)];
@@ -37,7 +42,15 @@ pub fn program(runs: usize, others: usize, status: i64) -> Vec<u8> {
     let toy = Toy::new(toymin::machine());
     let mut abi = toymin::abi();
     abi.elf.machine = machine_number(abi.elf.machine);
-    Elf::new(&toy, &abi, &items).bytes()
+    let mut elf = Elf::new(&toy, &abi, &items);
+    elf.symbols.extend(marks.iter().map(|(index, mark)| Symbol {
+        name: format!("$rule:{mark}"),
+        address: CODE + 4 * *index as u32,
+        // `.text` in the files of [`Elf`]. The labels have another number, which nobody reads.
+        section: 3,
+        global: false,
+    }));
+    elf.bytes()
 }
 
 /// The program with the accepted rules: 10 instructions and 4 that never run.

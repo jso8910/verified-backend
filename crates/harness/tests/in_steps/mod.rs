@@ -189,6 +189,7 @@ fn an_optimization_starts_with_the_steps_of_its_run() {
         open_questions: 1,
         note_characters: 100,
         question_characters: 100,
+        shows_shares: false,
         measuring: None,
     };
     let start = Optimization::start(model, &folder, names, &rules, alone(LIMIT), options());
