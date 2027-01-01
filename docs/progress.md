@@ -169,7 +169,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-- [Q579 and Q580](questions.md): slow checks, as in the second run on ARM. The correction waits for Q580. The run on Lanai has started without the answer to Q579, so without a limit for a whole check. Q578 is withdrawn: the run ended without a correction.
+- [Q579 and Q580](questions.md): slow checks, as in the second run on ARM. The correction waits for Q580. **The run on Lanai has stood still since 7:08** because of such a check, which would need more than a day. A correction only in the harness is being prepared, so that the run can go on. Q578 is withdrawn: the run ended without a correction.
 - [Q582 to Q587](questions.md): which share of the cycles each rule and each pattern takes. Two later pieces wait, and one function of the first (Q587).
 - [Q581](questions.md): cycles in the answers of `compile`, in both harnesses or only in one. That part of the work waits, and runs whose results count need it.
 - [Q571](questions.md): one half sentence in an explanation for agents. Nothing waits for it.
