@@ -1778,46 +1778,6 @@ mod tests {
         }
     }
 
-    /// One of two better rules can be enough for all constants. An example can only show that it
-    /// is not, because it does not apply there or is not the best. No example of the tool has
-    /// 0x1234567, so that only the search for all constants shows it there.
-    #[test]
-    fn an_example_never_shows_that_one_better_rule_is_enough() {
-        let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
-        let model = TargetModel::derive(&machine, &abi).unwrap();
-        let both = "one of the rules `r0`, `r1`";
-        for (rules, with) in [
-            // `r0` is the best for each example, but does not apply to one constant.
-            (["c != 0x1234567", "c == 0x1234567"], both),
-            // The examples show that neither is enough. But no constant is above 0x7fffffff.
-            (["c < 0x80000000", "c >= 0x80000000"], "the rule `r0`"),
-            (["c < 0", "c >= 0"], both),
-            // `r0` is not needed.
-            (["c == 7", ""], "the rule `r1`"),
-        ] {
-            let mut all = rules.to_vec();
-            all.push("");
-            let all = all.into_iter().enumerate().map(|(index, condition)| {
-                let condition = match condition {
-                    "" => String::new(),
-                    condition => format!("  if {condition}\n"),
-                };
-                format!("select r{index}\n  (add $a #c)\n{condition}  ADDI rd=$dst ra=$a imm=0\n")
-            });
-            let all = all.collect::<Vec<_>>().join("\n");
-            let set = RuleSet::parse(&model, &all).unwrap();
-            let mut compiler = Compiler::new(&model, &set).unwrap();
-            let expected = format!("there is always a better way without it, with {with}");
-            assert_eq!(
-                compiler.why_hidden(2).unwrap(),
-                Some(expected.clone()),
-                "{all}"
-            );
-            compiler.ask_everything();
-            assert_eq!(compiler.why_hidden(2).unwrap(), Some(expected), "{all}");
-        }
-    }
-
     /// Here only the entries have no answer, and not the warnings. So there is a list, but
     /// it says that entries are open although the rules cover them.
     #[test]

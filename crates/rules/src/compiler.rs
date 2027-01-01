@@ -60,10 +60,6 @@ pub const MAX_REWRITES: usize = 20;
 /// warning, and our rules need at most 734 (31 December 2026).
 const MAX_STEPS_FOR_WARNING: usize = 2_000;
 
-/// So many examples are tried before the question whether one other rule is better than a
-/// hidden one for all constants. This only saves time.
-const MAX_EXAMPLES_FOR_WARNING: usize = 10;
-
 /// For each of [`MAX_DEPTH`] operations inside each other. With all checks of a
 /// build for tests, one needs up to 13 KB (31 December 2026).
 const STACK: usize = MAX_DEPTH * 80 * 1024;
@@ -257,8 +253,7 @@ pub struct Compiler<'a> {
     solver: Solver,
     /// The conditions that [`Compiler::split`] has built.
     conditions: RefCell<HashMap<Asked, Condition>>,
-    /// For a test: [`Compiler::why_hidden`] searches for all constants at once even if an
-    /// example is enough.
+    /// For a test: [`Compiler::why_hidden`] asks the solver even if an example is enough.
     asks_everything: bool,
     /// See [`Compiler::set_limits`].
     limits: Cell<[usize; 2]>,
@@ -945,15 +940,15 @@ impl<'a> Compiler<'a> {
         let mut left = MAX_STEPS_FOR_WARNING;
         // The rules that the best ways start with, for these constants of the path. The last
         // resort of the compiler is none of them.
-        let best = |left: &mut usize, is_used: &[bool], tree: &Rc<Tree>, path: Path| {
+        let mut best = |is_used: &[bool], tree: &Rc<Tree>, path: Path| {
             let free = Free::New {
                 is_allocated: false,
             };
             let mut selector = self.selector(is_used, tree, &[], &free);
             selector.search.named = 1;
-            selector.search.most_steps = *left;
+            selector.search.most_steps = left;
             let outcome = selector.run(tree, prepared.rule.into, path);
-            *left = left.saturating_sub(selector.search.steps);
+            left = left.saturating_sub(selector.search.steps);
             let outcome = match outcome {
                 // Nobody knows, so there is nothing to warn about.
                 Err(_) if selector.search.gave_up.is_some() => return Ok(None),
@@ -973,12 +968,12 @@ impl<'a> Compiler<'a> {
         if !self.asks_everything {
             for example in path.examples() {
                 let known = Rc::new(with_values(&tree, example)?);
-                if is_needed(&best(&mut left, &is_used, &known, everything(0))?) {
+                if is_needed(&best(&is_used, &known, everything(0))?) {
                     return Ok(None);
                 }
             }
         }
-        let found = best(&mut left, &is_used, &tree, path.clone())?;
+        let found = best(&is_used, &tree, path.clone())?;
         if is_needed(&found) || self.can_reverse(index)? {
             return Ok(None);
         }
@@ -987,39 +982,11 @@ impl<'a> Compiler<'a> {
         // Each constant has its best rule, but one of them can be better than this one for all
         // constants. If the search gives up, all of them are still right.
         if rules.len() > 1 {
-            let (_, constants) = self.program(index, &[])?;
-            let own = Match {
-                constants: own_constants(&constants),
-                ..Match::default()
-            };
-            let examples = path.examples();
-            let examples = examples.filter(|example| self.holds(&own, Some(index), example));
-            let examples = examples.take(MAX_EXAMPLES_FOR_WARNING);
-            let examples = examples.filter_map(|example| with_values(&tree, example).ok());
-            let examples: Vec<_> = examples.map(Rc::new).collect();
-            // Whether the best way for one of the examples starts with another rule. Then this
-            // rule is not the best for all constants, and the long search would say the same: of
-            // two ways that cost the same, both take the one whose rule is first in the file
-            // (`Way::position`). Without a way or an answer, an example says nothing. Each search
-            // has the limit of a whole warning, and its steps do not count for the warning.
-            let is_beaten = |is_used: &[bool], rule| {
-                examples.iter().any(|known| {
-                    let mut left = MAX_STEPS_FOR_WARNING;
-                    let is_other = |first: &Option<usize>| first.is_some_and(|first| first != rule);
-                    match best(&mut left, is_used, known, everything(0)) {
-                        Ok(Some(first)) => !first.is_empty() && first.iter().all(is_other),
-                        Ok(None) | Err(_) => false,
-                    }
-                })
-            };
             for rule in rules.clone() {
                 let is_other = |other| other != rule && rules.contains(&other);
                 let used = is_used.iter().enumerate();
                 let used: Vec<_> = used.map(|(at, is)| *is && !is_other(at)).collect();
-                if !self.asks_everything && is_beaten(&used, rule) {
-                    continue;
-                }
-                if best(&mut left, &used, &tree, path.clone())? == Some([Some(rule)].into()) {
+                if best(&used, &tree, path.clone())? == Some([Some(rule)].into()) {
                     rules = vec![rule];
                     break;
                 }
