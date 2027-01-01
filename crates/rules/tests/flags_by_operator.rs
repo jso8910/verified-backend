@@ -232,71 +232,53 @@ fn a_wrong_list_matters_in_rules_that_stay_together() {
 /// flag altogether.
 #[test]
 fn a_reader_can_write_the_flag_or_be_missing_in_the_list() {
-    let arm = (isa_arm::machine(), isa_arm::abi::aapcs32());
     let sum = "(add $a $b)";
     let plus_one = "(add (add $a $b) 1)";
     let compare = "CMP_R rn=$a rm=$a";
-    // The first rule of each line is right, and the second is wrong.
-    for (toy, form, operands, flag, [first, second]) in [
-        (
-            &lanai(),
-            "ADDC_R",
-            "rs1=$a rs2=$b",
-            "sr_c",
-            [(plus_one, SET), (sum, SET)],
-        ),
-        (
-            &lanai(),
-            "ADDCS_R",
-            "rs1=$a rs2=$b",
-            "sr_c",
-            [(plus_one, SET), (sum, SET)],
-        ),
-        (
-            &lanai(),
-            "ADDCS_R",
-            "rs1=$a rs2=$b",
-            "sr_c",
-            [(sum, CLEAR), (plus_one, CLEAR)],
-        ),
-        (
-            &arm,
-            "ADC_R",
-            "rn=$a rm=$b",
-            "cpsr_c",
-            [(plus_one, compare), (sum, compare)],
-        ),
-        (
-            &arm,
-            "ADCS_R",
-            "rn=$a rm=$b",
-            "cpsr_c",
-            [(plus_one, compare), (sum, compare)],
-        ),
+    // The instruction before each reader, and the right and the wrong pattern for both.
+    let on_lanai = [
+        ("ADDC_R", SET, plus_one, sum),
+        ("ADDCS_R", SET, plus_one, sum),
+        ("ADDCS_R", CLEAR, sum, plus_one),
+    ];
+    let on_arm = ["ADC_R", "ADCS_R"].map(|form| (form, compare, plus_one, sum));
+    let arm = (isa_arm::machine(), isa_arm::abi::aapcs32());
+    for (toy, rules, operands, flag) in [
+        (lanai(), &on_lanai[..], "rs1=$a rs2=$b", "sr_c"),
+        (arm, &on_arm[..], "rn=$a rm=$b", "cpsr_c"),
     ] {
-        let rule = |(pattern, setter)| {
+        let rule = |pattern, setter, form| {
             format!("select add\n {pattern}\n {setter}\n {form} {operands} rd=$dst")
         };
-        let right = TargetModel::derive(&toy.0, &toy.1).unwrap();
-        passes(&right, &rule(first));
         // A normal mistake is not the list's, also if the list is wrong.
-        let is_normal = |model: &TargetModel| {
-            let reason = reason(model, &rule(second));
+        let is_normal = |model: &TargetModel, text: &str| {
+            let reason = reason(model, text);
             assert!(!reason.contains(BLAME), "{reason}");
         };
-        is_normal(&right);
-        let read = format!("instruction 2, `{form}`, reads `{flag}`.");
+        // It takes seconds to derive one, so all rules use the same two.
+        let right = TargetModel::derive(&toy.0, &toy.1).unwrap();
+        for (form, setter, pattern, other) in rules {
+            passes(&right, &rule(pattern, setter, form));
+            is_normal(&right, &rule(other, setter, form));
+        }
+        let mut wrong = TargetModel::derive(&toy.0, &toy.1).unwrap();
         for is_missing in [false, true] {
-            let mut wrong = TargetModel::derive(&toy.0, &toy.1).unwrap();
             for facts in &mut wrong.instructions {
-                let flags = facts.implicit.iter_mut().filter(|(r, _)| is_flag(*r));
-                flags.for_each(|(_, access)| access.read = false);
-                let is_left =
-                    |r, access: Access| !is_flag(r) || !is_missing || access != Access::default();
-                facts.implicit.retain(|(r, access)| is_left(*r, *access));
+                for (_, access) in facts.implicit.iter_mut().filter(|(r, _)| is_flag(*r)) {
+                    access.read = false;
+                }
+                if is_missing {
+                    let is_empty = |access: &Access| *access == Access::default();
+                    facts
+                        .implicit
+                        .retain(|(r, access)| !is_flag(*r) || !is_empty(access));
+                }
             }
-            prover_blames_the_list(&wrong, &rule(first), &read);
-            is_normal(&wrong);
+            for (form, setter, pattern, other) in rules {
+                let read = format!("instruction 2, `{form}`, reads `{flag}`.");
+                prover_blames_the_list(&wrong, &rule(pattern, setter, form), &read);
+                is_normal(&wrong, &rule(other, setter, form));
+            }
         }
     }
 }
