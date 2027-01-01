@@ -488,4 +488,50 @@ mod tests {
             assert_eq!(reason, expected);
         }
     }
+
+    /// Calls `test` with `sub`, which is wrong, `add`, and two instructions that cost
+    /// more than `add`, all for `(add $a $b)` on toymin.
+    fn with_rules_for_add(test: impl Fn(&TargetModel, Rule, Rule, Rule)) {
+        let (machine, abi) = (toymin::machine(), toymin::abi());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let rule = |steps: &str| {
+            let text = format!("select it\n (add $a $b)\n {steps}");
+            RuleSet::parse(&model, &text).unwrap().rules.remove(0)
+        };
+        let wrong = rule("SUB rd=$dst ra=$a rb=$b");
+        let right = rule("ADD rd=$dst ra=$a rb=$b");
+        let longer = rule("ADD rd=$t1 ra=$a rb=$b\n ADDI rd=$dst ra=$t1 imm=0");
+        test(&model, wrong, right, longer);
+    }
+
+    /// Better candidates can still follow, so its turn comes only with the last part.
+    #[test]
+    fn known_rule_behind_the_first_part() {
+        with_rules_for_add(|model, wrong, _, known| {
+            let mut judging = Judging::new(vec![known.clone()], Duration::ZERO);
+            judging.go_on(model, &[wrong], true, LIMIT.into()).unwrap();
+            assert!(judging.judged.proved.is_empty() && judging.is_open());
+            judging.go_on(model, &[], false, LIMIT.into()).unwrap();
+            assert_eq!(judging.judged.proved, [known]);
+        });
+    }
+
+    /// If the first part has used up the time, the second one starts no proof.
+    #[test]
+    fn time_counts_over_parts() {
+        with_rules_for_add(|model, wrong, right, _| {
+            let limits = Limits::from(LIMIT);
+            let mut judging = Judging::default();
+            judging.go_on(model, &[wrong], true, limits).unwrap();
+            judging.judged.used = limits.pattern;
+            judging.go_on(model, &[right], false, limits).unwrap();
+            let judged = &judging.judged;
+            let counts = (
+                judged.questions,
+                judged.proved.len(),
+                judged.undecided.len(),
+            );
+            assert_eq!(counts, (0, 0, 1));
+        });
+    }
 }
