@@ -48,9 +48,14 @@ echo $$ >"$seen/id"
 # What it prints when it is interrupted. The trap is here because a shell without one can
 # miss a signal that comes while it waits for another program.
 last=
-# A shell can write each line on its own, and the runner can kill it in between. `cat` writes all
-# of them at once.
-trap '[ -z "$last" ] || printf "%s\n" "$last" | cat; exit 130' INT
+# A shell writes each line on its own, and the runner could kill it in between. `cat` writes what
+# it reads at once, and a here-document gives it all lines together. A pipe would not.
+say_last() {
+    cat <<END
+$last
+END
+}
+trap '[ -z "$last" ] || say_last; exit 130' INT
 
 # Waits without an end.
 hang() {

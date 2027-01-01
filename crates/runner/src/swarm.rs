@@ -39,6 +39,10 @@ pub const TICK: Duration = Duration::from_millis(50);
 /// it waits for the disk, and an answer can come in thousands of parts.
 const LOG_ESTIMATES: Duration = Duration::from_secs(1);
 
+/// How many messages of a process that nobody could read the log names, if the count of its
+/// tokens may be too low.
+const MAX_UNREAD: usize = 10;
+
 /// What the agents need of a run.
 ///
 /// The swarm calls `record_runner` and `wrong_program` while it holds its own lock. So nobody
@@ -594,6 +598,7 @@ impl<'a, R: Record> Swarm<'a, R> {
             longest_silence: agent.silence,
             ended: None,
             unread: vec![],
+            more_unread: 0,
         };
         // Why it was asked to stop, and until when it can do so by itself.
         let mut stopping: Option<(Result<End, Stop>, Instant)> = None;
@@ -1049,8 +1054,11 @@ struct Watcher<'a, R: Record> {
     last_message: Instant,
     longest_silence: u64,
     ended: Option<Ended>,
-    /// Why nobody could read a message, or count its tokens.
+    /// Why nobody could read a message, or count its tokens. Only the first [`MAX_UNREAD`]: a
+    /// process can print such lines without an end.
     unread: Vec<String>,
+    /// How many more there were.
+    more_unread: usize,
 }
 
 impl<R: Record> Watcher<'_, R> {
@@ -1062,11 +1070,18 @@ impl<R: Record> Watcher<'_, R> {
         result
     }
 
+    fn add_unread(&mut self, error: &str) {
+        match self.unread.len() < MAX_UNREAD {
+            true => self.unread.push(error.into()),
+            false => self.more_unread += 1,
+        }
+    }
+
     fn read_message(&mut self, line: &str) -> Result<Option<End>, Stop> {
         let message = match messages::parse(line) {
             Ok(message) => message,
             Err(error) => {
-                self.unread.push(error.clone());
+                self.add_unread(&error);
                 return Ok(Some(End::Failed(error)));
             }
         };
@@ -1077,7 +1092,7 @@ impl<R: Record> Watcher<'_, R> {
             self.swarm.record(RunnerEvent::Message { agent, message })?;
         }
         if let Err(Problem::Unreadable(error) | Problem::Uncounted(error)) = &read {
-            self.unread.push(error.clone());
+            self.add_unread(error);
         }
         let message = match read {
             Ok(message) => message,
@@ -1252,6 +1267,9 @@ impl<R: Record> Watcher<'_, R> {
     /// knows how much is missing.
     fn record_uncertain(&self, has_read_all: bool) -> Result<(), Stop> {
         let mut why = self.unread.clone();
+        if self.more_unread > 0 {
+            why.push(format!("{} more messages like these", self.more_unread));
+        }
         if !self.counter.is_exact() {
             why.push("an answer broke off before its exact output arrived".into());
         }
