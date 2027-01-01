@@ -1948,7 +1948,8 @@ mod tests {
     }
 
     /// Makes the list, and again with a solver that is also asked what a path knows already. It
-    /// must agree, and nothing in the list may change. Returns how many questions both had.
+    /// must agree, and nothing in the list may change. It also proves each fact again. Returns how
+    /// many questions both had, without these proofs.
     fn compare_facts(model: &TargetModel, rules: &RuleSet) -> [usize; 2] {
         let isa = &model.machine.name;
         let [known, asked] = [(); 2].map(|()| KnownCases::new(model));
@@ -1970,6 +1971,33 @@ mod tests {
             println!("{}: {known} questions, not {asked}", model.machine.name);
             assert!(known <= asked);
         });
+    }
+
+    /// The search joins the parts of a path again if nothing differs between them. What holds for
+    /// one part is no fact of the joined path.
+    #[test]
+    fn facts_of_a_part_are_not_kept_for_the_joined_path() {
+        let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let low = "(c & 0xffff) == 0x4321";
+        let conditions = [
+            &format!("{low} && c < 0x700"),
+            low,
+            "(c & 0xffff) != 0x4321",
+        ];
+        let text = conditions.iter().enumerate().map(|(index, condition)| {
+            format!(
+                "select value{index}\n  (value #c)\n  if {condition}\n  \
+                 LUI rd=$h imm=zext(c >> 16, 16)\n  ORI rd=$dst ra=$h imm=c & 0xffff\n"
+            )
+        });
+        let text = text.collect::<Vec<_>>().join("\n");
+        let mut rules = RuleSet::parse(&model, &text).unwrap();
+        // The others for constants would hide these.
+        let others = hand_written_rules(&model).rules.into_iter();
+        let others = others.filter(|rule| !rule.name.contains("constant"));
+        rules.rules.extend(others);
+        compare_facts(&model, &rules);
     }
 
     /// A condition on these constants. They are from a short list, so the conditions of several

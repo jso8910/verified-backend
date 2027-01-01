@@ -119,8 +119,12 @@ pub struct Solver<'a> {
     numbers: RefCell<HashMap<Kept, u32>>,
     /// See [`Solver::failure`].
     failure: RefCell<Option<Failure>>,
-    /// For a test: asks also where [`Path::facts`] has the answer, and compares both.
+    /// For a test: asks also where [`Path::facts`] has the answer, and compares both. Then it
+    /// proves all facts of the path, see [`Solver::audit`].
     checks_facts: bool,
+    /// See [`Solver::audit`].
+    #[cfg(test)]
+    proved: RefCell<HashSet<(Vec<Kept>, Kept)>>,
 }
 
 /// Why a question has no answer.
@@ -190,6 +194,8 @@ impl<'a> Solver<'a> {
             numbers: RefCell::default(),
             failure: RefCell::default(),
             checks_facts: false,
+            #[cfg(test)]
+            proved: RefCell::default(),
         }
     }
 
@@ -331,12 +337,48 @@ impl<'a> Solver<'a> {
                 facts,
             }))
         };
-        match (part(yes, true)?, part(no, false)?) {
+        let parts = (part(yes, true)?, part(no, false)?);
+        #[cfg(test)]
+        if self.checks_facts {
+            self.audit(&path, question)?;
+        }
+        match parts {
             // Without the condition, which says nothing new. But now it is a fact.
             (Some(Path { facts, .. }), None) => Ok([Some(Path { facts, ..path }), None]),
             (None, Some(Path { facts, .. })) => Ok([None, Some(Path { facts, ..path })]),
             parts => Ok(parts.into()),
         }
+    }
+
+    /// Proves each fact of a path again from the conditions of the path, also if no question is
+    /// about it. This uses no answer from [`KnownCases`], and does not count as a question.
+    #[cfg(test)]
+    fn audit(&self, path: &Path, question: &str) -> Result<(), String> {
+        let known: Vec<Expr> = path
+            .conditions
+            .iter()
+            .map(|kept| (*kept.0).clone())
+            .collect();
+        for fact in path.facts.iter() {
+            let key = (path.conditions.clone(), fact.clone());
+            if path.conditions.contains(fact) || !self.proved.borrow_mut().insert(key) {
+                continue;
+            }
+            let claim = Claim {
+                definitions: &[],
+                assumptions: &known,
+                conclusion: &fact.0,
+                data_endianness: Endianness::Little,
+            };
+            let answer = claim.check(Duration::from_secs(60));
+            if !matches!(answer, Ok(Answer::AlwaysTrue)) {
+                return Err(self.fail(Failure {
+                    error: format!("{question}: a fact does not follow from its path: {answer:?}"),
+                    is_late: false,
+                }));
+            }
+        }
+        Ok(())
     }
 
     /// The names of the constants in an expression.
@@ -693,7 +735,8 @@ mod tests {
         }
     }
 
-    /// The tests that compare facts with the solver would notice a wrong one.
+    /// The tests that compare facts with the solver would notice a wrong one, if a question is
+    /// about it and if none is.
     #[test]
     fn a_wrong_fact_is_noticed_if_it_is_checked() {
         let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
@@ -702,14 +745,25 @@ mod tests {
             let mut solver = Solver::new(KnownCases::new(&model));
             solver.checks_facts = checks_facts;
             let unknown = unknowns(1)[&name(0)].clone();
-            let condition = solver.condition(equal(unknown, constant(0x1234567, 32)));
+            let condition = equal(unknown.clone(), constant(0x1234567, 32));
+            let condition = solver.condition(condition);
             let mut path = everything(1);
             // As if it came from another path.
             path.facts = Rc::new(HashSet::from([condition.fails.clone()]));
             let holds = |example: &Constants| example[&name(0)] == 0x1234567;
-            let parts = solver.split(path, &condition, holds, "a test");
-            assert_eq!(parts.is_err(), checks_facts);
-            assert_eq!(solver.failure().is_some(), checks_facts);
+            let failure = || solver.failure().map(|failure| failure.error);
+            let parts = solver.split(path.clone(), &condition, holds, "a test");
+            assert_eq!(parts.err(), failure());
+            assert_eq!(failure().is_some(), checks_facts);
+            assert!(failure().is_none_or(|error| error.ends_with("is no value of this path")));
+
+            solver.failure.take();
+            let below = unsigned_less_than(unknown, constant(0x2000000, 32));
+            let small = |example: &Constants| (example[&name(0)] as u32) < 0x2000000;
+            let parts = solver.split(path, &solver.condition(below), small, "a test");
+            assert_eq!(parts.err(), failure());
+            assert_eq!(failure().is_some(), checks_facts);
+            assert!(failure().is_none_or(|error| error.contains("does not follow from its path")));
         }
     }
 
