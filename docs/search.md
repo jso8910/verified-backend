@@ -221,8 +221,9 @@ Measured on 30 December 2026 in a release build, with 60 seconds for each proof.
 | toymixed | 208 s | 196 s | -6% |
 | Lanai | 383 s | 391 s | 2% |
 | OpenRISC | 584 s | 598 s | 3% |
+| ARM, two runs each on 1 January 2027 | 2,879 and 2,924 s | 3,030 and 2,945 s | 5% and 1% |
 
-ARM is not measured yet, so its row in the table above is from before too. Besides Lanai's `sext8`, the new rules are for one instruction. Nearly all are for one constant, such as `mul` by 1024 as a shift by 10. The RV32IM and toy rules did not change, except for one constant that the solver chooses for toymixed's `fshl`. The new version alone gave both of these constants, in two runs on different computers.
+On ARM, both versions find the same 2,858 rules. One run of the new version proved one more for `mul` by a constant, because how far these proofs come in their time depends on the computer. ARM's row in the table above is from before this change. Besides Lanai's `sext8`, the new rules are for one instruction. Nearly all are for one constant, such as `mul` by 1024 as a shift by 10. The rules of RV32IM and the toy ISAs did not change, except for one constant that the solver chooses for toymixed's `fshl`. The new version alone gave both of these constants, in two runs on different computers.
 
 **What the new rules for one constant cost on Lanai** ([Q477](decisions.md#the-search-inside-a-run)). Measured on 1 January 2027 on a server where 22 to 119 threads were running, with the 766 rules of `rules/lanai/stage4-lanai`, and with the 113 new ones for one constant added. All in one job, three times each and in alternating order. Times are medians of processor time in seconds, with the smallest and largest. Tool and LLVM were release builds.
 
