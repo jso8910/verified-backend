@@ -50,10 +50,12 @@ Before any rule is applied, LLVM's general passes choose between programs that d
 | `getNumberOfRegisters` | How many registers the allocator may use. For vectors, it is LLVM's default and not 0, because LLVM's pass VectorCombine would then leave vectors in some C programs, which [are refused](unsupported.md). |
 
 - **The prover's solver checks what an instruction does,** for all registers that the allocator may use. An instruction counts only if its description is complete and it has no other effect than a result, flags or one access. So one that also changes the address does not count.
+- **Known gap: an instruction that reads a flag for any of its operators does not count,** also not for its other operators. On Lanai, these are all loads and stores that add two registers, because they can also add the carry flag. The check of rules does not look at the operator either. It accepts them only after another instruction of the same rule that sets the flag, so such an address would cost one more instruction. Later, that check will look at the operator, and then this exception goes away.
 - **Short instructions can only name a part of the registers.** They count if their operands can name at least half of those that the allocator may use. If all were needed, an ISA such as toyshort, whose operands name 8 of 9, would have no offsets at all.
 - **Loads that extend the sign count together with those that do not.** On ARM, a load of a signed byte reaches 255 bytes and one of an unsigned byte 4095. The answer is 4095.
 - **The rules play no role.** LLVM can choose an address for which a rule is missing. Then the program needs one more instruction.
-- **A wrong answer makes slower code, and not wrong code.** So no proof depends on them.
+- **A register alone is always a legal address,** for every type and whatever the instructions can do. LLVM's passes CodeGenPrepare and LoopStrengthReduce rely on this. With another answer they stop with an error, or make a wrong program if LLVM is built without assertions.
+- **All other wrong answers make slower code, and not wrong code.** So no proof depends on them.
 
 Two choices for loops are the same for every ISA: `isLSRCostLess` prefers fewer instructions, and only then fewer registers. And LLVM's pass LoopTermFold is on. It removes the counter of a loop that also counts something else, such as an address, and compares that with its last value.
 
@@ -99,6 +101,7 @@ All of the generator and its templates. They are tested, not proved. An error wh
 | `scripts/e2e.sh ISA mc`, `loops_without_counter` | That a small loop in C has no counter of its own |
 | `scripts/e2e.sh ISA mc`, `merged_variables` | Which variables are merged and which are not, just inside and just outside of the largest size, and programs with them in two files |
 | `scripts/e2e.sh ISA mc`, `promoted_calculations` | That LLVM promotes some functions, and programs with numbers that overflow, have a sign or count |
+| `scripts/e2e.sh ISA mc`, `plain_addresses` | That types which need accesses at many offsets compile, also if LLVM hears that there are no offsets |
 | `cargo test -p cli` | That generating twice changes no file, and how rule files are treated |
 | `scripts/compare-trial.sh OUT` | A compiler for trials gives byte for byte the same assembly as the final one, for sets of rules in another order, with fewer and with more rules, also with a new pseudo-instruction. It refuses wrong libraries. |
 | `scripts/e2e.sh ISA mc` | The built target. See [testing](testing.md). |

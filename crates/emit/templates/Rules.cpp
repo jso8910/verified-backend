@@ -97,6 +97,10 @@ cl::opt<unsigned, true>
 cl::opt<unsigned, true>
     TestReach("@NAME@-test-reach", cl::Hidden, cl::location(Conditions.Reach),
               cl::desc("How many bytes jumps and branches reach at most"));
+cl::opt<bool, true>
+    TestNoOffsets("@NAME@-test-no-offsets", cl::Hidden,
+                  cl::location(Conditions.NoOffsets),
+                  cl::desc("Tell LLVM that addresses have no offsets"));
 
 /// How many random choices can be inside one another. After that, the cost decides.
 /// Nothing is remembered for random ones, so more of them would take long.

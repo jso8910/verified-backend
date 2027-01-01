@@ -217,6 +217,14 @@ The tool does not compare the costs of `rewrite` rules yet
 
 The tool cannot yet show how often the benchmark uses a rule
 
+### more rules
+
+These are not all rules that fit, and a complete list can be too long for your conversation. So first call this again with a `pattern`, or with a narrower one, such as `(add _ #_)`. Only if that is not enough, call this again with `{{name}}` as `after`, and leave the other arguments as they are: this shows the next rules. The tool cannot yet show how often the benchmark uses a rule
+
+### no rule to go on
+
+there is no accepted rule `{{name}}` now. Use the name of the rule that came before it in the list, or call this again without `after`
+
 ### no submission
 
 you have no submission {{number}}

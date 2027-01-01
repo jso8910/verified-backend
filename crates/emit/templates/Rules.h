@@ -462,6 +462,8 @@ struct TestConditions {
   /// How many bytes jumps and branches reach at most. If this is less than some
   /// jumps around a jump need, the compiler does not end.
   unsigned Reach = 0;
+  /// LLVM hears that no load or store can add a number to its address.
+  bool NoOffsets = false;
 };
 const TestConditions &testConditions();
 

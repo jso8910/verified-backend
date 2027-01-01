@@ -235,6 +235,7 @@ The normal compiler always takes [the cheapest way](instruction-selection.md#app
 | `-test-registers=N` | Only N registers can have values. Without optimization, this only limits the registers for our own code after register allocation. |
 | `-test-frame-bytes=N` | Each stack frame is N bytes larger. A function without a frame gets none. |
 | `-test-reach=N` | Jumps and branches reach at most N bytes. |
+| `-test-no-offsets` | LLVM hears that no load or store can add a number to its address. The mixes do not use it. |
 | `-test-used-rules=FILE` | Appends the name of each rule that the compiler uses. |
 
 Five more options are for the [combining rules](instruction-selection.md). `PASS` is `PreLegalizer` or `PostLegalizer`. The mixes use only `-test-combines`, and the errors at the limits. The tests `combining_steps`, `applied_combines` and `real_costs_of_steps` use the others:

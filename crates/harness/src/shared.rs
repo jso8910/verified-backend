@@ -94,6 +94,9 @@ pub struct Settings {
     /// How long the earlier submissions can be that `work_list` shows for an entry, and
     /// the new versions of rules that a refusal shows.
     pub shown_characters: usize,
+    /// How long the list of accepted rules can be that `list_rules` shows. With thousands of
+    /// rules, a longer one fills half of a conversation with Haiku. The number is a guess.
+    pub listed_characters: usize,
     /// How long the list of rules can be that an agent gets because the ones before it have
     /// only checked them (Q500), as it is shown. The number is a guess.
     pub checked_characters: usize,
@@ -126,6 +129,7 @@ impl Settings {
             full_matches: 20,
             call_bytes: 128 << 10,
             shown_characters: 100_000,
+            listed_characters: 30_000,
             checked_characters: 10_000,
             submission_bytes: 64 << 10,
             submission_rules: 50,
@@ -406,7 +410,7 @@ impl<'m, H: Harness<'m>> Shared<'m, H> {
                 proofs.as_deref(),
             ));
         }
-        let mut answers = Answers::read(model, &lines);
+        let mut answers = others.read_another(model, &lines);
         answers.extend(others);
         let rules = Rules::restore(model, &lines, &mut answers, &settings);
         let (rules, questions) = rules.map_err(|why| {

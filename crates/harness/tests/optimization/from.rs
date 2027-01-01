@@ -70,7 +70,7 @@ fn submitted(folder: &Path, name: &str) -> u64 {
 
 #[test]
 fn starts_with_what_a_stopped_one_accepted() {
-    let test = Test::new("from");
+    let test = Test::with_all_rules("from");
     let run = test.start();
     let proofs = steps("double", TRUE);
     measured_in_steps(&run, "a", DOUBLE, json!([]), Some(&proofs));
@@ -131,7 +131,7 @@ fn starts_with_what_a_stopped_one_accepted() {
 
 #[test]
 fn starts_only_from_a_right_and_stopped_one() {
-    let test = Test::new("from-wrong");
+    let test = Test::with_all_rules("from-wrong");
     let error = error_after(&test, NAME, NAME);
     assert!(error.contains("from itself"), "{error}");
     let error = error_after(&test, NAME, "next");
@@ -258,7 +258,7 @@ fn contradicted(log: &Path) -> Vec<String> {
 #[test]
 fn the_run_hears_of_a_contradiction() {
     for from in [None, Some(NAME)] {
-        let test = Test::new(&format!("from-contradicted-{}", from.is_some()));
+        let test = Test::with_all_rules(&format!("from-contradicted-{}", from.is_some()));
         let proofs = copy_files(&test);
         let of_run = test.folder.join(RUN).join("log.jsonl");
         let start = |name| match from {
@@ -290,7 +290,7 @@ fn the_run_hears_of_a_contradiction() {
 /// The rule is from an optimization before the one that is the start.
 #[test]
 fn an_earlier_optimization_hears_of_a_contradiction() {
-    let test = Test::new("from-contradicted-earlier");
+    let test = Test::with_all_rules("from-contradicted-earlier");
     let run = test.start();
     measured(&run, "a", DOUBLE, json!([]));
     accept(&run, "a", 1).unwrap();
@@ -344,7 +344,7 @@ fn an_earlier_optimization_hears_of_a_contradiction() {
 #[test]
 fn the_run_hears_of_another_answer_about_a_rule_that_was_replaced() {
     for case in ["at a start", "at --continue", "only in the log"] {
-        let test = Test::new(&format!("contradicted-{}", case.replace(' ', "-")));
+        let test = Test::with_all_rules(&format!("contradicted-{}", case.replace(' ', "-")));
         let proofs = copy_files(&test);
         let run = test.start();
         let add = text_of(&first_line(&test.folder, NAME), "add");
@@ -416,7 +416,7 @@ fn the_run_hears_of_another_answer_about_a_rule_that_was_replaced() {
 /// The run is made again under the same name with another rule, or a rule is from nowhere.
 #[test]
 fn every_rule_must_be_where_it_is_from() {
-    let test = Test::new("from-origins");
+    let test = Test::with_all_rules("from-origins");
     let run = test.start();
     measured(&run, "a", DOUBLE, json!([]));
     accept(&run, "a", 1).unwrap();
@@ -465,7 +465,7 @@ fn process_that_locks_a_log() {
 /// Q317, at `--continue`: the run hears of it, also if this was not possible at first.
 #[test]
 fn the_run_hears_of_a_contradiction_at_continue() {
-    let test = Test::new("continue-contradicted");
+    let test = Test::with_all_rules("continue-contradicted");
     let proofs = copy_files(&test);
     drop(test.start());
     let own = log_of(&test.folder, NAME);
@@ -526,7 +526,7 @@ fn the_run_hears_of_a_contradiction_at_continue() {
 /// start completes the others, whichever it is, and before anything else can refuse.
 #[test]
 fn the_next_start_completes_what_a_stop_has_left_out() {
-    let mut test = Test::new("contradicted-between");
+    let mut test = Test::with_all_rules("contradicted-between");
     let proofs = copy_files(&test);
     let run = test.start();
     measured(&run, "a", DOUBLE, json!([]));
@@ -597,7 +597,7 @@ fn the_next_start_completes_what_a_stop_has_left_out() {
 /// Q475: RUN has heard of a contradiction since, about any of its rules.
 #[test]
 fn no_optimization_continues_after_the_run_was_contradicted() {
-    let test = Test::new("contradicted-run");
+    let test = Test::with_all_rules("contradicted-run");
     let proofs = copy_files(&test);
     drop(test.start());
     let own = log_of(&test.folder, NAME);
@@ -622,7 +622,7 @@ fn no_optimization_continues_after_the_run_was_contradicted() {
 /// program leaves that was killed is no reason.
 #[test]
 fn no_start_beside_a_damaged_log() {
-    let test = Test::new("contradicted-unreadable");
+    let test = Test::with_all_rules("contradicted-unreadable");
     drop(test.start());
     let log = log_of(&test.folder, NAME);
     let right = fs::read_to_string(&log).unwrap();
@@ -647,7 +647,7 @@ fn no_start_beside_a_damaged_log() {
 /// Nobody knows what is in it either.
 #[test]
 fn no_start_beside_a_folder_that_nobody_may_open() {
-    let test = Test::new("contradicted-no-permission");
+    let test = Test::with_all_rules("contradicted-no-permission");
     drop(test.start());
     let folder = test.folder.join(RUN).join(NAME);
     let allow = |mode| fs::set_permissions(&folder, Permissions::from_mode(mode)).unwrap();
@@ -670,7 +670,7 @@ fn no_start_beside_a_folder_that_nobody_may_open() {
 /// Nobody can read the rules with another ISA, so this says nothing about a contradiction.
 #[test]
 fn another_isa_is_no_contradiction() {
-    let test = Test::new("contradicted-isa");
+    let test = Test::with_all_rules("contradicted-isa");
     drop(test.start());
     let (other, options) = (model("toyflags"), || test.options.clone());
     let new = try_start(other, &test.folder, (RUN, "new"), options());

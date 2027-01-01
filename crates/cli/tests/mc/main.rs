@@ -79,6 +79,7 @@ checks! {
     loops_without_counter: |t| codegen::check_loop(t.tools);
     merged_variables: |t| passes::check_merged(t.isa, t.model, t.tools);
     promoted_calculations: |t| passes::check_promoted(t.isa, t.model, t.tools);
+    plain_addresses: |t| codegen::check_plain_addresses(t.tools);
     unsupported_features: |t| codegen::check_unsupported(t.model, t.tools);
     refused_features: |t| refused::check(t.model, t.tools);
     many_long_jumps: |t| refused::check_many_long_jumps(t.isa, t.tools);

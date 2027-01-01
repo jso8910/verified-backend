@@ -240,6 +240,19 @@ mod tests {
         assert_eq!(asked(&[ADD, SMALL, NARROW], &["narrow"], &[WIDE]), [""; 0]);
     }
 
+    /// Each comparison is about the rule that it names, and not about the other one with its name.
+    #[test]
+    fn a_replacement_with_the_same_name_has_its_own_cost() {
+        let slow = "select add\n(add $a $b)\nMOV rd=$t ra=$a\nADD rd=$dst ra=$t rb=$b";
+        let worse = asked(&[ADD], &["add"], &[slow]);
+        let [removed, new] = &worse[..] else {
+            panic!("{worse:?}");
+        };
+        assert!(removed.starts_with("Without `add`"), "{worse:?}");
+        assert!(new.starts_with("`add` is new"), "{worse:?}");
+        assert_eq!(asked(&[slow], &["add"], &[ADD]), [""; 0]);
+    }
+
     /// Q553, also if one of them replaces an old rule with the same name.
     #[test]
     fn one_of_two_new_rules_is_enough() {

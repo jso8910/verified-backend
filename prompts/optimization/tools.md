@@ -32,6 +32,10 @@ Shows the accepted rules of your area, with their numbers and costs, such as `5 
 
 Only rules whose left side fits this, with `_` for any value and `#_` for any constant, such as `(add _ _)`.
 
+### list_rules.after
+
+Only the rules that come after the one with this name. If an answer does not show all rules, its note says which name shows the next ones.
+
 ### list_rules.others
 
 Also show the accepted rules outside of your area. Comments are only shown in rules that you have written yourself.
