@@ -413,6 +413,26 @@ mod tests {
         assert_eq!(ask(&[optional]), Answer::AlwaysTrue);
     }
 
+    /// The time of whole numbers for an earlier question does not count as theirs again. Then
+    /// bits would get more than their limit.
+    #[test]
+    fn bits_count_only_the_time_of_their_own_question() {
+        let nap = Duration::from_millis(100);
+        let budget = Budget {
+            second: |_, left| {
+                thread::sleep(Duration::from_millis(300));
+                let reason = Reason::TimeLimit(left);
+                Ok(Answer::Unknown(Unknown::Conclusion(reason)))
+            },
+            ..Budget::new(None, Duration::from_secs(600))
+        };
+        budget.bits(|_| left_for_whole_numbers(&budget));
+        let before = budget.times().bits.unwrap();
+        budget.bits(|_| thread::sleep(nap));
+        let took = budget.times().bits.unwrap() - before;
+        assert!(took >= nap, "{took:?}");
+    }
+
     /// So the questions after `half` have at least the other half.
     #[test]
     fn half_of_the_time_is_kept() {

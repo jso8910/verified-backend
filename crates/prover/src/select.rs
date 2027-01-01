@@ -1121,8 +1121,8 @@ mod tests {
     use isa_abi::Abi;
     use isa_spec::{
         instruction_semantics::{
-            Effect, Expr, Register, add, constant, derived_value, fixed_register, read_register,
-            read_register_field, register_field, zero_extend,
+            Effect, Expr, Register, add, constant, derived_value, fixed_register, not_expr,
+            read_register, read_register_field, register_field, zero_extend,
         },
         machine::Machine,
     };
@@ -1155,6 +1155,13 @@ mod tests {
     fn form(model: &TargetModel, name: &str) -> usize {
         let mut forms = model.syntax.forms.iter();
         forms.position(|form| form.form.name == name).unwrap()
+    }
+
+    /// A register of toymin.
+    fn named(name: &str) -> ArchitecturalRegister {
+        let abi = toy_isas::toymin::abi();
+        let mut roles = abi.registers.roles.iter();
+        roles.find(|role| role.name == name).unwrap().register
     }
 
     fn read(place: &Place) -> Operand {
@@ -1198,11 +1205,7 @@ mod tests {
 
         // What `add` does, and its operands.
         let [a, b, c, new] = ["a", "b", "c", "t"].map(|name| Place::Virtual(name.into()));
-        let fixed = Place::Fixed({
-            let abi = toy_isas::toymin::abi();
-            let mut roles = abi.registers.roles.iter();
-            roles.find(|role| role.name == "r5").unwrap().register
-        });
+        let fixed = Place::Fixed(named("r5"));
         let replace = |old: &Place, new: &Place| Operand::Register {
             input: Some(old.clone()),
             output: Some(new.clone()),
@@ -1264,19 +1267,20 @@ mod tests {
         }
     }
 
-    /// `$a + $b` with an `add` that also does `more`, and a rule for it.
+    /// `$a + $b` in `r5`, with an `add` that also does `more`.
     fn sum_and(more: Option<Effect>) -> (Machine, Abi) {
         let [ra, rb] = ["ra", "rb"].map(|field| read_register_field(field, 32));
         with_add([write("rd", add(ra, rb))].into_iter().chain(more).collect())
     }
 
+    /// The rule for it.
     fn sum(model: &TargetModel) -> Rule {
         let [a, b] = ["a", "b"].map(|name| read(&Place::Virtual(name.into())));
         let result = Operand::Register {
             input: None,
-            output: Some(Place::Virtual(RESULT.into())),
+            output: Some(Place::Fixed(named("r5"))),
         };
-        let pattern = "(add $a $b)\n ORI rd=$dst ra=$a imm=0";
+        let pattern = "(add $a $b) -> r5\n ORI rd=r5 ra=$a imm=0";
         rule_with_add(model, pattern, [result, a, b])
     }
 
@@ -1306,12 +1310,12 @@ mod tests {
     /// also without [`Run::writes`].
     #[test]
     fn registers_are_kept_without_a_list_of_writes() {
-        let r5 = Effect::write_register(fixed_register(Register(5), 4), constant(0, 32));
-        for (more, is_right) in [(None, true), (Some(r5), false)] {
+        let r6 = Effect::write_register(number(named("r6")), constant(0, 32));
+        for (more, is_right) in [(None, true), (Some(r6), false)] {
             let (machine, abi) = sum_and(more);
             let mut model = TargetModel::derive(&machine, &abi).unwrap();
             let add = form(&model, "ADD");
-            // Nobody knows that it writes `r5`.
+            // Now, nobody knows that it writes `r6`.
             assert_eq!(model.instructions[add].implicit.is_empty(), is_right);
             model.instructions[add].implicit.clear();
             let rule = sum(&model);
@@ -1334,11 +1338,36 @@ mod tests {
             let budget = Budget::new(None, LIMIT);
             let (nothing, defined) = (Calculated::default(), &pattern.has_result);
             match run.show(after, kept, nothing, defined, &budget) {
-                Ok(()) => assert!(is_right),
+                Ok(()) => assert!(is_right, "`r6` is not as before"),
                 Err(Failure::Wrong(example)) => {
-                    assert!(!is_right && example.contains("r5"), "{example}");
+                    assert!(!is_right, "{example}");
+                    assert!(example.contains("it changed r6"), "{example}");
                 }
                 Err(failure) => panic!("{}", failure.text()),
+            }
+        }
+    }
+
+    /// The compiler copies a register that never changes, and the copy has its value.
+    #[test]
+    fn a_copy_of_a_register_that_never_changes() {
+        let [rd, a, b] = ["rd", "rs1", "rs2"].map(|field| read_register_field(field, 32));
+        let is_written = not_expr(equal(register_field("rd"), constant(0, 5)));
+        let sum = add(rd, add(a, b));
+        let in_place = Effect::write_register_if(is_written, register_field("rd"), sum);
+        let riscv = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+        let (machine, abi) = with_effects(riscv, "xor", vec![in_place]);
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        for (pattern, is_right) in [("(add $a $b)", true), ("(add (add $a $b) 1)", false)] {
+            let text = format!("select copy\n {pattern}\n XOR rd=x0 -> $dst rs1=$a rs2=$b");
+            let rule = RuleSet::parse(&model, &text).unwrap().rules.remove(0);
+            match ask(&model, &rule) {
+                Ok(()) => assert!(is_right),
+                Err(failure) => assert!(
+                    !is_right && matches!(failure, Failure::Wrong(_)),
+                    "{}",
+                    failure.text()
+                ),
             }
         }
     }
