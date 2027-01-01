@@ -40,7 +40,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
   - **The first run on Lanai is done** (1 January 2027, 7:06 to 10:15), once, as [the designer ordered](#the-second-run-on-arm-and-the-first-on-lanai). 8 of 13 submissions were accepted, for 0.19% fewer cycles at `-O2`. No rule gave a wrong program, also not in GCC's tests. It was stopped once because of a check without an end, and continued. One choice between two instructions of equal cost is worth about 4%, see Q591. [The results](harnesses.md#the-fifth-real-run-lanai). It is called `first`, and must never be started from the beginning again. Both ordered runs are finished, and no other run is ordered.
   - **After the real runs,** marks of rules in the compiled code, more tests of the prover and a larger search are merged ([#167](https://github.com/jso8910/verified-backend/pull/167), 1 January 2027, 11:34). Measuring where the time of programs goes can continue now.
   - **Since then also merged:** a limit of 10 minutes for a check of a submission, and a warning that is checked before an agent gets it ([#168](https://github.com/jso8910/verified-backend/pull/168), 11:59), and faster tests of optimizations ([#165](https://github.com/jso8910/verified-backend/pull/165), 12:35). In work on 1 January, 12:40: rules that overwrite an operand count as worse (Q591), operators that read no flag (#163, reviewed) and faster checks of large sets of rules (#166, reviewed), which are merged together, final rules of optimization runs (#169, Q573 to Q577 and Q594, corrections after its review), a warning about rules for library calls and cycles in `compile` (Q592, Q581), and a second small trial with constants (Q588).
-  - **The version for [the nine runs](#the-nine-runs-that-compare-three-models) is merged** ([#175](https://github.com/jso8910/verified-backend/pull/175), 1 January 2027, 14:56). The designer has seen and approved all changed prompts. Starts with the fake client passed for all three models on `6b259f6`, which all nine runs use. The first run (Haiku) started at 15:04.
+  - **The version for [the nine runs](#the-nine-runs-that-compare-three-models) is merged** ([#175](https://github.com/jso8910/verified-backend/pull/175), 1 January 2027, 14:56). The designer has seen and approved all changed prompts. Starts with the fake client passed for all three models on `6b259f6`, which all nine runs use. The first run (Haiku) started at 15:04. [The results so far](harnesses.md#three-models-compared-on-rv32im) have one line for each finished run.
   - **Choosing by the cost of whole expressions [is merged](https://github.com/jso8910/verified-backend/pull/144)** (C1, 15:15): the compiler and the work list take the rules that need the fewest cycles together.
   - **The changes after the practice run are merged** ([#142](https://github.com/jso8910/verified-backend/pull/142), 14:35): fewer questions for the orchestrator, shorter answers, and the texts of Q415. Steps of a proof in the optimization harness [are merged](https://github.com/jso8910/verified-backend/pull/141) (13:06), and no prompt offers them yet.
   - **[The protected test](decisions.md#the-isa-that-nobody-used) of the unseen ISA** passes again, also on the server. There, an earlier version had failed at another line once. This was not repeated, and its reason is not known.
@@ -172,9 +172,9 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-Q619 and Q620 are open: two points from the review of #172. Nothing waits for them.
+No question is open. [The one measurement of the nine runs on the hidden half](decisions.md#test-programs) waits for the designer's own message after the ninth run.
 
-Q402 to Q532, Q534 to Q577 and Q579 to Q618 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q621.
+Q402 to Q532, Q534 to Q577 and Q579 to Q636 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q637.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
@@ -1411,6 +1411,19 @@ In the order in which the designer made them, since this work began:
   - Q613 b, Q614 a: [contradictions that another optimization finds](decisions.md#starting-and-continuing-an-optimization)
   - Q615 a, Q616 a, Q617 a, Q618 a: [where the time goes](decisions.md#harnesses-for-the-llm)
 - 1 January 2027, recorded at 14:21, from the designer in the coordinator's chat: "I have seen the changed prompts for the nine runs on RV32IM, and all six changes are fine, including the new sentence about warnings (text 2). You may start as soon as the other conditions of my order hold." So [the nine runs](#the-nine-runs-that-compare-three-models) wait only for the tests, the merge and a start with the fake client.
+- 1 January 2027, recorded at 16:00, passed on by vb-advisor ("ok all good." to "Should I tell vb-build to go with b for Q621 and Q624, and a for Q619, Q620, Q622, Q623 and Q625?"):
+  - Q619 a, Q620 a: [contradictions that another optimization finds](decisions.md#starting-and-continuing-an-optimization)
+  - Q621 b: [constants that are calculated again](decisions.md#undefined-values). Before answering, the designer heard what "moving" means: the load goes to the use, so it can end up inside a loop.
+  - Q622 a: [the search for circles](decisions.md#choosing-by-the-cost-of-whole-expressions). The designer heard that 3,000 steps missed 2 circles in the measurement and 10,000 none.
+  - Q623 a, Q624 b, Q625 a: [the rules of the new search on Lanai and ARM](decisions.md#rules-that-change-less)
+- 1 January 2027, recorded at 16:02, passed on by vb-advisor ("yes all good." to "Should I tell vb-build to go with a, so a rule can't change a flag that a function has to restore?"): Q626 a, [flags that a function must restore](decisions.md#details-of-proofs)
+- 1 January 2027, recorded at 16:05, passed on by vb-advisor ("yes" to "Should I ask vb-build to build the command for the hidden half now and prepare the exception as a question, without measuring or opening anything?"): [the command](decisions.md#test-programs) may be built with invented programs. Measuring, opening or reading anything of the hidden half is not approved.
+- 1 January 2027, recorded at 16:08, passed on by vb-advisor ("yes" to "Should I tell vb-build to go with a for Q627 to Q630, and suggest adding -O3 to the final correctness tests and -O1 and -O3 to the final comparison with LLVM?"):
+  - Q627 a to Q630 a: [the nine runs on the hidden half](decisions.md#test-programs), once. This does not start the measurement.
+  - [`-O3` in the final tests](decisions.md#test-programs), and [`-O1` and `-O3` in the final comparison](decisions.md#compared-with-other-compilers)
+- 1 January 2027, recorded at 16:29, passed on by vb-advisor ("all good" to "Should I tell vb-build to build the simpler version for the hidden half without opening the secret file, and to go with a for Q636?"):
+  - Q631 to Q635: [the command](decisions.md#test-programs) takes the hidden groups from the public lists and never opens the secret file. It measures only them (Q631 b). Q633 a, Q635 a. Q632 and Q634 have no purpose any more, and the coordinator starts the command instead of the designer (Q629). Nothing is measured before the designer's own message after the ninth run.
+  - Q636 a: a warning after `--continue`
 
 ## 5. Merged pull requests
 
