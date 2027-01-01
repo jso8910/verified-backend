@@ -172,9 +172,9 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-Q619 and Q620 are open: two points from the review of #172. Nothing waits for them. Q621 is open too: floating-point constants in Q610. The review of that change waits for it. Q622 is about the limit of steps in the search for circles, and Q623 to Q625 about how a finished run takes the rules of a new search.
+Q619 and Q620 are open: two points from the review of #172. Nothing waits for them. Q621 is open too: floating-point constants in Q610. The review of that change waits for it. Q622 is about the limit of steps in the search for circles, Q623 to Q625 about how a finished run takes the rules of a new search, and Q626 about flags that a function must restore.
 
-Q402 to Q532, Q534 to Q577 and Q579 to Q618 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q626.
+Q402 to Q532, Q534 to Q577 and Q579 to Q618 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q627.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 

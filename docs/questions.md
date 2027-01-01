@@ -6,7 +6,7 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-The next question is Q626.
+The next question is Q627.
 
 **Q621: may LLVM also move floating-point constants that are loaded from memory to their uses?** This is about Q610, calculating constants again. You chose the variant DFk, in which `Localizer` moves constants to their uses, "except those that are loaded from memory". But the trial only made this exception for whole numbers and addresses, not for floating-point constants. Nobody noticed this before you decided. So the numbers that you saw include moved floating-point constants, and the text that you approved says that they stay. Of the real ISAs, this matters only on ARM, because the others do not load constants.
 
@@ -94,3 +94,14 @@ What was measured: no call in our real rule sets needs more than 1,250 steps, an
 **Source:** the author's reading of the logs and the code. I have checked that the log of Lanai's first optimization names `value_sli.2` as searched again, and what Q569 to Q572 say. Whether ARM has such a rule is not checked.
 
 **Waits:** the last part of this change. It starts with the strict options where they exist (Q623 b, Q625 a), and with Q624 a. The nine runs do not wait.
+
+**Q626: may a rule change a flag that a function must restore?** [docs/rules.md](rules.md) says no, for registers and flags. But the rule check allows it for flags (`check_steps` in `crates/rules/src/check.rs`). **No rule and no run so far is affected:** RV32IM has no flags, and on ARM, OpenRISC, Lanai and all toy ISAs, every flag may change in a call. It would only matter for a new ISA with such a flag.
+
+- a) No: the check refuses it, as the document says. This is one line and a test.
+- b) Yes: the document changes. But first somebody has to show that the generated compiler saves such a flag at the start of a function and restores it at the end.
+
+**Recommended:** a, the stricter one. It costs nothing on today's ISAs.
+
+**Source:** an agent that writes tests found it. I have read the check, the document, the ABIs of the four real ISAs in `isa-spec`, and where the toy ISAs set this. Whether LLVM could save a flag is not checked.
+
+**Waits:** nothing.
