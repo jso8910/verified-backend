@@ -6120,13 +6120,13 @@ mod tests {
         assert_eq!(state_of(&run, 1), SubmissionState::WaitsForProof);
     }
 
-    /// Two rules for `a * 2`. Only the solver can find out that both apply only to it. Without
+    /// Two rules for `a << 1`, which LLVM leaves to the rules. Only the solver can find out that both apply only to it. Without
     /// temporary registers, so that each counts for the other (Q527).
     fn odd() -> String {
         let rule = |(name, condition): (&str, &str)| {
-            format!("select {name}\n  (mul $a #c)\n  if {condition}\n  ADD rd=$dst ra=$a rb=$a")
+            format!("select {name}\n  (shl $a #c)\n  if {condition}\n  ADD rd=$dst ra=$a rb=$a")
         };
-        [("one", "c * 3 == 6"), ("other", "c * 5 == 10")]
+        [("one", "c * 3 == 3"), ("other", "c * 5 == 5")]
             .map(rule)
             .join("\n\n")
     }
@@ -6134,7 +6134,7 @@ mod tests {
     /// The solver has no answer about rules that are accepted in the meantime.
     #[test]
     fn a_waiting_submission_is_not_refused_without_an_answer() {
-        let areas = |entries: &[&str]| vec![area(&[&["(add _ _)", "(mul _ _)"], entries].concat())];
+        let areas = |entries: &[&str]| vec![area(&[&["(add _ _)", "(shl _ _)"], entries].concat())];
         let (slower, replaces) = slower();
         let second = [slower, &odd()].join("\n\n");
         let name = "optimization-waiting-answer";
