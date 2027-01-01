@@ -767,7 +767,7 @@ Decided on 29 December 2026. Built in [#50](https://github.com/jso8910/verified-
 - **A delay slot does not count** in the cost of a rule with a jump, because nobody knows yet whether it gets a useful instruction.
 - **Factors of ARM's multiplications:** the real size counts only for numbers that the rule itself has. A constant of the program, such as `#c`, counts with the average, because the order is fixed when the compiler is generated.
 
-**A rule that overwrites one of its operands is worse** (Q591, option a for both parts, 1 January 2027, passed on by vb-advisor). Not built yet.
+**A rule that overwrites one of its operands is worse** (Q591, option a for both parts, 1 January 2027, passed on by vb-advisor). Built, except the new search.
 
 - **The number of operands that a rule overwrites counts directly after the cycles,** before the additional registers. If the program still needs the operand, LLVM has to copy it, and a copy costs a cycle. An additional register often costs nothing. The compiler, the search and the comparison of costs share this order.
 - **Copies that are always necessary count too,** one for each old value (Q593, option a, 1 January 2027, passed on by vb-advisor): of an operand that our own code copies because LLVM does not know that it shares a register with the result, for a result in a fixed register such as `$a -> r5`, and of a fixed register that the rule also reads, such as `rd=sp -> $dst`. The cycles of a rule do not include these copies.
@@ -1268,7 +1268,7 @@ Decided on 29 December 2026. The tables and the simulator's cycles are built. Th
 
 Chosen by Claude, and open to change.
 
-- The rule that covers most of the program wins: most operations, constants and symbols, then most fixed values and registers. A `select` comes before a `rewrite`. [The rest of the order](#rules-that-change-less) is decided: cycles, additional registers, bytes, flags, and then the order of the file. [Whole expressions](#choosing-by-the-cost-of-whole-expressions) change this later.
+- The rule that covers most of the program wins: most operations, constants and symbols, then most fixed values and registers. A `select` comes before a `rewrite`. [The rest of the order](#rules-that-change-less) is decided: cycles, overwritten operands, additional registers, bytes, flags, and then the order of the file. [Whole expressions](#choosing-by-the-cost-of-whole-expressions) change this later.
 - The tool tries both orders of operands that commute, and swapped comparisons. An address without an offset matches a rule for one with an offset of 0. A constant that fits no rule is computed into a register first.
 - If the instructions of a rule pass a value in a fixed register or in flags, they are one pseudo-instruction until registers are allocated. Nothing can then come between them.
 - An access to the stack frame also stays a pseudo-instruction until its offset is known, because the offset decides which rule applies.
