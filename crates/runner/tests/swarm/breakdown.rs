@@ -258,6 +258,29 @@ fn a_breakdown_names_the_budget_that_stopped_the_run_and_the_larger_one() {
     );
 }
 
+/// What the log of a run gets if its part `again` replaces `add`. `number` is that of the first line.
+fn later_part(number: usize) -> [String; 3] {
+    let new = "select better\n  (add $a $b)\n  ADD rd=$dst ra=$b rb=$a";
+    let better = json!({ "better_rules": {
+        "part": "again", "search": "found", "search_log": "", "proof_seconds": 1.0,
+        "question_seconds": 1.0, "prover": search::Versions::current(),
+        "replaced": [{
+            "old_name": "add", "old": "", "old_line": 1, "new_name": "better", "new": new,
+            "costs": "",
+        }],
+        "never_used": ["`any`: it is never used"], "stack_pointer": [], "proofs": [],
+    } });
+    let change = json!({ "changed": {
+        "call": number, "removed": ["add"], "added": [new], "places": ["add"],
+    } });
+    let mut numbers = number..;
+    [better, change, json!("finished")].map(|event| {
+        let (number, milliseconds) = (numbers.next(), 1_000_000_000_u64);
+        let line = json!({ "number": number, "milliseconds": milliseconds, "event": event });
+        format!("{line}\n")
+    })
+}
+
 /// Q607: the rules of a later part are not those of an agent, and the time before it is not work.
 #[test]
 fn better_rules_of_a_later_part_are_counted_separately() {
@@ -273,25 +296,7 @@ fn better_rules_of_a_later_part_are_counted_separately() {
             .find(|line| line.starts_with("- Without the time between"));
         line.unwrap().to_owned()
     };
-    let new = "select better\n  (add $a $b)\n  ADD rd=$dst ra=$b rb=$a";
-    let better = json!({ "better_rules": {
-        "part": "again", "search": "found", "search_log": "", "proof_seconds": 1.0,
-        "question_seconds": 1.0, "prover": search::Versions::current(),
-        "replaced": [{
-            "old_name": "add", "old": "", "old_line": 1, "new_name": "better", "new": new,
-            "costs": "",
-        }],
-        "never_used": ["`any`: it is never used"], "stack_pointer": [], "proofs": [],
-    } });
-    let change = json!({ "changed": {
-        "call": number, "removed": ["add"], "added": [new], "places": ["add"],
-    } });
-    let mut whole = log.clone();
-    for (index, event) in [better, change, json!("finished")].into_iter().enumerate() {
-        let (number, milliseconds) = (number + index, 1_000_000_000_u64);
-        let line = json!({ "number": number, "milliseconds": milliseconds, "event": event });
-        whole += &format!("{line}\n");
-    }
+    let whole = [&*log, &later_part(number).concat()].concat();
     let text = of(&whole).unwrap();
     has(
         &text,
@@ -1031,6 +1036,14 @@ fn the_files_of_a_run_must_have_the_origins_of_its_log() {
         has(&found.join("\n"), parts);
     };
     assert_eq!(compare(&log, RUN, &rules, &proofs), Origins::Same);
+
+    // A later part of the run was stopped before it wrote its files. Once it has ended, they must
+    // have its rules.
+    let [better, change, end] = later_part(log.lines().count());
+    let stopped = [&*log, &better, &change].concat();
+    assert_eq!(compare(&stopped, RUN, &rules, &proofs), Origins::Same);
+    let ended = compare(&[stopped, end].concat(), RUN, &rules, &proofs);
+    assert!(matches!(ended, Origins::Mismatch(_)), "{ended:?}");
 
     let (by_search, by_llm) = (format!(" search:{RUN}\n"), format!(" llm:{RUN}\n"));
     assert_eq!(proofs.matches(&by_search).count(), 2, "{proofs}");

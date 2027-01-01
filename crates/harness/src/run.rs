@@ -56,7 +56,7 @@ pub struct Selection {
     /// Set as soon as the search is complete. See [`Run::with_searches`].
     searches: OnceLock<Usable>,
     /// What [`mark_optimizations`] needs, with the folder of all runs first. Only a run that was
-    /// opened again can have optimizations.
+    /// opened again can have optimizations, and one that gets better rules.
     place: Option<(PathBuf, String, PathBuf)>,
 }
 

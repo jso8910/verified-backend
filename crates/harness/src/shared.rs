@@ -1837,17 +1837,21 @@ pub fn store_in(
     (errors, missing)
 }
 
-/// See [`with_files`]. Returns only why it was not possible.
-pub fn store(model: &TargetModel, all: &[Contradiction], proofs: &Path) -> Vec<String> {
-    let (errors, missing) = store_in(model, all, proofs);
-    let mut problems = vec![];
-    if !errors.is_empty() {
-        problems.push(format!(
+/// What the errors of [`store_in`] mean for the files of a run.
+pub fn not_stored(errors: &[String]) -> Option<String> {
+    (!errors.is_empty()).then(|| {
+        format!(
             "the file with the proofs of this run does not say this, so nobody may use its rules: \
              {}",
             errors.join("; ")
-        ));
-    }
+        )
+    })
+}
+
+/// See [`with_files`]. Returns only why it was not possible.
+pub fn store(model: &TargetModel, all: &[Contradiction], proofs: &Path) -> Vec<String> {
+    let (errors, missing) = store_in(model, all, proofs);
+    let mut problems: Vec<_> = not_stored(&errors).into_iter().collect();
     if !missing.is_empty() {
         problems.push(format!(
             "the file with the proofs of this run does not have this rule, with any names, so it \

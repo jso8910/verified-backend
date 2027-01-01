@@ -86,10 +86,12 @@ pub fn origins(
     proofs: Option<&str>,
     read: &ReadLog,
 ) -> Result<Origins, String> {
-    let events = || lines.iter().map(|line| &line.event);
     // A run that is stopped writes its files too. What it changed later is not in them.
     let is_writing = |line: &Line| matches!(line.event, Event::Writing { .. });
-    let is_finished = events().any(|event| matches!(event, Event::Finished));
+    // A later part changes the rules of a run that has ended, and ends it again.
+    let last = |is_it: fn(&Event) -> bool| lines.iter().rposition(|line| is_it(&line.event));
+    let ended = last(|event| matches!(event, Event::Finished));
+    let is_finished = ended.is_some() && ended > last(|event| matches!(event, Event::Changed(_)));
     let end = match lines.iter().rposition(is_writing) {
         _ if is_finished => lines.len(),
         Some(written) => written + 1,
@@ -190,7 +192,8 @@ struct Reading<'a> {
     not_read: Vec<Refusal<'a>>,
     search: Search<'a>,
     /// Later parts of the run that took better rules, and how many of these it has at the end.
-    /// Only the last one can be without a change, if the program was killed before that line.
+    /// One is without a change if the program was killed before that line. Repeating the command then
+    /// adds another one.
     better: BTreeMap<u64, Better<'a>>,
     reports: Vec<Report<'a>>,
     /// Of `compile`, with their lines.

@@ -8,7 +8,7 @@
 //! Everything is checked and proved before the first line is written. Then the log gets
 //! [`Event::BetterRules`] and [`Event::Changed`], and the run ends again like every run. A stop
 //! before the second line changes nothing, and after it, only the files are missing.
-use std::{iter, path::Path, sync::Arc};
+use std::{collections::HashMap, iter, path::Path, sync::Arc};
 
 use model::TargetModel;
 use proofs::Versions;
@@ -18,15 +18,21 @@ use source_hash::Hash;
 use super::{Run, is_never_used, warnings_of};
 use crate::{
     answers::Answers,
-    log::{BetterRule, BetterRules, Event, Line, Questions, SearchedAgain, complete},
+    log::{
+        BetterRule, BetterRules, Contradiction, Event, Line, Log, Questions, SearchedAgain,
+        complete,
+    },
     optimization::{
         Against, Place, bytes_in, folder_in, lines_in, lines_of, optimizations_of, read_run,
         run_not_again, search_again::search_again,
     },
     origins::full_name,
-    proved::{Better, Logged, Marked, NotAgain, rules_after, rules_of_run},
+    proved::{Better, Logged, Marked, NotAgain, Rules, rules_after, rules_of_run},
     review::{missing, objections, review},
-    shared::{History, Settings, Shared, State, files_of, folder_of, may_replace, proofs_in},
+    shared::{
+        History, Settings, State, also, contradictions_in, files_of, folder_of, may_replace,
+        proofs_in, reason_of,
+    },
     unused_name::with_unused_name,
     worthwhile::{Known, compare_all, shown_costs},
 };
@@ -95,7 +101,13 @@ impl<'m> Run<'m> {
                 let again = Self::resume(model, runs, run, finished, settings)?;
                 again.finish(finished, versions)?;
             }
-            let problems = nothing_against(model, &place, &rules_of_run(model, &lines)?)?;
+            let all = rules_of_run(model, &lines)?;
+            let problems = nothing_against(model, &place, &all, &FromSearch::new(better))?;
+            // It can be about a rule that the run never had, such as one of another search.
+            if let Some(reason) = reason_of(&contradictions_in(&lines)) {
+                let what = format!("{run}/{part} has its rules already, but nobody may use them");
+                return Err(also(format!("{what}, because {reason}"), problems));
+            }
             return Ok(TakenRules {
                 better: Some(better.clone()),
                 was_there: true,
@@ -124,7 +136,7 @@ impl<'m> Run<'m> {
         };
         let searched_again = searched_again.map(|replacement| replacement.again);
         let old = with_found(old, searched_again.as_ref());
-        let (replaced, not_compared) = choose(&cases, &old, &new)?;
+        let (replaced, not_compared) = choose(&cases, &old, &new, &settings)?;
         // With the option, everything is proved even so: that says what is the matter.
         if replaced.is_empty() && refused.is_none() {
             return Ok(TakenRules {
@@ -140,7 +152,11 @@ impl<'m> Run<'m> {
         let mut all = rules_of_run(model, &of_run)?;
         all.extend(chosen.iter().cloned());
         // This can write into the log of the run, so it must not be open here.
-        nothing_against(model, &place, &all)?;
+        let from_search = FromSearch {
+            search,
+            rules: replaced.iter().map(|one| &*one.rule.new).collect(),
+        };
+        nothing_against(model, &place, &all, &from_search)?;
 
         let (mut log, lines) = read_run(isa, &folder, run)?;
         if bytes_in(&folder)? != bytes {
@@ -170,13 +186,19 @@ impl<'m> Run<'m> {
             wrong.extend(answers.contradictions(model, &read));
             answers.extend(read);
         }
+        let from_search = FromSearch {
+            search,
+            rules: better.replaced.iter().map(|one| &*one.new).collect(),
+        };
         let proved = match wrong.is_empty() {
             true => Better::prove(&cases, &lines, &better, &mut answers, &settings),
             false => Err(NotAgain::Wrong(wrong)),
         };
         let (proved, questions) = proved.map_err(|why| {
+            let found = why.contradictions().to_vec();
             let why = run_not_again(model, &mut log, (runs, run), finished, why);
-            format!("the run {run} gets no new rules, because {why}")
+            let error = format!("the run {run} gets no new rules, because {why}");
+            from_search.also(model, error, &found)
         })?;
         if let Some(name) = refused.filter(|_| better.searched_again.is_none()) {
             return Err(format!(
@@ -185,7 +207,7 @@ impl<'m> Run<'m> {
             ));
         }
         better.questions = questions;
-        better.never_used = check_list(&cases, &old, &better, &proved, &settings)?;
+        better.never_used = check_list(&cases, &old, &better, &proved.rules().marked(), &settings)?;
         let mut history = History::default();
         for line in &lines {
             history.add(line.number, &line.event);
@@ -198,22 +220,82 @@ impl<'m> Run<'m> {
         for line in &new_lines {
             answers.add(model, line.number, &line.event);
         }
-        let mut state = State::new(&cases, log, rules, answers)?;
-        state.proofs = Some(proofs_in(&files, isa));
         let lines = lines.into_iter().chain(new_lines).collect();
-        let later: Self = Shared::with(cases, run, folder.clone(), settings, state, lines);
-        later.finish(finished, versions)?;
+        let later = Self::with_better_rules(cases, &place, settings, (log, rules, answers), lines)?;
+        later.finish(finished, versions).map_err(|error| {
+            let found = lines_in(&folder).map(|lines| contradictions_in(&lines));
+            from_search.also(model, error, &found.unwrap_or_default())
+        })?;
         // It has the lock of the log.
         drop(later);
         // An optimization can have found a contradiction since, and could not write it here.
         let all = rules_of_run(model, &lines_in(&folder)?)?;
-        let problems = nothing_against(model, &place, &all)?;
+        let problems = nothing_against(model, &place, &all, &from_search)?;
         Ok(TakenRules {
             better: Some(better),
             was_there: false,
             not_compared,
             problems,
         })
+    }
+
+    /// The run with its new rules, which its log has already. Like [`Self::resume`], it knows where
+    /// its optimizations are: the last proofs can find a contradiction too.
+    pub(crate) fn with_better_rules(
+        cases: Arc<KnownCases<'m>>,
+        place: &Place,
+        settings: Settings,
+        (log, rules, answers): (Log, Rules<'m>, Answers),
+        lines: Vec<Line>,
+    ) -> Result<Self, String> {
+        let Place {
+            runs,
+            finished,
+            run,
+            ..
+        } = place;
+        let isa = &cases.model.machine.name;
+        let mut state = State::new(&cases, log, rules, answers)?;
+        state.proofs = Some(proofs_in(&files_of(finished, isa, run), isa));
+        let folder = folder_of(runs, run)?;
+        let mut later = Self::with(cases, run, folder, settings, state, lines);
+        later.harness.place = Some((runs.clone(), run.clone(), finished.clone()));
+        Ok(later)
+    }
+}
+
+/// The new rules that are from the search, by their texts.
+struct FromSearch<'s> {
+    search: &'s str,
+    rules: Vec<&'s str>,
+}
+
+impl<'s> FromSearch<'s> {
+    fn new(better: &'s BetterRules) -> Self {
+        Self {
+            search: &better.search,
+            rules: better.replaced.iter().map(|one| &*one.new).collect(),
+        }
+    }
+
+    /// Only the log of the run gets a contradiction (Q624). So if one is about a rule of the search,
+    /// the error says what nobody can see there.
+    fn also(&self, model: &TargetModel, error: String, found: &[Contradiction]) -> String {
+        let same = |text: &str| {
+            let rules = RuleSet::parse(model, text).map(|set| set.rules).ok()?;
+            Some(rules.iter().map(Rule::without_names).collect::<Vec<_>>())
+        };
+        // They were read before, so each one is there.
+        let rules: Vec<_> = self.rules.iter().map(|text| same(text)).collect();
+        let is_from_here = |why: &Contradiction| rules.contains(&same(&why.rule));
+        let search = self.search;
+        let problem = found.iter().any(is_from_here).then(|| {
+            format!(
+                "the run {search} has such a rule too, so nobody may use {search} and its files \
+                 either. Its log and its files do not say this"
+            )
+        });
+        also(error, problem)
     }
 }
 
@@ -264,11 +346,8 @@ fn only_a_search(lines: &[Line], name: &str) -> Result<(), String> {
 /// What the prover said in the optimizations of this run.
 fn logs_of_others(runs: &Path, run: &str) -> Result<Vec<(String, Vec<Line>)>, String> {
     let names = optimizations_of(runs, run)?.into_iter().map(|name| {
-        let folder = folder_in(runs, run, &name)?;
-        Ok((
-            full_name(run, &name),
-            lines_of(&folder, &bytes_in(&folder)?)?,
-        ))
+        let lines = lines_in(&folder_in(runs, run, &name)?)?;
+        Ok((full_name(run, &name), lines))
     });
     names.collect()
 }
@@ -279,6 +358,7 @@ fn nothing_against(
     model: &TargetModel,
     place: &Place,
     rules: &[Logged],
+    from_search: &FromSearch,
 ) -> Result<Vec<String>, String> {
     let read = rules
         .iter()
@@ -287,7 +367,9 @@ fn nothing_against(
     let next = "repair or move this log, and then use this command again";
     let told = place.ask_others_then(model, &read, next);
     let told = told.map_err(|why: Against| {
-        why.explain(&format!("nobody may use the rules of {}", place.run))
+        let found = why.found.clone();
+        let error = why.explain(&format!("nobody may use the rules of {}", place.run));
+        from_search.also(model, error, &found)
     })?;
     Ok(told.problems)
 }
@@ -331,12 +413,11 @@ fn check_list(
     cases: &Arc<KnownCases>,
     old: &OldRules,
     better: &BetterRules,
-    proved: &Better,
+    marked: &[Marked],
     settings: &Settings,
 ) -> Result<Vec<String>, String> {
     let model = cases.model;
-    let marked = proved.rules().marked();
-    let (after, reason) = review(cases, &marked).map_err(|(_, error)| error)?;
+    let (after, reason) = review(cases, marked).map_err(|(_, error)| error)?;
     let missing = missing(&after);
     if !missing.is_empty() {
         return Err(format!(
@@ -351,8 +432,7 @@ fn check_list(
         if let Some(known) = known.find(|marked| marked.text() == rule.text) {
             return Ok(known.clone());
         }
-        let marked = Marked::new(model, &rule.text, settings.stack_pointer_limit);
-        marked.map_err(|why| format!("the old rule `{}`: {why}", rule.name))
+        mark(model, rule, settings)
     });
     let before = before.collect::<Result<Vec<_>, String>>()?;
     let (before, _) = review(cases, &before).map_err(|(_, error)| error)?;
@@ -381,6 +461,17 @@ fn check_list(
     Ok(new
         .map(|warning| format!("`{}`: {}", warning.rule.name, warning.text))
         .collect())
+}
+
+/// The mark is an answer of the solver, or says that there was none in time.
+fn mark<'m>(
+    model: &'m TargetModel<'m>,
+    rule: &Logged,
+    settings: &Settings,
+) -> Result<Marked<'m>, String> {
+    let steps = rule.in_steps(settings);
+    let marked = Marked::in_steps(model, &rule.text, steps, settings.stack_pointer_limit);
+    marked.map_err(|why| format!("the rule `{}`: {why}", rule.name))
 }
 
 struct Chosen {
@@ -428,10 +519,11 @@ fn candidates<'l>(
 
 /// The old rules that get a better new one (Q608), in their order. Also why others were not
 /// compared.
-fn choose(
+fn choose<'l>(
     cases: &Arc<KnownCases>,
-    old: &OldRules,
-    new: &[Logged],
+    old: &'l OldRules,
+    new: &'l [Logged],
+    settings: &Settings,
 ) -> Result<(Vec<Chosen>, Vec<String>), String> {
     let model = cases.model;
     let known = candidates(model, old.all())?;
@@ -440,16 +532,31 @@ fn choose(
     found.retain(|new| !known.iter().chain(&refused).any(|old| old.same == new.same));
     let is_taken = |name: &str| old.all().chain(&old.refused).any(|rule| rule.name == name);
     let (mut chosen, mut not_compared) = (Vec::<Chosen>::new(), vec![]);
+    // Only for rules that are compared, because each one can be a question for the solver. Without
+    // the mark, a rule whose result must not be in the stack pointer would count as one that fits
+    // there too.
+    let mut marks = HashMap::<&str, Result<Rule, String>>::new();
     // The one that was just found is the best for its pattern.
     let is_old = |rule: &&Candidate| old.rules.iter().any(|old| old.name == rule.logged.name);
     for old_rule in known.iter().filter(is_old) {
         // The search has the best ones first.
         for new_rule in found.iter().filter(|new| new.is_for_the_same(old_rule)) {
-            let mut compare = |own: &Candidate, other: &Candidate| {
-                let compared = beside(cases, &own.rule, &other.rule)?;
+            let mut compare = |own: &Candidate<'l>, other: &Candidate<'l>| {
+                let mut marked = |one: &Candidate<'l>| {
+                    let mark = marks.entry(&one.logged.text).or_insert_with(|| {
+                        let marked = mark(model, one.logged, settings);
+                        marked.map(|marked| marked.rule().clone())
+                    });
+                    mark.clone()
+                };
+                let both = marked(own).and_then(|own| Ok((own, marked(other)?)));
+                let (compared, why) = match both {
+                    Ok((own, other)) => (beside(cases, &own, &other)?, String::new()),
+                    Err(why) => (None, format!(": {why}")),
+                };
                 if compared.is_none() {
                     not_compared.push(format!(
-                        "the tool does not know all costs of `{}`, or of `{}` of the search",
+                        "the tool does not know all costs of `{}`, or of `{}` of the search{why}",
                         old_rule.logged.name, new_rule.logged.name
                     ));
                 }
@@ -512,6 +619,18 @@ struct Beside {
     costs: String,
 }
 
+/// See [`beside`]. An estimate says nothing, because there can be a cheaper way.
+fn judge(own: &Rule, known: Known) -> Option<Beside> {
+    let sides = known.ok()?;
+    let is_known = !sides.iter().any(|side| side.is_estimate);
+    let is_as_good = |side: &Sides| side.before.is_some() && side.before <= side.after;
+    is_known.then(|| Beside {
+        is_worse: !sides.is_empty() && sides.iter().all(Sides::is_dearer),
+        is_useless: sides.iter().all(is_as_good),
+        costs: shown_costs(own, sides.iter()),
+    })
+}
+
 /// Compares `own` with `other`. `None` if nobody knows the costs for all constants.
 fn beside(cases: &Arc<KnownCases>, own: &Rule, other: &Rule) -> Result<Option<Beside>, String> {
     // They can have the same name.
@@ -522,16 +641,143 @@ fn beside(cases: &Arc<KnownCases>, own: &Rule, other: &Rule) -> Result<Option<Be
     let set = RuleSet {
         rules: vec![named("own", own), named("other", other)],
     };
-    let judge = |own: &Rule, known: Known| {
-        let sides = known.ok()?;
-        let is_known = !sides.iter().any(|side| side.is_estimate);
-        let is_as_good = |side: &Sides| side.before.is_some() && side.before <= side.after;
-        is_known.then(|| Beside {
-            is_worse: !sides.is_empty() && sides.iter().all(Sides::is_dearer),
-            is_useless: sides.iter().all(is_as_good),
-            costs: shown_costs(own, sides.iter()),
-        })
-    };
     let compared = compare_all(cases, iter::once((&set, &set.rules[0])), judge);
     Ok(compared.map_err(|(_, error)| error)?.pop().flatten())
+}
+
+#[cfg(test)]
+mod tests {
+    use rules::work_list::{State, WorkList};
+    use serde_json::json;
+
+    use super::*;
+    use crate::{
+        common::{LIMIT, model},
+        hand_written::rule_file,
+        proved::tests::arm,
+    };
+
+    fn logged(text: &str, rule: &Rule) -> Logged {
+        Logged {
+            name: rule.name.clone(),
+            text: text.into(),
+            steps: None,
+            call: 0,
+            number: 0,
+            changed: 0,
+        }
+    }
+
+    fn all_logged(model: &TargetModel, text: &str) -> Vec<Logged> {
+        let rules = RuleSet::split(model, text).unwrap();
+        rules
+            .iter()
+            .map(|(text, rule)| logged(text, rule))
+            .collect()
+    }
+
+    /// Both change the flags. Only the old one writes its result once, so only its result can be
+    /// the stack pointer.
+    #[test]
+    fn a_rule_whose_result_cannot_be_the_stack_pointer_replaces_none_that_can() {
+        const OLD: &str = "select lower\n  (add $a #c)\n  if c < 0\n  CMP_R rn=$a rm=$a\n  \
+                           MOV_R rd=$copy rm=$a\n  SUB_I rd=$dst rn=$copy imm=-c";
+        const SHORT: &str = "select lower\n  (add $a #c)\n  if c < 0\n  CMP_R rn=$a rm=$a\n  \
+                             SUB_I_COND rd=$a -> $dst rn=$a imm=-c cond=eq";
+        const ONCE: &str = "select lower\n  (add $a #c)\n  if c < 0\n  SUB_I rd=$dst rn=$a imm=-c";
+        let model = arm();
+        let cases = KnownCases::new(model);
+        let old = with_found(all_logged(model, OLD), None);
+        for (new, count) in [(SHORT, 0), (ONCE, 1)] {
+            let new = all_logged(model, new);
+            let (chosen, not_compared) = choose(&cases, &old, &new, &Settings::new(LIMIT)).unwrap();
+            assert_eq!(
+                (chosen.len(), not_compared),
+                (count, vec![]),
+                "{}",
+                new[0].text
+            );
+        }
+    }
+
+    /// There can be a cheaper way, so the old rule stays, and the output says so.
+    #[test]
+    fn an_estimate_compares_nothing() {
+        let model = model("toymin");
+        let rules = "select own\n  (add $a $b)\n  MOV rd=$copy ra=$a\n  ADD rd=$dst ra=$copy rb=$b\n\n\
+                     select other\n  (add $a $b)\n  ADD rd=$dst ra=$a rb=$b";
+        let set = RuleSet::parse(model, rules).unwrap();
+        for is_estimate in [false, true] {
+            let compared = compare_all(
+                &KnownCases::new(model),
+                iter::once((&set, &set.rules[0])),
+                |own, known| {
+                    let mut sides = known.unwrap();
+                    sides[0].is_estimate = is_estimate;
+                    judge(own, Ok(sides)).map(|beside| beside.is_worse)
+                },
+            );
+            assert_eq!(compared.unwrap(), [(!is_estimate).then_some(true)]);
+        }
+    }
+
+    /// `-> zero` is part of what a rule does.
+    #[test]
+    fn a_result_in_a_fixed_register_is_another_one() {
+        let model = model("toymin");
+        let sp = "select one\n  (add sp #c) -> sp\n  ADDI rd=sp ra=sp imm=c";
+        let any = "select one\n  (add sp #c)\n  ADDI rd=$dst ra=sp imm=c";
+        let all = all_logged(model, &format!("{sp}\n\n{}", any.replace("one", "two")));
+        let all = candidates(model, &all).unwrap();
+        let [sp, any] = &all[..] else {
+            panic!("{}", all.len())
+        };
+        assert!(sp.is_for_the_same(sp) && any.is_for_the_same(any));
+        assert!(!sp.is_for_the_same(any) && !any.is_for_the_same(sp));
+    }
+
+    /// The list can be complete and still worse: an optional entry has no rule any more.
+    #[test]
+    fn no_entry_of_the_work_list_gets_worse() {
+        let model = model("toymin");
+        let cases = KnownCases::new(model);
+        let settings = Settings::new(LIMIT);
+        let text = std::fs::read_to_string(rule_file("toymin")).unwrap();
+        let all = all_logged(model, &text);
+        let marked: Vec<_> = all
+            .iter()
+            .map(|rule| mark(model, rule, &settings).unwrap())
+            .collect();
+        let rules = || marked.iter().map(|marked| marked.rule().clone());
+        let before = WorkList::new(
+            model,
+            &RuleSet {
+                rules: rules().collect(),
+            },
+        )
+        .unwrap();
+        let only_optional = |index: &usize| {
+            let rules = rules().enumerate().filter(|(other, _)| other != index);
+            let rules = rules.map(|(_, rule)| rule).collect();
+            let after = WorkList::new(model, &RuleSet { rules }).unwrap();
+            let mut entries = before.entries.iter().zip(&after.entries);
+            let is_lost = entries
+                .any(|(old, new)| old.state == State::Covered && new.state != State::Covered);
+            is_lost && missing(&after).is_empty() && after.refused.is_none()
+        };
+        let index = (0..marked.len()).find(only_optional).unwrap();
+        let better = json!({
+            "part": "again", "search": "found", "search_log": "", "proof_seconds": 1.0,
+            "question_seconds": 1.0, "prover": ::search::Versions::current(), "replaced": [],
+            "never_used": [], "stack_pointer": [], "proofs": [],
+        });
+        let better: BetterRules = serde_json::from_value(better).unwrap();
+        let old = with_found(all, None);
+        let check = |marked: &[Marked]| check_list(&cases, &old, &better, marked, &settings);
+        check(&marked).unwrap();
+        let mut fewer = marked.clone();
+        fewer.remove(index);
+        let error = check(&fewer).unwrap_err();
+        assert!(error.contains("would no longer be covered"), "{error}");
+    }
 }

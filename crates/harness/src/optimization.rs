@@ -59,8 +59,8 @@ use crate::{
     run::is_no_part,
     shared::{
         COMPILER, Harness, Settings, Shared, State, Step, also, contradictions_in, current,
-        files_of, first_part, fitting, folder_of, log_of, no_longer_than, not_again, proofs_in,
-        reason_of, seen, shown_length, store, store_in,
+        files_of, first_part, fitting, folder_of, log_of, no_longer_than, not_again, not_stored,
+        proofs_in, reason_of, seen, shown_length, store, store_in,
     },
     texts::{answer as text, fill},
     tools::{
@@ -885,6 +885,8 @@ pub(crate) struct Told {
     is_unsure: bool,
     /// What was not possible, for whoever started this.
     pub problems: Vec<String>,
+    /// What is no mistake that somebody can correct. It follows the problems, after their hint.
+    notes: Vec<String>,
     /// None if they could not be read.
     answers: Option<AnswersOfRun>,
     /// What the starts of these optimizations have refused, with their names.
@@ -894,6 +896,8 @@ pub(crate) struct Told {
 /// Why nobody may use some rules, see [`Place::ask_others`].
 pub(crate) struct Against {
     why: String,
+    /// The contradictions about these rules.
+    pub found: Vec<Contradiction>,
     /// As in [`Told`].
     problems: Vec<String>,
 }
@@ -918,11 +922,12 @@ impl Told {
         self.problems.push(error);
     }
 
-    /// After the last problem, if there is one.
+    /// After the last problem, if there is one. Then the notes follow.
     fn hint(&mut self, next: &str) {
         if let Some(last) = self.problems.last_mut() {
             *last += &format!(". What to do next: {next}");
         }
+        self.problems.append(&mut self.notes);
     }
 }
 
@@ -1087,7 +1092,24 @@ impl Place {
         if !in_proofs.is_empty() {
             let isa = &model.machine.name;
             let proofs = proofs_in(&files_of(&self.finished, isa, &self.run), isa);
-            told.problems.extend(store(model, &in_proofs, &proofs));
+            let (replaced, others) = replaced_in(model, &lines, &in_proofs);
+            if !others.is_empty() {
+                told.problems.extend(store(model, &others, &proofs));
+            }
+            if !replaced.is_empty() {
+                // If the program was killed before it wrote the new files, the old ones have it.
+                let (errors, missing) = store_in(model, &replaced, &proofs);
+                told.problems.extend(not_stored(&errors));
+                told.notes.extend((!missing.is_empty()).then(|| {
+                    format!(
+                        "the run {} has better rules now instead of `{}`, so its files do not have \
+                         this contradiction. An earlier optimization can have used the old rule, so \
+                         the contradiction still counts, and nobody may start from this run",
+                        self.run,
+                        missing.join("`, `")
+                    )
+                }));
+            }
         }
         add_new(&mut in_proofs, &told.of_run);
         add_new(&mut in_proofs, &told.found);
@@ -1123,6 +1145,7 @@ impl Place {
     ) -> Result<Told, Against> {
         let unknown = |error| Against {
             why: format!("nobody knows which other optimizations there are: {error}"),
+            found: vec![],
             problems: vec![],
         };
         let names = optimizations_of(&self.runs, &self.run).map_err(unknown)?;
@@ -1154,6 +1177,7 @@ impl Place {
         };
         Err(Against {
             why,
+            found: all,
             problems: told.problems,
         })
     }
@@ -1298,6 +1322,30 @@ fn add_problems(all: &mut Vec<String>, others: Vec<String>) {
             all.push(other);
         }
     }
+}
+
+/// The contradictions about rules that a later part of this run has replaced with better ones, and
+/// then the others. A rule that the run also has under another name is none of the first ones.
+fn replaced_in(
+    model: &TargetModel,
+    lines: &[Line],
+    all: &[Contradiction],
+) -> (Vec<Contradiction>, Vec<Contradiction>) {
+    // Whatever cannot be read counts as not replaced.
+    let read = |rules: Result<Vec<Logged>, String>| {
+        let rules = rules.unwrap_or_default().into_iter();
+        let same = rules.filter_map(|rule| without_names(model, &rule.text).ok());
+        same.collect::<Vec<_>>()
+    };
+    let (now, ever) = (
+        read(rules_after(model, lines)),
+        read(rules_of_run(model, lines)),
+    );
+    let is_replaced = |why: &Contradiction| {
+        let same = without_names(model, &why.rule);
+        same.is_ok_and(|same| ever.contains(&same) && !now.contains(&same))
+    };
+    all.iter().cloned().partition(is_replaced)
 }
 
 /// Adds those that are not there yet.
@@ -6291,6 +6339,44 @@ mod tests {
         assert_eq!(all.len(), 1);
         assert_eq!(all[0].rule, ADD);
         assert!(all[0].reason.contains("optimization opt"), "{all:?}");
+    }
+
+    /// A part with better rules ends with the same proofs as every run, and they can find one too.
+    /// Then the files of the optimizations say so at once.
+    #[test]
+    fn optimizations_hear_of_a_contradiction_at_the_end_of_a_later_part() {
+        let model = model("toymin");
+        let (run, of_run) = start_of("optimization-later-part", ADD, None);
+        drop(run);
+        let runs = of_run.parent().unwrap().to_owned();
+        let place = Place {
+            finished: runs.join("rules"),
+            runs,
+            run: "run".into(),
+            name: "again".into(),
+        };
+        let proofs = proofs_in(&files_of(&place.finished, "toymin", "run/opt"), "toymin");
+        let cases = KnownCases::new(model);
+        let settings = Settings::new(LIMIT);
+        let (log, lines) = Log::open(&of_run).unwrap();
+        let mut answers = Answers::read(model, &lines);
+        let (rules, _) = Rules::restore(&cases, &lines, &mut answers, &settings)
+            .map_err(|_| "the rule is right")
+            .unwrap();
+        let file = ::proofs::ProofFile {
+            versions: versions(model),
+            entries: rules.entries(|_| Ok(Origin::Llm("run".into()))).unwrap(),
+        };
+        fs::create_dir_all(proofs.parent().unwrap()).unwrap();
+        fs::write(proofs.with_extension("rules"), rules.text()).unwrap();
+        fs::write(&proofs, file.to_string()).unwrap();
+        let rest = (log, rules, answers);
+        let later = crate::Run::with_better_rules(cases, &place, settings, rest, lines).unwrap();
+        *later.contradicts.lock().unwrap() = Some((About::Rule, "add".into()));
+        let end = later.finish(&place.finished, &versions(model));
+        assert!(end.unwrap_err().contains("SERIOUS MISTAKE"));
+        let text = fs::read_to_string(&proofs).unwrap();
+        assert!(text.contains(" wrong contradicted "), "{text}");
     }
 
     /// Two threads find one at the same time. Everybody hears the first one, and the second is

@@ -727,7 +727,7 @@ The client, its version and the usage of the account are checked first. Once age
 - The new rule fits everywhere where the old one fits, and is better everywhere there, in [the order in which the compiler chooses](decisions.md#rules-that-change-less). Often, the encoding of an instruction allows only some constants, and the rule does not say this. Such a new rule is not taken, although it would be better for these constants.
 - No other rule of the run is as good as the new one. Otherwise, the compiler would not need it.
 
-If the tool does not know a cost, or only has an estimate, the old rule stays, and the output says so. All other rules stay too. One new rule can replace several old ones. It gets the place of the first one, because the order decides between rules that are equally good. If its name is taken, it gets another one, such as `add.2`.
+The comparison uses the answers about the stack pointer: if the result of the old rule can be in it, that of the new one must be able to, too. If the tool does not know a cost, or only has an estimate, the old rule stays, and the output says so. All other rules stay too. One new rule can replace several old ones. It gets the place of the first one, because the order decides between rules that are equally good. If its name is taken, it gets another one, such as `add.2`.
 
 **Before anything is written,** the command
 
@@ -736,17 +736,17 @@ If the tool does not know a cost, or only has an estimate, the old rule stays, a
 3. makes the work list. If a required entry has no rule, or something is worse than before, the error says what.
 4. checks that it may replace the files of `RUN`.
 
-**If a rule is wrong, no rule is written, and nobody can start from `RUN` any more** ([decided](decisions.md#stored-proofs), Q317 and Q624). Its log gets the contradiction, and so do the files that have the rule. This holds for a rule that stays and for a new one, and also if only the log of `RUN` or of one of its optimizations calls the new rule wrong, because `SEARCH` has proved it. The log of `SEARCH` does not get the contradiction.
+**If a rule is wrong, no rule is written, and nobody can start from `RUN` any more** ([decided](decisions.md#stored-proofs), Q317 and Q624). Its log gets the contradiction, and so do the files that have the rule. This holds for a rule that stays and for a new one, and also if only the log of `RUN` or of one of its optimizations calls the new rule wrong, because `SEARCH` has proved it. The log and the files of `SEARCH` do not get the contradiction. If it is about a rule from there, the error says that nobody may use `SEARCH` and its files either.
 
 **`--search-again RULE`** also replaces a rule of `RUN` that today's prover refuses (Q623), with the same conditions as [at the start of an optimization](#starting-an-optimization) and the same code. It searches for the pattern of this rule itself, with the limits of the search of `RUN`, and does not look into `SEARCH`. The line `better_rules` then also has what the first line of an optimization would have. Afterwards, the old "proved" about this rule does not count any more in `RUN`, and no later start needs the option. The refusal counts like every other "wrong": if an agent submits the rule and the prover proves it, this is a contradiction.
 
 **Then the log gets two lines,** and no old one changes: `better_rules`, and `changed` with the new rules. `better_rules` has the old and the new rules with both costs as the reason, the name of the search and a hash of its log, the version of the prover, and all answers. It also names the rules that the compiler never uses any more, although it did before. They stay, and the output lists them. After that, the run ends as always: all rules are proved once more, and the files are written.
 
-**If the program is killed,** the same command goes on. Without the line `changed`, nothing has happened, and it starts again. With it, the run has the new rules, and only its end is missing. If everything is there, the command writes nothing.
+**If the program is killed,** the same command goes on. Without the line `changed`, nothing has happened, and it starts again. With it, the run has the new rules, and only its end is missing. If everything is there, the command writes nothing. If the log of `RUN` has a contradiction since, the error names it.
 
 **Later starts** take the rules from the log, so they get the new ones. An optimization that started before keeps its rules, also with `--continue`, `--from` and `vb final-rules`. A contradiction about a replaced rule still stops a start (Q625), because earlier optimizations used it. Only the rule of `--search-again` does not count. An optimization cannot have the name of such a part.
 
-**Known gaps:** As for `--search-again` at a start, an old "proved" about the refused rule in the log of an earlier optimization is not compared with the refusal. And the files of `RUN` have only the rules that it has now. So if a replaced rule is contradicted later, the logs say it, but there is no line in the files to mark.
+**Known gaps:** As for `--search-again` at a start, an old "proved" about the refused rule in the log of an earlier optimization is not compared with the refusal. And the files of `RUN` have only the rules that it has now. So if a replaced rule is contradicted later, the logs say it, but there is no line in the files to mark. The message says so, and that nobody may start from `RUN` even so.
 
 `crates/harness/src/run/better_rules.rs` does this. `Better` in `crates/harness/src/proved.rs` proves the rules and writes both lines, and [`vb breakdown`](#the-breakdown-of-a-run) counts the new rules separately.
 

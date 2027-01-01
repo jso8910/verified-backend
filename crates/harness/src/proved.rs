@@ -599,7 +599,7 @@ pub struct Logged {
 }
 
 impl Logged {
-    fn in_steps(&self, settings: &Settings) -> Option<InSteps> {
+    pub(crate) fn in_steps(&self, settings: &Settings) -> Option<InSteps> {
         let proof = self.steps.clone()?;
         Some(InSteps {
             proof,

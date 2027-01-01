@@ -17,6 +17,8 @@ use super::{
 
 const PART: &str = "again";
 const SEARCH: &str = "again-run";
+/// Q624: the log of the search does not get a contradiction, so the error says this.
+const NOR_THE_SEARCH: &str = "nobody may use again-run and its files either";
 
 /// Right, and worse than `ADD`.
 const SLOW_ADD: &str =
@@ -326,6 +328,7 @@ fn a_wrong_new_rule_ends_the_run() {
     let old = files(&folder, RUN);
     let error = take(&folder, PART, SEARCH).unwrap_err();
     ends_the_run(&folder, &error, &renamed(WRONG_ADD, "add.2"));
+    assert!(error.contains(NOR_THE_SEARCH), "{error}");
     // No rule of the run is wrong, so its files stay.
     assert_eq!(files(&folder, RUN), old);
 }
@@ -345,6 +348,7 @@ fn a_new_rule_that_a_log_calls_wrong_ends_the_run() {
     );
     // The rule as the search has it.
     ends_the_run(&folder, &error, ADD);
+    assert!(error.contains(NOR_THE_SEARCH), "{error}");
 }
 
 /// A lack of time is no contradiction.
@@ -444,6 +448,8 @@ fn a_refused_rule_that_stays_ends_the_run() {
     let folder = with_a_refused_rule("refused");
     let error = take(&folder, PART, SEARCH).unwrap_err();
     ends_the_run(&folder, &error, WRONG_ADD);
+    // The search does not have this rule.
+    assert!(!error.contains(NOR_THE_SEARCH), "{error}");
 }
 
 /// Q625: this also holds for an old rule that is replaced, and before and after that.
@@ -475,6 +481,10 @@ fn a_contradiction_in_an_optimization_is_serious() {
         .map(drop)
         .unwrap_err();
     assert!(error.contains("SERIOUS MISTAKE"), "{error}");
+    // Nobody can correct that the files do not have the rule any more.
+    let replaced = "the run run has better rules now instead of `add`";
+    assert!(error.contains(replaced), "{error}");
+    assert!(!error.contains("remove the cause"), "{error}");
 }
 
 #[test]
@@ -517,4 +527,180 @@ fn only_a_finished_search_gives_rules() {
         SEARCH,
         "the run run has an optimization again already",
     );
+}
+
+/// Somebody has changed them. Otherwise, the log would have the new rules, and nobody could write
+/// the files.
+#[test]
+fn other_files_of_the_run_stop_it_before_the_log_changes() {
+    let folder = slow("other-files");
+    searched(&folder, SEARCH, &FOUND);
+    let file = harness::files_of(&folder.join("rules"), "toymin", RUN).join("toymin.rules");
+    let text = fs::read_to_string(&file).unwrap();
+    fs::write(&file, text + "\n").unwrap();
+    is_refused(&folder, SEARCH, "has other files already");
+}
+
+#[test]
+fn a_rule_is_replaced_twice() {
+    let folder = finish_with("better-twice", &[(ADD, &renamed(SLOWER_ADD, "add"))], &[]);
+    let model = model("toymin");
+    searched(&folder, "first-search", &[ADD]);
+    searched(&folder, "second-search", &[ADD]);
+    drop(start(model, &folder));
+    assert!(
+        take(&folder, "one", "first-search")
+            .unwrap()
+            .better
+            .is_some()
+    );
+    // As if the first search had found a worse one.
+    let inside = |text: &str| json!(text).to_string().trim_matches('"').to_owned();
+    let log = log_of_run(&folder);
+    let text = fs::read_to_string(&log).unwrap();
+    let middle = renamed(SLOW_ADD, "add.2");
+    fs::write(
+        &log,
+        text.replace(&inside(&renamed(ADD, "add.2")), &inside(&middle)),
+    )
+    .unwrap();
+    fs::remove_dir_all(harness::files_of(&folder.join("rules"), "toymin", RUN)).unwrap();
+    drop(try_start(model, &folder, (RUN, "between"), options()).unwrap());
+    let better = take(&folder, "two", "second-search")
+        .unwrap()
+        .better
+        .unwrap();
+    assert_eq!(better.replaced.len(), 1);
+    let all = files(&folder, RUN);
+    let new: Vec<_> = all
+        .iter()
+        .filter(|(text, _)| text.contains("(add $a $b)"))
+        .collect();
+    assert_eq!(new.len(), 1, "{new:?}");
+    assert_eq!(new[0].1, "search:run/two");
+    assert!(all.iter().all(|(_, by)| by != "search:run/one"));
+    let whole = fs::read(&log).unwrap();
+    assert!(take(&folder, "one", "first-search").unwrap().was_there);
+    assert!(take(&folder, "two", "second-search").unwrap().was_there);
+    assert!(fs::read(&log).unwrap() == whole);
+
+    // Both optimizations go on with their rules.
+    for name in [NAME, "between"] {
+        let run = try_resume(model, &folder, (RUN, name), options()).unwrap();
+        run.write_unfinished(&folder.join("rules"), &versions(model))
+            .unwrap();
+    }
+    let between = files(&folder, "run/between");
+    assert!(
+        between.iter().any(|(_, by)| by == "search:run/one"),
+        "{between:?}"
+    );
+
+    // Q625: for the rule in the middle, and for the first one.
+    for (name, rule) in [("between", middle), (NAME, renamed(SLOWER_ADD, "add"))] {
+        let of_optimization = log_of(&folder, name);
+        let right = fs::read(&of_optimization).unwrap();
+        say_wrong(&of_optimization, &rule);
+        let error = try_start(model, &folder, (RUN, "later"), options())
+            .map(drop)
+            .unwrap_err();
+        assert!(error.contains("SERIOUS MISTAKE"), "{name}: {error}");
+        fs::write(&of_optimization, right).unwrap();
+        fs::write(&log, &whole).unwrap();
+    }
+}
+
+/// The contradiction is about a rule that the run never had, so only its log says it.
+#[test]
+fn an_earlier_part_names_a_contradiction_of_a_later_one() {
+    let folder = slow("wrong-later");
+    searched(&folder, SEARCH, &[SUB]);
+    searched(&folder, "other", &[ADD]);
+    take(&folder, PART, SEARCH).unwrap();
+    drop(start(model("toymin"), &folder));
+    let now = search::Versions::current();
+    add_answer(&log_of(&folder, NAME), &now, ADD, "wrong");
+    take(&folder, "more", "other").unwrap_err();
+    let error = take(&folder, PART, SEARCH).unwrap_err();
+    assert!(error.contains("SERIOUS MISTAKE"), "{error}");
+    assert!(
+        error.contains("run/again has its rules already, but nobody may use them"),
+        "{error}"
+    );
+}
+
+#[test]
+fn an_open_optimization_keeps_its_rules() {
+    let folder = slow("open");
+    let model = model("toymin");
+    searched(&folder, SEARCH, &FOUND);
+    let run = start(model, &folder);
+    let before = run.rules().unwrap();
+    take(&folder, PART, SEARCH).unwrap();
+    assert_eq!(run.rules().unwrap(), before);
+    run.write_unfinished(&folder.join("rules"), &versions(model))
+        .unwrap();
+    drop(run);
+    let run = try_resume(model, &folder, (RUN, NAME), options()).unwrap();
+    assert_eq!(run.rules().unwrap(), before);
+    drop(run);
+    // And so does one that starts from it.
+    let _starting = one_start();
+    let (names, files) = ((RUN, NAME, "next"), folder.join("rules"));
+    let next = Optimization::start_after(model, &folder, names, &files, settings(), options());
+    assert_eq!(next.unwrap().rules().unwrap(), before);
+}
+
+/// An optimization has searched again for the refused rule before the run does.
+#[test]
+fn an_optimization_can_have_searched_again_before() {
+    let folder = with_a_refused_rule("again-before");
+    let model = model("toymin");
+    let with = Options {
+        search_again: Some("add".into()),
+        ..options()
+    };
+    drop(try_start(model, &folder, (RUN, NAME), with).unwrap());
+    let taken = take_with(&folder, PART, (SEARCH, Some("add")), settings()).unwrap();
+    assert!(taken.problems.is_empty(), "{:?}", taken.problems);
+    assert!(taken.better.unwrap().searched_again.is_some());
+    drop(try_resume(model, &folder, (RUN, NAME), options()).unwrap());
+    drop(try_start(model, &folder, (RUN, "later"), options()).unwrap());
+    assert!(take(&folder, PART, SEARCH).unwrap().was_there);
+}
+
+/// The program is killed after the line with the change. Then nothing else can begin, and the run
+/// can also end as every other one.
+#[test]
+fn the_run_can_continue_after_a_stop() {
+    let folder = slow("continue");
+    let model = model("toymin");
+    searched(&folder, SEARCH, &FOUND);
+    let log = log_of_run(&folder);
+    let before = fs::read_to_string(&log).unwrap().len();
+    let expected = expected(&folder);
+    let old = folder.join("old-files");
+    let all = folder.join("rules");
+    copy_files(&all, &old);
+    take(&folder, PART, SEARCH).unwrap();
+    let after = fs::read_to_string(&log).unwrap();
+    let new = after[before..].split_inclusive('\n');
+    let two: usize = new.take(2).map(str::len).sum();
+    fs::write(&log, &after[..before + two]).unwrap();
+    fs::remove_dir_all(&all).unwrap();
+    copy_files(&old, &all);
+    let error = try_start(model, &folder, (RUN, NAME), options())
+        .map(drop)
+        .unwrap_err();
+    assert!(error.contains("not finished"), "{error}");
+    let error = take(&folder, "other", SEARCH).unwrap_err();
+    assert!(error.contains("not finished"), "{error}");
+    let run = {
+        let _starting = one_start();
+        Run::resume(model, &folder, RUN, &all, settings()).unwrap()
+    };
+    run.finish(&all, &versions(model)).unwrap();
+    drop(run);
+    assert_eq!(files(&folder, RUN), expected);
+    assert!(take(&folder, PART, SEARCH).unwrap().was_there);
 }
