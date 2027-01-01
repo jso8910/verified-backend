@@ -171,10 +171,9 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-- [Q594](questions.md): does an optimization read the logs of all others before it writes its final rules? The merge of the final rules waits for it.
-- [Q595](questions.md): does the work list check directly that Rust and the solver mean the same by a condition? Nothing waits for it.
+Nothing is open at the moment.
 
-Q402 to Q532, Q534 to Q577 and Q579 to Q593 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q596.
+Q402 to Q532, Q534 to Q577 and Q579 to Q595 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q596.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
@@ -1382,6 +1381,9 @@ In the order in which the designer made them, since this work began:
   - Q592 a, and a small trial of c, only as a measurement: [rules for library calls](decisions.md#details-of-the-pass-for-combine-rules)
 - 1 January 2027, recorded at 11:06, passed on by vb-advisor ("sure" to "Should I tell vb-build to go with a for the second part of Q589, so the test allows this one harmless mark?"): [the better check of flags](decisions.md#what-llvm-asks-about-the-processor)
 - 1 January 2027, recorded at 11:32, passed on by vb-advisor ("yes" to "Should I tell vb-build to go with a for Q593, so all three cases count?"): Q593 a, [copies that are always necessary count too](decisions.md#rules-that-change-less)
+- 1 January 2027, recorded at 12:33, passed on by vb-advisor ("yes." to "Should I tell vb-build to go with a for Q594 and c for Q595?"):
+  - Q594 a: [an optimization reads the logs of all others before it writes its final rules](decisions.md#starting-and-continuing-an-optimization)
+  - Q595 c: [the work list compares Rust and the solver directly](decisions.md#more-details-of-the-optimization-harness). The designer sees the numbers first if a list takes more than about 5% longer.
 
 ## 5. Merged pull requests
 
