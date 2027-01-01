@@ -199,22 +199,34 @@ impl Drop for Lock {
 /// and `vb generate` refuses a rule that is `wrong`.
 ///
 /// Everything else stays, also the first line: the other answers are still from there.
-/// The name of a rule does not count: each entry about the same rule changes. Returns the names
-/// of the rules that the file does not have.
-/// It is an error if another program has the [`Lock`] of the rule file.
+/// The name of a rule and the names of its values do not count (Q606): each entry about the same
+/// rule changes. An entry has only a hash, so the rules are from the rule file beside it.
+/// Returns the names of the rules that the file does not have.
+/// It is an error if another program has the [`Lock`] of the rule file, or if that has no rules
+/// that can be read. Then the entries whose rule has the same names of values change all the same.
 pub fn store_contradictions(
     path: &Path,
     model: &TargetModel,
     all: &[(Rule, About)],
 ) -> Result<Vec<String>, String> {
     let explain = |error: String| format!("{}: {error}", path.display());
-    let _lock = Lock::of(&path.with_extension("rules")).map_err(explain)?;
+    let rule_file = path.with_extension("rules");
+    let _lock = Lock::of(&rule_file).map_err(explain)?;
     let text = fs::read_to_string(path).map_err(|error| explain(error.to_string()))?;
     let mut file = ProofFile::read(&text).map_err(explain)?;
+    let rules = fs::read_to_string(&rule_file).map_err(|error| error.to_string());
+    let rules = rules.and_then(|rules| RuleSet::parse(model, &rules));
+    let known = rules.as_ref().map_or(&[][..], |set| &set.rules);
+    let known = known.iter().map(|rule| {
+        let text_and_rule = (rule.text(model), rule.without_names());
+        (&*rule.name, text_and_rule)
+    });
+    let known: BTreeMap<_, _> = known.collect();
     let mut missing = vec![];
     for (rule, about) in all {
         // Only for its check, which does not depend on the name.
         rule_hash(model, rule, None)?;
+        let same = rule.without_names();
         let mut is_there = false;
         for entry in &mut file.entries {
             let name = entry.name.clone();
@@ -222,7 +234,9 @@ pub fn store_contradictions(
                 name,
                 ..rule.clone()
             };
-            if entry.hash != hash_of(&renamed.text(model), entry.steps.as_ref()) {
+            let is_about = |text: &str| entry.hash == hash_of(text, entry.steps.as_ref());
+            let other = known.get(&*entry.name).filter(|(_, rule)| *rule == same);
+            if !is_about(&renamed.text(model)) && !other.is_some_and(|(text, _)| is_about(text)) {
                 continue;
             }
             is_there = true;
@@ -241,6 +255,8 @@ pub fn store_contradictions(
         file.save(path)
             .map_err(|error| explain(error.to_string()))?;
     }
+    // Only now, because everything else is possible without them.
+    rules.map_err(|error| format!("{}: {error}", rule_file.display()))?;
     Ok(missing)
 }
 
@@ -856,6 +872,7 @@ select last
         let [sum, may, last] = &rules[..] else {
             panic!("there are three rules");
         };
+        let read = |text: &str| RuleSet::parse(&model, text).unwrap().rules.remove(0);
         for (rule, about, given, answer) in [
             (sum, About::Rule, WRONG, Answer::Wrong),
             (may, About::Rule, WRONG, Answer::Wrong),
@@ -892,6 +909,13 @@ select last
         let expected = contradicted(&both, "sum", Answer::Wrong);
         let expected = contradicted(&expected, "may_again", Answer::Wrong);
         assert_eq!(store(&both, sum, About::Rule), expected);
+        // The names of its values do not count (Q606), but which value is where does.
+        let long = "select any\n (add (add $c $t) $a)\n ADD rd=$b rs1=$c rs2=$t\n \
+                    ADD rd=$dst rs1=$b rs2=$a";
+        let expected = contradicted(&proved, "last", Answer::Wrong);
+        assert_eq!(store(&proved, &read(long), About::Rule), expected);
+        let swapped = long.replace("rs1=$c rs2=$t", "rs1=$t rs2=$c");
+        assert_eq!(store(&proved, &read(&swapped), About::Rule), proved);
         // One that the file does not have at all.
         other.name = "sum".into();
         other.pattern = last.pattern.clone();
@@ -909,6 +933,13 @@ select last
         let expected = contradicted(&proved, "sum", Answer::Wrong);
         let expected = contradicted(&expected, "may", NOT_SP);
         assert_eq!(fs::read_to_string(&path).unwrap(), expected.to_string());
+        // Without the rules, nobody knows whether one has other names. The same names still count.
+        proved.save(&path).unwrap();
+        fs::write(&rule_file, "damaged").unwrap();
+        let error = store_contradictions(&path, &model, &all).unwrap_err();
+        assert!(error.contains("contradiction.rules: "), "{error}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), expected.to_string());
+        fs::write(&rule_file, RULES).unwrap();
         // While `vb prove` is at work, it would replace the new line.
         proved.save(&path).unwrap();
         let lock = Lock::of(&rule_file).unwrap();
