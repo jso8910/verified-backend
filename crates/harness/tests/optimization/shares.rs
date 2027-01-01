@@ -286,8 +286,9 @@ fn a_failure_leaves_no_numbers() {
 #[test]
 fn a_submission_ends_the_measurement() {
     let test = test("both");
-    let all = marked(RUNS, OTHERS, 0, &[(0, "add")]);
-    test.stand_in.write("marked/program", all);
+    // If the measurement went on until its end, this would be a failure in the log.
+    let wrong = marked(RUNS, OTHERS, 0, &[(0, "nobody")]);
+    test.stand_in.write("marked/program", wrong);
     let run = start(&test);
     test.stand_in.write("hold-shares", "");
     let stop = AtomicBool::new(false);
@@ -299,6 +300,13 @@ fn a_submission_ends_the_measurement() {
             scope.spawn(|| run.keep_working(is_stopped).unwrap());
         }
         wait_for("the shares", sharing);
+        // The programs without marks come before the others, and have a folder of their own too.
+        let files = fs::read_to_string(test.stand_in.place.join("sharing")).unwrap();
+        assert!(!files.is_empty());
+        assert!(
+            files.lines().all(|file| file.contains("/shares/normal/")),
+            "{files}"
+        );
         let shown = during_a_measurement(&test, || {
             submit(&run, "a", ADD_SUB, json!([])).unwrap();
             let shown = || show(&run, "a", 1);
@@ -317,7 +325,15 @@ fn a_submission_ends_the_measurement() {
         // The files of the shares are still in use.
         assert_eq!(test.stand_in.builds().len(), builds);
         has_no_numbers(&run, UNKNOWN);
+        test.stand_in.write("hold", "");
         test.stand_in.remove("hold-shares");
+        // It can only begin when nothing uses the old one. Until it ends, the submission waits,
+        // so the shares do not start again.
+        wait_for("the build", || test.stand_in.builds().len() == builds + 1);
+        assert_eq!(test.failures(), [""; 0]);
+        let right = marked(RUNS, OTHERS, 0, &[(0, "add")]);
+        test.stand_in.write("marked/program", right);
+        test.stand_in.remove("hold");
         wait_for("the other result", || {
             show(&run, "a", 2)["state"] == "measured"
         });

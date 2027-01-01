@@ -33,12 +33,10 @@
 set -eu
 place=$(dirname "$(realpath "$0")")
 
-# Waits while the file hold-$1 is there, and says so with the file $2.
+# Waits while the file hold-$1 is there, and adds its own file to the file $2.
 hold() {
-    while [ -e "$place/hold-$1" ]; do
-        touch "$place/$2"
-        sleep 0.02
-    done
+    if [ -e "$place/hold-$1" ]; then echo "$to" >>"$place/$2"; fi
+    while [ -e "$place/hold-$1" ]; do sleep 0.02; done
 }
 
 # As if somebody killed the compiler, if the file $1 or the one for this program is there.
