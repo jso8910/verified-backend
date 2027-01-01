@@ -293,11 +293,12 @@ mod tests {
     use std::thread;
 
     use isa_spec::{
-        claim::{Reason, Unknown},
+        claim::{Definition, Reason, Unknown},
         instruction_semantics::{
             Expr, and_expr, constant, equal, mul, not_expr, read_register, unsigned_less_than,
         },
         machine::Endianness,
+        semantic_matching::BitWord,
     };
 
     use super::*;
@@ -385,6 +386,51 @@ mod tests {
             },
             ..Budget::new(method, limit)
         }
+    }
+
+    /// Whole numbers get an optional assumption together with the definitions that it needs.
+    #[test]
+    fn an_optional_assumption_counts() {
+        let value = read_register(constant(1, 8), 32);
+        let name = BitWord::new(2, 8);
+        let five = || constant(5, 32);
+        let is_small = |expr| unsigned_less_than(expr, five());
+        let claim = Claim {
+            definitions: &[],
+            assumptions: &[],
+            conclusion: &is_small(value.clone()),
+            data_endianness: Endianness::Little,
+        };
+        let optional = Optional {
+            definitions: vec![Definition { name, value }],
+            assumption: is_small(Definition::read(name, 32)),
+        };
+        let ask = |optional: &[Optional]| {
+            let budget = Budget::new(None, Duration::from_secs(60));
+            budget.whole_numbers(&claim, optional).unwrap().unwrap()
+        };
+        assert!(matches!(ask(&[]), Answer::Counterexample(_)));
+        assert_eq!(ask(&[optional]), Answer::AlwaysTrue);
+    }
+
+    /// The time of whole numbers for an earlier question does not count as theirs again. Then
+    /// bits would get more than their limit.
+    #[test]
+    fn bits_count_only_the_time_of_their_own_question() {
+        let nap = Duration::from_millis(100);
+        let budget = Budget {
+            second: |_, left| {
+                thread::sleep(Duration::from_millis(300));
+                let reason = Reason::TimeLimit(left);
+                Ok(Answer::Unknown(Unknown::Conclusion(reason)))
+            },
+            ..Budget::new(None, Duration::from_secs(600))
+        };
+        budget.bits(|_| left_for_whole_numbers(&budget));
+        let before = budget.times().bits.unwrap();
+        budget.bits(|_| thread::sleep(nap));
+        let took = budget.times().bits.unwrap() - before;
+        assert!(took >= nap, "{took:?}");
     }
 
     /// So the questions after `half` have at least the other half.

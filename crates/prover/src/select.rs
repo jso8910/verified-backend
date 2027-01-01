@@ -1118,35 +1118,94 @@ impl Code<'_> {
 mod tests {
     use std::time::Duration;
 
-    use isa_spec::instruction_semantics::{
-        Effect, Register, constant, fixed_register, read_register, read_register_field,
-        register_field,
+    use isa_abi::Abi;
+    use isa_spec::{
+        instruction_semantics::{
+            Effect, Expr, Register, add, and_expr, constant, derived_value, fixed_register,
+            not_expr, read_register, read_register_field, register_field, zero_extend,
+        },
+        machine::Machine,
     };
     use rules::{Action, RuleSet};
 
     use super::*;
 
+    const LIMIT: Duration = Duration::from_secs(60);
+
+    fn with_effects(
+        (mut machine, abi): (Machine, Abi),
+        name: &str,
+        effects: Vec<Effect>,
+    ) -> (Machine, Abi) {
+        let mut instructions = machine.isa.instructions.iter_mut();
+        instructions.find(|i| i.name == name).unwrap().effects = effects;
+        (machine, abi)
+    }
+
+    /// toymin, where `add` does this.
+    fn with_add(effects: Vec<Effect>) -> (Machine, Abi) {
+        let toymin = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
+        with_effects(toymin, "add", effects)
+    }
+
+    fn write(field: &str, value: Expr) -> Effect {
+        Effect::write_register(register_field(field), value)
+    }
+
+    fn form(model: &TargetModel, name: &str) -> usize {
+        let mut forms = model.syntax.forms.iter();
+        forms.position(|form| form.form.name == name).unwrap()
+    }
+
+    /// A register of toymin.
+    fn named(name: &str) -> ArchitecturalRegister {
+        let abi = toy_isas::toymin::abi();
+        let mut roles = abi.registers.roles.iter();
+        roles.find(|role| role.name == name).unwrap().register
+    }
+
+    fn read(place: &Place) -> Operand {
+        Operand::Register {
+            input: Some(place.clone()),
+            output: None,
+        }
+    }
+
+    /// The rule for this pattern whose only step is `ADD`. The rule check can refuse it, and
+    /// so can the reader, so another instruction is there first.
+    fn rule_with_add(model: &TargetModel, pattern: &str, operands: [Operand; 3]) -> Rule {
+        let text = format!("select wrong\n {pattern}");
+        let mut rule = RuleSet::parse(model, &text).unwrap().rules.remove(0);
+        rule.action = Action::Select(vec![Step {
+            form: form(model, "ADD"),
+            operands: operands.into(),
+        }]);
+        rule
+    }
+
+    fn ask(model: &TargetModel, rule: &Rule) -> Result<(), Failure> {
+        let budget = Budget::new(None, LIMIT);
+        prove(
+            model,
+            rule,
+            rule.steps(),
+            About::Rule,
+            &Help::default(),
+            &budget,
+        )
+    }
+
     /// The prover refuses them by itself, even if the rule check misses them.
     #[test]
     fn two_values_in_one_register() {
-        let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
         let [rd, ra, rb] = ["rd", "ra", "rb"].map(|field| read_register_field(field, 32));
         let r5 = || fixed_register(Register(5), 4);
-        let write = |field, value| Effect::write_register(register_field(field), value);
-        let sum = isa_spec::instruction_semantics::add;
-        let in_place = write("rd", sum(sum(rd.clone(), ra.clone()), rb.clone()));
+        let in_place = write("rd", add(add(rd.clone(), ra.clone()), rb.clone()));
         let is_0 = equal(rb.clone(), constant(0, 32));
 
         // What `add` does, and its operands.
         let [a, b, c, new] = ["a", "b", "c", "t"].map(|name| Place::Virtual(name.into()));
-        let fixed = Place::Fixed({
-            let mut roles = abi.registers.roles.iter();
-            roles.find(|role| role.name == "r5").unwrap().register
-        });
-        let read = |place: &Place| Operand::Register {
-            input: Some(place.clone()),
-            output: None,
-        };
+        let fixed = Place::Fixed(named("r5"));
         let replace = |old: &Place, new: &Place| Operand::Register {
             input: Some(old.clone()),
             output: Some(new.clone()),
@@ -1162,9 +1221,9 @@ mod tests {
             (
                 vec![write(
                     "rd",
-                    sum(
-                        sum(rd.clone(), ra.clone()),
-                        sum(rb.clone(), read_register(r5(), 32)),
+                    add(
+                        add(rd.clone(), ra.clone()),
+                        add(rb.clone(), read_register(r5(), 32)),
                     ),
                 )],
                 [replace(&a, &fixed), read(&b), read(&c)],
@@ -1180,49 +1239,183 @@ mod tests {
             ),
             // An operand reads it and leaves another value in another register.
             (
-                vec![in_place.clone(), write("ra", sum(ra.clone(), rb.clone()))],
+                vec![in_place.clone(), write("ra", add(ra.clone(), rb.clone()))],
                 [replace(&a, &fixed), replace(&fixed, &new), read(&c)],
                 "which `ra` reads",
             ),
             // Two operands replace it.
             (
-                vec![in_place, write("ra", sum(ra, rb))],
+                vec![in_place, write("ra", add(ra, rb))],
                 [replace(&a, &fixed), replace(&b, &fixed), read(&c)],
                 "different values",
             ),
         ];
         for (effects, operands, reason) in cases {
-            let (mut machine, abi) = (machine.clone(), abi.clone());
-            let mut instructions = machine.isa.instructions.iter_mut();
-            instructions.find(|i| i.name == "add").unwrap().effects = effects;
+            let (machine, abi) = with_add(effects);
             let model = TargetModel::derive(&machine, &abi).unwrap();
-            let text = "select wrong\n (add (add (add $a $b) $c) r5) -> r5\n ORI rd=r5 ra=$a imm=0";
-            let mut rule = RuleSet::parse(&model, text).unwrap().rules.remove(0);
-            let mut forms = model.syntax.forms.iter();
-            let form = forms.position(|form| form.form.name == "ADD").unwrap();
-            let step = Step {
-                form,
-                operands: operands.into(),
-            };
-            rule.action = Action::Select(vec![step]);
+            let pattern = "(add (add (add $a $b) $c) r5) -> r5\n ORI rd=r5 ra=$a imm=0";
+            let rule = rule_with_add(&model, pattern, operands);
             let error = rules::check(&model, &rule).expect_err("no rule may do this");
             assert!(error.contains(reason), "{error}");
-            let budget = Budget::new(None, Duration::from_secs(60));
-            let answer = prove(
-                &model,
-                &rule,
-                rule.steps(),
-                About::Rule,
-                &Help::default(),
-                &budget,
-            );
-            let Err(Failure::Unsupported(reason)) = answer else {
+            let Err(Failure::Unsupported(reason)) = ask(&model, &rule) else {
                 panic!(
                     "the prover must refuse {operands:?}",
                     operands = rule.steps()
                 );
             };
             assert!(reason.contains("two values in one register"), "{reason}");
+        }
+    }
+
+    /// `$a + $b` in `r5`, with an `add` that also does `more`.
+    fn sum_and(more: Option<Effect>) -> (Machine, Abi) {
+        let [ra, rb] = ["ra", "rb"].map(|field| read_register_field(field, 32));
+        with_add([write("rd", add(ra, rb))].into_iter().chain(more).collect())
+    }
+
+    /// The rule for it.
+    fn sum(model: &TargetModel) -> Rule {
+        let [a, b] = ["a", "b"].map(|name| read(&Place::Virtual(name.into())));
+        let result = Operand::Register {
+            input: None,
+            output: Some(Place::Fixed(named("r5"))),
+        };
+        let pattern = "(add $a $b) -> r5\n ORI rd=r5 ra=$a imm=0";
+        rule_with_add(model, pattern, [result, a, b])
+    }
+
+    /// Only a branch goes somewhere else. The rule check refuses all others too, and this
+    /// does not rely on it.
+    #[test]
+    fn a_rule_for_a_value_does_not_jump() {
+        let pc = number(toy_isas::toymin::machine().isa.pc);
+        let jump = Effect::write_register(pc, constant(0x1000, 32));
+        for (more, is_right) in [(None, true), (Some(jump), false)] {
+            let (machine, abi) = sum_and(more);
+            let model = TargetModel::derive(&machine, &abi).unwrap();
+            let rule = sum(&model);
+            assert_eq!(rules::check(&model, &rule).is_ok(), is_right);
+            match ask(&model, &rule) {
+                Ok(()) => assert!(is_right, "the prover must refuse a jump"),
+                Err(Failure::Wrong(example)) => {
+                    assert!(!is_right, "{example}");
+                    assert!(example.contains("it changed the PC"), "{example}");
+                }
+                Err(failure) => panic!("{}", failure.text()),
+            }
+        }
+    }
+
+    /// [`Run::keeps_registers`] finds a register that is missing in the lists of the model,
+    /// also without [`Run::writes`].
+    #[test]
+    fn registers_are_kept_without_a_list_of_writes() {
+        let r6 = Effect::write_register(number(named("r6")), constant(0, 32));
+        // Here, `add` also writes the flags, which have 1 bit.
+        let toyflags = (toy_isas::toyflags::machine(), toy_isas::toyflags::abi());
+        for ((machine, abi), changed) in [
+            (sum_and(None), None),
+            (sum_and(Some(r6)), Some("it changed r6")),
+            (toyflags, Some("it changed flag_z")),
+        ] {
+            let mut model = TargetModel::derive(&machine, &abi).unwrap();
+            let add = form(&model, "ADD");
+            // Now, nobody knows what it writes besides its operand.
+            assert_eq!(
+                model.instructions[add].implicit.is_empty(),
+                changed.is_none()
+            );
+            model.instructions[add].implicit.clear();
+            let rule = sum(&model);
+            let (semantics, help) = (Semantics::new(&model), Help::default());
+            let registers = About::Rule.registers(&model, &rule).unwrap();
+            let question = Question::new(&model, &semantics, &rule, &help);
+            let mut run = Run::new(
+                question.ok().unwrap(),
+                rule.steps(),
+                &registers,
+                About::Rule,
+                Choice::OneForEachValue,
+                Constants::LeftOut,
+            )
+            .ok()
+            .unwrap();
+            let pattern = run.start().ok().unwrap();
+            let mut after = run.execute().ok().unwrap();
+            let kept = run.keeps_registers(&mut after).ok().unwrap();
+            let budget = Budget::new(None, LIMIT);
+            let (nothing, defined) = (Calculated::default(), &pattern.has_result);
+            match run.show(after, kept, nothing, defined, &budget) {
+                Ok(()) => assert_eq!(changed, None),
+                Err(Failure::Wrong(example)) => {
+                    assert!(example.contains(changed.expect(&example)), "{example}");
+                }
+                Err(failure) => panic!("{}", failure.text()),
+            }
+        }
+    }
+
+    /// The compiler copies a register that never changes, and the copy has its value. In the
+    /// stack pointer, this value is one more step.
+    #[test]
+    fn a_copy_of_a_register_that_never_changes() {
+        let [rd, a, b] = ["rd", "rs1", "rs2"].map(|field| read_register_field(field, 32));
+        let is_written = not_expr(equal(register_field("rd"), constant(0, 5)));
+        let sum = add(rd, add(a, b));
+        let in_place = Effect::write_register_if(is_written, register_field("rd"), sum);
+        let riscv = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+        let (machine, abi) = with_effects(riscv, "xor", vec![in_place]);
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        for (pattern, result, mistake) in [
+            ("(add $a $b)", "$dst", None),
+            ("(add (add $a $b) 1)", "$dst", Some("instead of")),
+            ("(add $a $b) -> sp", "sp", Some("in unsafe steps")),
+        ] {
+            let text = format!("select copy\n {pattern}\n XOR rd=x0 -> {result} rs1=$a rs2=$b");
+            let rule = RuleSet::parse(&model, &text).unwrap().rules.remove(0);
+            match ask(&model, &rule) {
+                Ok(()) => assert_eq!(mistake, None, "{text}"),
+                Err(Failure::Wrong(example)) => {
+                    assert!(example.contains(mistake.expect(&example)), "{example}");
+                }
+                Err(failure) => panic!("{}", failure.text()),
+            }
+        }
+    }
+
+    /// Only an access of the whole word, at its address, is one to the word near the code.
+    #[test]
+    fn a_word_near_the_code_has_four_bytes() {
+        let address = || derived_value("addr");
+        let half = zero_extend(read_memory(address(), 16), 32);
+        // The word after it does not change the value.
+        let next = read_memory(add(address(), constant(4, 32)), 32);
+        let both = add(read_memory(address(), 32), and_expr(next, constant(0, 32)));
+        let toyshort = || (toy_isas::toyshort::machine(), toy_isas::toyshort::abi());
+        let changed = |value| with_effects(toyshort(), "ldpc", vec![write("rd", value)]);
+        let (machine, abi) = toyshort();
+        let right = TargetModel::derive(&machine, &abi).unwrap();
+        for ((machine, abi), mistake) in [
+            (toyshort(), None),
+            (changed(half), Some("it loads something else")),
+            // Running the example stops at the second address.
+            (changed(both), Some("unmapped")),
+        ] {
+            let mut model = TargetModel::derive(&machine, &abi).unwrap();
+            let load = form(&model, "LDPC");
+            // The list of the model is wrong, so the rule check finds nothing.
+            model.instructions[load].memory = right.instructions[load].memory.clone();
+            let text = "select half\n (value #c)\n if c >= 0 && c < 65536\n \
+                        LDPC rd=$dst target=pool(c)";
+            let rule = RuleSet::parse(&model, text).unwrap().rules.remove(0);
+            rules::check(&model, &rule).unwrap();
+            match ask(&model, &rule) {
+                Ok(()) => assert_eq!(mistake, None),
+                Err(Failure::Wrong(example)) => {
+                    assert!(example.contains(mistake.expect(&example)), "{example}");
+                }
+                Err(failure) => panic!("{}", failure.text()),
+            }
         }
     }
 }

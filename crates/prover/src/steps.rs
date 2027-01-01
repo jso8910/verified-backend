@@ -473,6 +473,20 @@ mod tests {
         });
     }
 
+    /// The reader refuses it already: a proved fact says nothing about memory.
+    #[test]
+    fn a_step_reads_no_memory() {
+        on_toymin(|model| {
+            let text = "rewrite r\n (load32 $a)\n (load32 (add $a 0))";
+            let rule = RuleSet::parse(model, text).unwrap().rules.remove(0);
+            let semantics = Semantics::new(model);
+            let known = [(Node::Register("a".into()), semantics.unknown(0, 32))];
+            let read = value(&rule.pattern, &known, &mut semantics.sequence());
+            let text = read.map_err(Failure::text).unwrap_err();
+            assert!(text.contains("a step reads memory"), "{text}");
+        });
+    }
+
     thread_local! {
         static ASKED: RefCell<Vec<String>> = const { RefCell::new(vec![]) };
     }
