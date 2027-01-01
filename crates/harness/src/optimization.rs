@@ -877,6 +877,13 @@ impl Told {
         self.is_unsure = true;
         self.problems.push(error);
     }
+
+    /// After the last problem, if there is one.
+    fn hint(&mut self, next: &str) {
+        if let Some(last) = self.problems.last_mut() {
+            *last += &format!(". What to do next: {next}");
+        }
+    }
 }
 
 impl Place {
@@ -887,6 +894,30 @@ impl Place {
     /// `names` that contradicts one in the log of the run counts too. The name of a rule does
     /// not count. Each file is written whatever happens to the others, and nothing twice.
     fn tell(&self, model: &TargetModel, names: &[String], new: &[Contradiction]) -> Told {
+        let mut told = self.tell_without_hint(model, names, new);
+        self.hint_at_start(&mut told);
+        told
+    }
+
+    /// Says what to do about what was not possible: a start completes it.
+    fn hint_at_start(&self, told: &mut Told) {
+        let what = match told.of_run.is_empty() && !told.is_unsure {
+            true => "This also writes what is missing",
+            false => "That only writes what is missing, and then refuses",
+        };
+        told.hint(&format!(
+            "remove the cause, and then start an optimization of {} under any name. {what}",
+            self.run
+        ));
+    }
+
+    /// [`Self::tell`], for a caller that says itself what to do next.
+    fn tell_without_hint(
+        &self,
+        model: &TargetModel,
+        names: &[String],
+        new: &[Contradiction],
+    ) -> Told {
         let mut told = Told::default();
         let folder = folder_of(&self.runs, &self.run);
         let of_run = folder.and_then(|folder| {
@@ -1020,17 +1051,6 @@ impl Place {
         let run = (&*self.runs, &*self.run);
         let marked = mark_optimizations(model, run, &self.finished, &in_proofs);
         told.problems.extend(marked);
-        let what = match told.of_run.is_empty() && !told.is_unsure {
-            true => "This also writes what is missing",
-            false => "That only writes what is missing, and then refuses",
-        };
-        if let Some(last) = told.problems.last_mut() {
-            *last += &format!(
-                ". What to do next: remove the cause, and then start an optimization of {} under \
-                 any name. {what}",
-                self.run
-            );
-        }
         told.answers = of_run;
         told
     }
@@ -1041,7 +1061,8 @@ impl Place {
     fn may_write(&self, model: &TargetModel, rules: &Rules) -> Result<Vec<String>, String> {
         let written = rules.views().map(|rule| without_name(model, rule.text));
         let written = written.collect::<Result<BTreeSet<_>, _>>()?;
-        let told = self.tell(model, &optimizations_of(&self.runs, &self.run)?, &[]);
+        let names = optimizations_of(&self.runs, &self.run)?;
+        let mut told = self.tell_without_hint(model, &names, &[]);
         let mut all = vec![];
         add_new(&mut all, &told.of_run);
         add_new(&mut all, &told.named);
@@ -1049,16 +1070,26 @@ impl Place {
         all.retain(|why| {
             without_name(model, &why.rule).map_or(true, |same| written.contains(&same))
         });
-        let why = match reason_of(&all) {
-            Some(reason) => format!("there is a contradiction about one of them: {reason}"),
-            None if told.is_unsure => format!(
-                "nobody knows whether the prover contradicts itself about one of them: a log of \
-                 {} cannot be read",
-                self.run
-            ),
-            None => return Ok(told.problems),
-        };
         let name = full_name(&self.run, &self.name);
+        let why = match reason_of(&all) {
+            None if told.is_unsure => {
+                told.hint(&format!(
+                    "repair or move this log, and then use `vb final-rules {name}` or `--continue`"
+                ));
+                format!(
+                    "nobody knows whether the prover contradicts itself about one of them: a log \
+                     of {} cannot be read",
+                    self.run
+                )
+            }
+            reason => {
+                self.hint_at_start(&mut told);
+                match reason {
+                    Some(reason) => format!("there is a contradiction about one of them: {reason}"),
+                    None => return Ok(told.problems),
+                }
+            }
+        };
         let why = format!("the final rules of {name} are not written, because {why}");
         Err(also(why, told.problems))
     }

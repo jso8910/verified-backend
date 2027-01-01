@@ -432,9 +432,12 @@ fn nothing_is_written_if_another_optimization_has_a_contradiction() {
     fs::write(&other, format!("damaged\n{right}")).unwrap();
     for error in refused(&test, at_end(&test, NAME).unwrap()) {
         let place = format!("{}: line 1: ", other.display());
-        for part in ["nobody knows whether", &*place] {
+        let next = "What to do next: repair or move this log, and then use `vb final-rules \
+                    run/faster` or `--continue`";
+        for part in ["nobody knows whether", &*place, next] {
             assert!(error.contains(part), "{error}");
         }
+        assert!(!error.contains("start an optimization"), "{error}");
     }
 
     // What a killed program leaves, and a rule that nobody would write.
