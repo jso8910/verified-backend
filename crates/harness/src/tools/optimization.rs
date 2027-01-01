@@ -306,6 +306,9 @@ pub struct ListRulesArguments {
     #[schemars(description = text("list_rules.pattern"))]
     pub pattern: Option<String>,
     #[serde(default)]
+    #[schemars(description = text("list_rules.after"))]
+    pub after: Option<String>,
+    #[serde(default)]
     #[schemars(description = text("list_rules.others"))]
     pub others: bool,
 }
@@ -316,6 +319,9 @@ pub struct ListAllRulesArguments {
     #[serde(default)]
     #[schemars(description = text("list_rules.pattern"))]
     pub pattern: Option<String>,
+    #[serde(default)]
+    #[schemars(description = text("list_rules.after"))]
+    pub after: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -631,9 +637,9 @@ pub enum PatternIsIn {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ListedRules {
     pub rules: Vec<ListedRule>,
-    /// How many are not shown, because the answer would be too long.
+    /// How many come after these, and are not shown because the answer would be too long.
     pub left_out: usize,
-    pub note: &'static str,
+    pub note: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

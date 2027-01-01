@@ -961,6 +961,9 @@ pub enum RunnerEvent {
         /// count.
         is_possible: bool,
     },
+    /// At the end of a process that did not say all of its tokens in a way that the runner could
+    /// read. So the count of this agent may be too low. With each reason.
+    CountUncertain { agent: String, why: Vec<String> },
     /// The agent sent nothing to the LLM for more than 5 minutes.
     Wait {
         agent: String,
