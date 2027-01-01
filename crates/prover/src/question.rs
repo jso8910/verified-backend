@@ -1056,9 +1056,9 @@ impl<'q> Question<'q> {
 
 /// A reader of the example would not find the reason: it is a flag that the example does not
 /// name, because the target model says that it does not matter.
-const READS_A_FLAG: &str = "The rule is wrong only because an instruction reads a flag after \
+const READS_A_FLAG: &str = "This goes wrong only because an instruction reads a flag after \
                             other instructions have changed it. The target model does not say \
-                            that it reads this flag";
+                            that it reads this flag, so the model has a mistake";
 
 /// What the instructions of these sequences leave in registers in an example, where the
 /// manual does not say it. Only the last sequence has instructions.
