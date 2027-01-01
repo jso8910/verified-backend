@@ -6,7 +6,7 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-The next question is Q566.
+The next question is Q567.
 
 **Q562, what remains: does "Lanai's flags after a false condition are unknown" (Q409) also mean `select`?** The effect is built now, and only its use for `select` depends on this. `select` has a condition too and can set flags. But it always writes its result, and the flags come from this result. So the writer and the coordinator read [Q409](decisions.md#an-unknown-value-and-a-load-that-is-thrown-away) as not being about `select`.
 
@@ -56,3 +56,10 @@ Recommendation of the writer and the coordinator: a for all six. "Q564: a" is en
 - a) Allow it as built (recommended by the reviewer and the coordinator). On ARM with the 3,033 rules of stage 4, making the work list takes 27 s and not 72 s, almost only because of this. Which rules get a warning stays the same. Only near the limit, the text can name one better rule where it named several. The review found no error in about 3,400 random sets of rules.
 - b) Count these steps too. Then a rule near the limit can lose its warning.
 - c) Leave the faster check out.
+
+**Q566: should ARM get another run, and what changes before it?** [The first one](harnesses.md#the-third-real-run-arm) improved programs by only 0.1%, because of long answers, small limits and long waits. It used 27 of its 120 cents. Only a new run on ARM waits for this, since 31 December 2026, 22:30. **The start itself needs the designer's own message in the coordinator's chat,** with its budget.
+
+1. **Another run?** a) Yes, once, after the corrections below are reviewed and merged, from the rules of stage 4 again, with the same budget of 12,000,000 weighted tokens and $1.20 (recommended). It would also be comparable with the other two ISAs. b) Start it with the rules at the end of the first run. Then its 18 new rules are kept, but the result no longer shows what one run brings. c) No, ARM stays as it is for now.
+2. **May the orchestrator give an area less than the normal 400,000 tokens?** a) Not in this run: every area gets the normal limit, and the tool refuses a smaller one and says why (recommended). On OpenRISC it always left the normal limit by itself. This changes [the description](../prompts/optimization/orchestrator.md) of what it can choose. b) Yes, but at least 300,000. c) Yes, as now.
+
+What comes before the run in any case, without a question, because it is decided or only a setting: a shorter limit for the answers of `list_rules`, and the same limit for `find_instructions`; the faster checks, which save time for each submission on ARM (the largest part of it only with Q565 a); and a new measurement of the waits, this time with four agents at once and without an LLM.
