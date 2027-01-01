@@ -15,6 +15,7 @@ mod frames;
 mod hand_written;
 mod mixes;
 mod operations;
+mod passes;
 #[path = "../common/random_number.rs"]
 mod random_number;
 mod refused;
@@ -76,6 +77,8 @@ checks! {
     lowered_calls: |t| calls::check(t.model, t.tools);
     codegen_scaffolding: |t| codegen::check(t.model, t.machine_number, t.tools);
     loops_without_counter: |t| codegen::check_loop(t.tools);
+    merged_variables: |t| passes::check_merged(t.isa, t.model, t.tools);
+    promoted_calculations: |t| passes::check_promoted(t.isa, t.model, t.tools);
     unsupported_features: |t| codegen::check_unsupported(t.model, t.tools);
     refused_features: |t| refused::check(t.model, t.tools);
     many_long_jumps: |t| refused::check_many_long_jumps(t.isa, t.tools);
