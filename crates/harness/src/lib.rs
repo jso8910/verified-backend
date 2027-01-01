@@ -20,6 +20,7 @@ extern crate self as harness;
 mod accepting;
 mod answers;
 pub mod areas;
+mod calculations;
 #[cfg(test)]
 #[path = "../tests/common/mod.rs"]
 mod common;
@@ -55,6 +56,7 @@ pub mod tools;
 mod unnoticed;
 mod worthwhile;
 
+pub use calculations::{Calculations, Job as CalculationJob};
 pub use compiler::{Compiler, Side, Trials, step_limit};
 pub use groups::{Group, groups, is_general_access, is_in_frame};
 pub use measuring::{Measuring, built_with};

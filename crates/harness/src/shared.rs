@@ -115,6 +115,13 @@ pub struct Settings {
     /// one for each processor. Each needs 50 to 70 MB, and without enough memory, a right rule
     /// can be refused (Q440, Q501).
     pub proofs_at_once: NonZero<usize>,
+    /// How long the calculations about all rules together can take in one check of a submission
+    /// (Q579). Only an optimization has this limit. A run that continues can have another one.
+    pub check_limit: Duration,
+    /// How long after its first check one answer may start more checks whether a rule that seems
+    /// to be never used is needed (Q590). The last check can end later. Only the selection has
+    /// these checks.
+    pub needed_limit: Duration,
 }
 
 impl Settings {
@@ -139,6 +146,8 @@ impl Settings {
             report_characters: 10_000,
             calls_at_once: 4,
             proofs_at_once: NonZero::new(16).expect("it is not 0"),
+            check_limit: Duration::from_secs(600),
+            needed_limit: Duration::from_secs(30),
         }
     }
 
@@ -256,6 +265,8 @@ pub(crate) enum Step {
     Prepared,
     /// All programs have run, and the result is not in the log yet.
     Measured,
+    /// A check whether a rule is needed that seems to be never used.
+    Needed,
 }
 
 /// Everything here follows from the lines of the log.

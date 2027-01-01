@@ -3,16 +3,23 @@
 use std::{
     collections::BTreeMap,
     fs,
+    io::{self, Write},
+    panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     path::{Path, PathBuf},
     process,
+    sync::Arc,
+    thread,
 };
+
+use anyhow::Result as Ended;
 
 use cli::{
     benchmark::{self, Group},
     targets, versions,
 };
 use harness::{
-    Compiler, Measuring, Optimization, default_folder, folder_in, lines_in, log::Event, log_of,
+    Calculations, Compiler, Measuring, Optimization, default_folder, folder_in, lines_in,
+    log::Event, log_of,
 };
 use model::TargetModel;
 use programs::{
@@ -22,7 +29,7 @@ use programs::{
     suites::{Suite, lists::Target},
 };
 use runner::{
-    Budget, Interrupts, Open, Optimizing, Settings, Stop, optimize_until_end,
+    Budget, Interrupts, Open, Optimizing, Settings, Stop, end_program, optimize_until_end,
     report::optimization::OptimizationReport,
 };
 use server::optimization::StartingRules;
@@ -69,6 +76,9 @@ const NOTE_CHARACTERS: usize = 10_000;
 const QUESTION_CHARACTERS: usize = 10_000;
 const OPEN_QUESTIONS: usize = 5;
 
+/// The option for [`harness::Settings::check_limit`].
+const CHECK_SECONDS: &str = "--check-seconds";
+
 pub fn usage() -> String {
     format!(
         "       vb {COMMAND} optimization <isa> <run>/<name>\n           \
@@ -87,6 +97,7 @@ pub fn usage() -> String {
          [--question-characters <number, usually {QUESTION_CHARACTERS}>]\n           \
          [--open-questions <of one agent to the orchestrator, usually {OPEN_QUESTIONS}>]\n           \
          {PROOFS_AT_ONCE}\n           \
+         [{CHECK_SECONDS} <limit for what one check asks about all rules, usually 600>]\n           \
          Only the designer may use --raise-budget-to.",
         efforts = runner::Effort::NAMES.join("|"),
     )
@@ -179,6 +190,9 @@ impl Options {
         let limit = seconds("--seconds", take(&mut values, "--seconds")?)?;
         let mut harness = harness::Settings::new(limit);
         proofs_at_once(&mut values, &mut harness)?;
+        if let Some(limit) = values.remove(CHECK_SECONDS) {
+            harness.check_limit = seconds(CHECK_SECONDS, limit)?;
+        }
         let mut usual = |name, usual| {
             let value = values.remove(name);
             value.map_or(Ok(usual), |value| positive(name, value))
@@ -206,10 +220,10 @@ impl Options {
 
     /// Starts or continues the optimization, until all agents have ended, and gives the report.
     /// `visible` gives the visible half of the benchmark, and the number is that of the ELF
-    /// files for this target.
-    pub fn run(
+    /// files for this target. See [`with_calculations`] for the calculations.
+    pub fn run<'m>(
         &self,
-        model: &TargetModel,
+        (model, calculations): (&'m TargetModel<'m>, &Arc<Calculations<'m>>),
         machine_number: u16,
         visible: impl FnOnce() -> Result<Vec<Group<'static>>, String>,
     ) -> Result<String, String> {
@@ -228,14 +242,15 @@ impl Options {
         interrupts.end_at_second(|| {
             // Everything else takes much longer.
             self.settings.check_client(&interrupts)?;
+            let model = (model, calculations);
             self.work(model, machine_number, (&logs, rules), &visible, &interrupts)
         })
     }
 
     /// `logs` is the folder of all runs, and `finished` the one with their files.
-    fn work(
+    fn work<'m>(
         &self,
-        model: &TargetModel,
+        (model, calculations): (&'m TargetModel<'m>, &Arc<Calculations<'m>>),
         machine_number: u16,
         (logs, finished): (&Path, &Path),
         visible: &[Group],
@@ -262,6 +277,7 @@ impl Options {
             list,
             left_out,
         };
+        let model = (model, calculations);
         self.let_agents_work(model, (logs, finished), &measuring, interrupts)
     }
 
@@ -298,14 +314,18 @@ impl Options {
 
     /// The report is for a run that has its final report. After any other stop, there is an
     /// error, and the run can continue.
-    fn let_agents_work(
+    fn let_agents_work<'m>(
         &self,
-        model: &TargetModel,
+        (model, calculations): (&'m TargetModel<'m>, &Arc<Calculations<'m>>),
         folders: (&Path, &Path),
         measuring: &Measuring,
         interrupts: &Interrupts,
     ) -> Result<String, String> {
-        let open = |is_continued| self.open(model, folders, measuring.clone(), is_continued);
+        let open = |is_continued| {
+            let mut run = self.open(model, folders, measuring.clone(), is_continued)?;
+            run.calculate_with(calculations);
+            Ok::<_, String>(run)
+        };
         let run = open(self.is_continued)?;
         if let Some(Event::Optimizes(start)) =
             lines_in(run.folder())?.first().map(|line| &line.event)
@@ -328,6 +348,34 @@ impl Options {
         let lines = lines_in(run.folder())?;
         Ok(OptimizationReport::new(&self.name, &lines)?.to_string())
     }
+}
+
+/// Calls `work` with what calculates for the checks of an optimization. It must write its result
+/// itself, and close everything: if a calculation that a check has given up still goes on
+/// afterwards, nobody can end it, so this ends the whole program, as `main` would.
+pub fn with_calculations(
+    model: &TargetModel,
+    work: impl for<'m> FnOnce(&'m TargetModel<'m>, &Arc<Calculations<'m>>) -> Ended<()>,
+) -> Ended<()> {
+    thread::scope(|scope| {
+        let calculations = Calculations::new(|job| drop(scope.spawn(job)));
+        // The scope would wait for the calculations after a panic too.
+        let result = catch_unwind(AssertUnwindSafe(|| work(model, &calculations)));
+        if calculations.given_up() > 0 {
+            let code = match result {
+                Ok(Ok(())) => 0,
+                Ok(Err(error)) => {
+                    let _ = writeln!(io::stderr(), "Error: {error:?}");
+                    1
+                }
+                // Its message is written. This is the code of Rust.
+                Err(_) => 101,
+            };
+            let _ = io::stdout().flush();
+            end_program(code);
+        }
+        result.unwrap_or_else(|panic| resume_unwind(panic))
+    })
 }
 
 impl Numbers {

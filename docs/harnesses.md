@@ -93,6 +93,7 @@ Built, in `crates/harness`. `Run` in `run.rs` answers the calls of all agents, f
 | `searched` | [The search](#the-search-runs-first) is complete, and its result is saved. With a hash of the saved file, its versions, limit, numbers and time. The time is missing if the program was killed right after it had saved the result. |
 | `search_checked` | The rules of the search are proved again. With [the proofs](#times-and-methods-are-only-in-the-log), the rules that are left out, with the reasons, and the state of each entry with the others. Older logs have no states. |
 | `changed` | The rules change: the names of the removed rules, and the texts of the new ones. With the line of the call, or of `searched`. |
+| `needed_rules` | Just before a change: the warnings that a rule is never used that no tool shows, because an entry needs the rule, as described below. It replaces the last such line. Older logs have none, and then all warnings are shown. |
 | `answered` | The agent gets this answer. The line also has what the agent does not see: the time of the call, [the proofs](#times-and-methods-are-only-in-the-log), and the [reasons](#reasons-for-refusals) if the call was refused. |
 | `proved_again` | All rules are proved again before `ending`. With [the proofs](#times-and-methods-are-only-in-the-log). |
 | `contradicted` | Two answers about a rule contradict each other, or a rule that was proved before is wrong. With the text of the rule, both answers, the versions that gave the last one in `prover`, and whether it is only about the stack pointer. If the first answer is in the log, `earlier` has its line and versions. The line has a list, with everything that is known at this moment, so a stop of the program loses none. Older logs have one line for each rule. The run never continues. |
@@ -137,6 +138,13 @@ Steps 5 and 6 ask the solver for which constants the rules apply. Each question 
 - Not yet: if nobody can read the rules, the answer has only the first error.
 
 **`all_yours_are_covered`** is in every answer of `submit_rule`, `remove_rule` and `work_list`, unless the answer is only an error. It is true if rules cover all entries of the agent, also if the call changed nothing. **A warning has the name and the number of its rule,** in the form that `remove_rule` needs.
+
+**The warning that a rule is never used** comes only if the work list stays as good without the rule. [The check behind it](work-list.md#warnings) looks only at the pattern of the rule itself. An entry can still need the rule, for example for an address with an offset that does not fit in the instruction. Agents then tried to remove the rule, and the tool refused. So before a change is made, the tool asks for each new warning what `remove_rule` would say, with the same function (`try_rules` in `run.rs`). If it would refuse because of the other rules, no answer shows the warning ([decided](decisions.md#harnesses-for-the-llm), Q348 and Q384). 30 seconds after the first check for an answer, no further one starts, and the other new warnings are shown without one (Q590, `needed_limit` in `Settings`). They can be wrong, but `remove_rule` still checks every removal.
+
+- **Only new warnings are checked.** A warning is new if it has another rule, number or text than all before the change. For the others, and in `work_list`, the last result counts. A later change can make it outdated: then a warning is missing, or `remove_rule` refuses, because it always checks again.
+- **Each warning is checked alone.** Of two equal rules, each can go, but perhaps not both.
+- **Without an answer in time, the warning is shown,** as if nobody had checked it. The same holds for the warnings about the rules of the search, and for a log without `needed_rules`.
+- Which rules are accepted or removed does not depend on any of this.
 
 For one entry, `work_list` shows the newest submissions that have at most 100,000 characters together, and `attempts_left_out` says how many are missing. One that is longer alone is skipped. The same limit holds for the new versions of outdated rules in a refusal, which only names the others. The answer to a `check` with `run` is an error if it would be longer.
 
@@ -546,6 +554,35 @@ Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-o
 - **A question that is longer alone is refused,** and the answer says that the agent can split its submission. The reason in the log is `limit`, or the limit `shown_characters` for `ask_orchestrator`.
 - **`overview` has the same limit** for its submissions, questions and reports together, and `read_notes` for the notes. Both say how many are left out. Only `overview` with the number of a submission shows everything about it.
 
+##### The limit of a check
+
+**State: built** ([decided](decisions.md#harnesses-for-the-llm), Q579).
+
+**What it does.** Some questions of a check are about all rules together: the work list, rewrites that lead back to each other, and the costs. Each question to the solver has a limit, but nobody knows how many there are. Three rewrites of multiplications on Lanai needed more than an hour, and nothing could end them. So together they have a limit in each check, 10 minutes if `--check-seconds` says nothing else. After it:
+
+- **The submission is refused** with the reason `no_answer`, and the agent hears what can help (`check too long` in `prompts/optimization/answers.md`). Nothing is accepted. If it waits because of its costs, it keeps waiting, as always without an answer.
+- **The last check of `accept`** has the same limit. Then `accept` gives an error, and the submission stays as it is.
+- **The same rules again** are refused at once while the old calculation still goes on.
+
+**How it works.** `crates/harness/src/calculations.rs` runs these questions in a thread of their own. The time starts when the calculations do. So the random tests, the question about the stack pointer, and waiting for a place or another agent do not count. The first two have limits of their own, and the answers of the solver about single rules stay in the log. If the rules or areas change during a check, the next one has the whole time again.
+
+**Nobody can end a thread,** so a calculation goes on after the limit. Its result is thrown away: under one lock, it either was in time or is given up. It only adds answers of the solver to those that all checks share, and each of them is right by itself. It ends with the program:
+
+- **At the end, `vb` exits at once** if one still goes on. Before that, the log is closed, and the report or the error is written.
+- **If four go on at the same time, the run stops,** and a person can go on with `--continue`. This number is a guess.
+
+**`--continue` can have another limit,** and also takes logs from before there was one. The line of the runner at each start has all settings, so also the limit that holds from then on.
+
+**Known gaps:**
+
+- The work list at the start and at `--continue` has no limit, and neither has one rule in `list_rules`.
+- A given-up calculation needs a processor and memory until the program ends.
+- One agent can stop the whole run with four slow submissions, also with the same rules under other names, because those count as another change.
+- Ctrl-C waits for a check that is going on, at most for its limit. After `--continue`, this also holds for the second Ctrl-C while the queue checks a submission.
+- A submission that was proved already is refused too if other rules change and its new check takes too long.
+
+**How to test.** `cargo test -p harness --lib -- too_long calculations` holds a calculation as long as it needs. `cargo test -p cli --bin vb never_end` does it with the scripted client and rules whose check really does not end: a log without a limit, Ctrl-C, four calculations at once, and the final report.
+
 ##### Waiting because of costs
 
 **State: partly built.** A submission can have `combine` rules. Before the proof, the tool compares what both sides cost, and the submission waits if a rule is not worthwhile. Not built: switching off accepted rules. The compiler of a measurement applies `combine` rules, so such a submission can be accepted, and the instructions for agents offer them (`BUILT` in `crates/server/src/prompt/optimization.rs`).
@@ -577,7 +614,7 @@ Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-o
 
 **What it does:**
 
-1. It reads the options. Every number that the designer has not decided is a required option. `--unfinished`, `--note-characters`, `--question-characters`, `--open-questions` and `--proofs-at-once` have the decided values if they are not given.
+1. It reads the options. Every number that the designer has not decided is a required option. `--unfinished`, `--note-characters`, `--question-characters`, `--open-questions` and `--proofs-at-once` have the decided values if they are not given. `--check-seconds` is [the limit of a check](#the-limit-of-a-check).
 2. It reads the visible half of the benchmark, `tests/visible-half.txt`. Each line is the name of a group, as in `tests/benchmark.txt`, and `#` starts a comment. **Without this file, the command stops.** It checks that exactly one group of each pair is there. If not, the error says only how many pairs are wrong, because the missing names are the hidden ones. For a wrong line, it has only the number of the line. **It cannot see that the file has the hidden half instead of the visible one,** because that also has one group of each pair. Only the command that writes the file can exclude this (Q402).
 3. It takes the programs in these groups that are neither too short nor too long, and all of `tests/c`. It leaves out those that cannot work on this ISA, prints why, and writes it into the first line of the log.
 4. It proves all rules of `RUN` again, and builds a compiler with them. It refuses to start if a required entry is open, or if a program fails at `-O2` or `-Os`. The error names all of them.

@@ -346,7 +346,7 @@ impl<'a> Reading<'a> {
             Event::Started { .. } | Event::Optimizes(_) if line.number > 0 => {
                 return Err("the run starts a second time".into());
             }
-            Event::Started { .. } | Event::Assigned { .. } => {}
+            Event::Started { .. } | Event::Assigned { .. } | Event::NeededRules { .. } => {}
             Event::Optimizes(start) => self.ask(None, &start.questions),
             Event::Optimization(OptimizationEvent::Moved {
                 submission,
