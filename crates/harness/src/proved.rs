@@ -1012,6 +1012,7 @@ pub(crate) mod tests {
         thread,
     };
 
+    use isa_spec::instruction_semantics::{Effect, Register, constant, fixed_register};
     use prover::Method;
     use rules::test::{Failure, Inputs, Notice};
 
@@ -1024,6 +1025,13 @@ pub(crate) mod tests {
     const ADD: &str = "select add\n  (add $a $b)\n  ADD rd=$dst ra=$a rb=$b";
     const SUB: &str = "select sub\n  (sub $a $b)\n  SUB rd=$dst ra=$a rb=$b";
     const WRONG: &str = "select or\n  (or $a $b)\n  XOR rd=$dst ra=$a rb=$b";
+
+    /// Here, the result of a rule with several instructions can be in `sp`.
+    pub(crate) fn arm() -> &'static TargetModel<'static> {
+        let machine = Box::leak(Box::new(isa_arm::machine()));
+        let abi = Box::leak(Box::new(isa_arm::abi::aapcs32()));
+        Box::leak(Box::new(TargetModel::derive(machine, abi).unwrap()))
+    }
 
     /// Counts how many threads do something at the same time.
     #[derive(Default)]
@@ -1914,6 +1922,60 @@ pub(crate) mod tests {
             let (error, limits) = try_until(2, why);
             assert!(matches!(error, Some(NotAgain::Unproved(_))) && limits == [1]);
         }
+    }
+
+    fn logged(text: &str) -> Logged {
+        Logged {
+            name: "any".into(),
+            text: text.into(),
+            steps: None,
+            call: 0,
+            number: 0,
+            changed: 0,
+        }
+    }
+
+    /// Q569: another answer in the log about the stack pointer still counts for a wrong rule.
+    #[test]
+    fn a_contradiction_about_the_stack_pointer_is_no_refusal() {
+        let model = arm();
+        // It adds too much, and copies `$a` to the result first.
+        let text = "select lower\n  (add $a #c)\n  if c < 0\n  CMP_R rn=$a rm=$a\n  \
+                    SUB_I_COND rd=$a -> $dst rn=$a imm=-c cond=ne";
+        let refused = |said: &str| {
+            let line = serde_json::json!({ "number": 0, "milliseconds": 0, "event": { "proved_again": {
+                "proofs": [],
+                "stack_pointer": [{ "rule": "lower", "text": text, "answer": said, "solver": {} }],
+            } } });
+            let answers = Answers::read(model, &[serde_json::from_value(line).unwrap()]);
+            refused_now(model, &logged(text), &answers, &settings(LIMIT))
+        };
+        // Today it is `yes`, because the second instruction never happens.
+        assert!(refused("yes").is_some());
+        assert_eq!(refused("no"), None);
+    }
+
+    /// Q569: nobody knows whether such a rule is wrong.
+    #[test]
+    fn an_unsupported_rule_is_no_refusal() {
+        let mut all = toy_isas::all().into_iter();
+        let (mut machine, abi) = all.find(|(machine, _)| machine.name == "toymin").unwrap();
+        // LLVM can have another value in this register.
+        let effect = Effect::write_register(fixed_register(Register(5), 4), constant(0, 32));
+        let mut instructions = machine.isa.instructions.iter_mut();
+        let add = instructions.find(|one| one.name == "add").unwrap();
+        add.effects.push(effect);
+        let changed = TargetModel::derive(&machine, &abi).unwrap();
+        let answer = prove(&marked(&changed, ADD), LIMIT).0.err();
+        assert!(
+            matches!(answer, Some(NotProved::Unsupported(_))),
+            "{answer:?}"
+        );
+        let refused = |model: &TargetModel, text: &str| {
+            refused_now(model, &logged(text), &Answers::default(), &settings(LIMIT))
+        };
+        assert_eq!(refused(&changed, ADD), None);
+        assert!(refused(model("toymin"), WRONG).is_some());
     }
 
     #[test]

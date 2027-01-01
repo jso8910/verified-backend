@@ -548,7 +548,7 @@ fn a_rule_that_was_searched_again_is_named() {
     let mut first = start();
     first["optimizes"]["searched_again"] = json!({
         "optimization": "first", "old_name": "old", "old": { "text": "select old", "line": 3 },
-        "reason": "it is wrong for 5", "old_prover": version("before"),
+        "reason": "it is wrong for 5", "lines_of_run": 9, "old_prover": version("before"),
         "prover": version("now"), "new_name": "search.new", "new": "select search.new",
     });
     has(

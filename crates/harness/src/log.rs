@@ -243,9 +243,11 @@ pub struct SearchedAgain {
     /// An example for which the old rule is wrong, from the prover.
     pub reason: String,
     /// What proved the old rule last, and what refuses it. No "proved" of the run about the old
-    /// rule counts any more, except one from `prover`.
+    /// rule from before that counts any more, except one from `prover`.
     pub old_prover: Versions,
     pub prover: Versions,
+    /// How many lines the log of the run had then.
+    pub lines_of_run: u64,
     pub new_name: String,
     /// The text of the new rule, which is proved like all others.
     pub new: String,

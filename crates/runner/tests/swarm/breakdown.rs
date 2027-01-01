@@ -885,7 +885,7 @@ fn a_breakdown_reads_the_log_of_an_optimization() {
     let mut again = events[0].clone();
     again["optimizes"]["searched_again"] = json!({
         "optimization": "first", "old_name": "old", "old": { "text": "select old", "line": 3 },
-        "reason": "it is wrong for 5", "old_prover": search::Versions::current(),
+        "reason": "it is wrong for 5", "lines_of_run": 9, "old_prover": search::Versions::current(),
         "prover": search::Versions::current(), "new_name": "search.new", "new": "select search.new",
     });
     let text = of(&log_of(&[again]).concat()).unwrap();

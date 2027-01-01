@@ -9,6 +9,8 @@ use super::{from::say_wrong, *};
 
 const SUB: &str = "select sub\n  (sub $a $b)\n  SUB rd=$dst ra=$a rb=$b";
 const WRONG_SUB: &str = "select sub\n  (sub $a $b)\n  ADD rd=$dst ra=$a rb=$b";
+/// Right, and another rule than `ADD`.
+const TURNED: &str = "select add\n  (add $a $b)\n  ADD rd=$dst ra=$b rb=$a";
 
 fn with(rule: &str) -> Options {
     Options {
@@ -32,6 +34,16 @@ fn log_of_run(folder: &Path) -> PathBuf {
     folder.join(RUN).join("log.jsonl")
 }
 
+fn log_of(folder: &Path, name: &str) -> PathBuf {
+    folder.join(RUN).join(name).join("log.jsonl")
+}
+
+/// How a log has this text.
+fn inside(text: &str) -> String {
+    let text = json!(text).to_string();
+    text[1..text.len() - 1].to_owned()
+}
+
 fn change(log: &Path, old: &str, new: &str) {
     let text = fs::read_to_string(log).unwrap();
     assert!(text.contains(old), "{old}");
@@ -39,7 +51,7 @@ fn change(log: &Path, old: &str, new: &str) {
 }
 
 fn first(folder: &Path, name: &str) -> Optimizes {
-    let text = fs::read_to_string(folder.join(RUN).join(name).join("log.jsonl")).unwrap();
+    let text = fs::read_to_string(log_of(folder, name)).unwrap();
     let line: Line = serde_json::from_str(text.lines().next().unwrap()).unwrap();
     match line.event {
         Event::Optimizes(first) => *first,
@@ -144,7 +156,7 @@ fn continuing_takes_the_rule_from_the_log() {
     assert_eq!(next.searched_again, Some(again.clone()));
 
     // No other rule has this origin.
-    let log = folder.join(RUN).join(NAME).join("log.jsonl");
+    let log = log_of(&folder, NAME);
     let text = fs::read_to_string(&log).unwrap();
     let (line, others) = text.split_once('\n').unwrap();
     let mut line: Value = serde_json::from_str(line).unwrap();
@@ -166,16 +178,17 @@ fn begin(run: &Optimization) {
     run.begin("a", Some("sums")).unwrap();
 }
 
-/// An agent submits the rule that the start has replaced, under another name.
-fn submit_old(run: &Optimization) -> Result<Value, String> {
+/// An agent submits this rule under another name.
+fn submit_again(run: &Optimization, rule: &str) -> Result<Value, String> {
     note(run, "a", "idea", "text");
-    let again = WRONG_ADD.replace("select add\n", "select again\n");
+    let again = rule.replace("select add\n", "select again\n");
     submit(run, "a", &again, json!([]))
 }
 
+/// The same for the rule that the start has replaced.
 #[track_caller]
 fn is_refused(run: &Optimization) {
-    let answer = submit_old(run).unwrap();
+    let answer = submit_again(run, WRONG_ADD).unwrap();
     assert_eq!(answer["state"], "refused", "{answer}");
     let problem = &answer["results"][0]["problem"];
     assert!(problem["wrong"].is_string(), "{answer}");
@@ -184,11 +197,22 @@ fn is_refused(run: &Optimization) {
     run.rules().unwrap();
 }
 
-/// Adds an answer about the replaced rule to a log, from this version of the prover.
+/// Another version of the prover.
+fn other() -> Versions {
+    let mut other = Versions::current();
+    other.tool = "other".into();
+    other
+}
+
+/// Adds a "proved" about the replaced rule to a log, from this version of the prover.
 fn add_proved(log: &Path, prover: &Versions) {
+    add_answer(log, prover, WRONG_ADD, "proved");
+}
+
+fn add_answer(log: &Path, prover: &Versions, rule: &str, answer: &str) {
     let text = fs::read_to_string(log).unwrap();
     let proof = json!({
-        "rule": "add", "text": WRONG_ADD, "answer": "proved", "milliseconds": 1, "tested": "",
+        "rule": "add", "text": rule, "answer": answer, "milliseconds": 1, "tested": "",
     });
     let event = json!({ "continued": {
         "proof_seconds": 1.0, "question_seconds": 1.0, "prover": prover, "stack_pointer": [],
@@ -234,7 +258,7 @@ fn every_other_contradiction_is_still_serious() {
         let folder = refused(name);
         let run = try_start(model("toymin"), &folder, (RUN, NAME), with("add")).unwrap();
         begin(&run);
-        let own = folder.join(RUN).join(NAME).join("log.jsonl");
+        let own = log_of(&folder, NAME);
         (folder, run, own)
     };
     let serious = |folder: &Path, error: &str| {
@@ -243,21 +267,26 @@ fn every_other_contradiction_is_still_serious() {
         let error = try_with(folder, "later", with("add")).unwrap_err();
         assert!(error.contains("SERIOUS MISTAKE"), "{error}");
     };
-    // Today's version has proved the rule in the log of the run, or in that of the optimization.
-    for (name, is_own) in [("today-run", false), ("today-own", true)] {
-        let (folder, run, own) = started(name);
-        drop(run);
-        let log = if is_own { own } else { log_of_run(&folder) };
-        add_proved(&log, &Versions::current());
-        let run = resume(model("toymin"), &folder, options()).unwrap();
-        serious(&folder, &submit_old(&run).unwrap_err());
+    // After the refusal, any version has proved the rule in the log of the run, or in that of
+    // the optimization. `--continue` finds it, and also a later start without that.
+    for (name, is_own, prover) in [
+        ("today-run", false, Versions::current()),
+        ("today-own", true, Versions::current()),
+        ("other-run", false, other()),
+        ("other-own", true, other()),
+    ] {
+        for is_continued in [true, false] {
+            let (folder, run, own) = started(&format!("{name}-{is_continued}"));
+            drop(run);
+            let log = if is_own { own } else { log_of_run(&folder) };
+            add_proved(&log, &prover);
+            let error = match is_continued {
+                true => resume(model("toymin"), &folder, options()).map(drop),
+                false => try_with(&folder, "later", with("add")),
+            };
+            serious(&folder, &error.unwrap_err());
+        }
     }
-    // The same is found at a later start, if the program was killed before it told the run.
-    let (folder, run, _) = started("today-later");
-    is_refused(&run);
-    drop(run);
-    add_proved(&log_of_run(&folder), &Versions::current());
-    serious(&folder, "SERIOUS MISTAKE");
     // Another rule of the run is wrong in the log of the optimization.
     let (folder, run, own) = started("another-rule");
     drop(run);
@@ -265,12 +294,114 @@ fn every_other_contradiction_is_still_serious() {
     serious(&folder, "SERIOUS MISTAKE");
 }
 
+/// Q570 and Q355: the refusal at the start counts like every other "wrong".
+#[test]
+fn a_later_proof_of_the_refused_rule_is_a_contradiction() {
+    let started = |name: &str| {
+        let folder = refused(name);
+        try_with(&folder, NAME, with("add")).unwrap();
+        // As if the prover had refused this right rule.
+        for log in [log_of_run(&folder), log_of(&folder, NAME)] {
+            change(&log, &inside(WRONG_ADD), &inside(TURNED));
+        }
+        folder
+    };
+    // An agent submits it.
+    let folder = started("proved-by-agent");
+    let run = resume(model("toymin"), &folder, options()).unwrap();
+    begin(&run);
+    submit_again(&run, TURNED).unwrap();
+    while let Ok(true) = run.work() {}
+    let error = run.contradiction().expect("the start has refused it");
+    assert!(error.contains("SERIOUS MISTAKE"), "{error}");
+    drop(run);
+    let error = try_with(&folder, "later", with("add")).unwrap_err();
+    assert!(error.contains("SERIOUS MISTAKE"), "{error}");
+    // Another start proves it, as a rule of the run.
+    let folder = started("proved-by-start");
+    let error = try_with(&folder, "later", options()).unwrap_err();
+    let expected = format!("line 1 of the log of the run {RUN}/{NAME}");
+    assert!(
+        error.contains("SERIOUS MISTAKE") && error.contains(&expected),
+        "{error}"
+    );
+    let error = resume(model("toymin"), &folder, options()).map(drop);
+    assert!(error.unwrap_err().contains("SERIOUS MISTAKE"));
+}
+
+/// Another version has called the rule wrong that the search finds now. This is a
+/// contradiction too (Q355), also if the run never had this rule.
+#[test]
+fn the_new_rule_was_wrong_before() {
+    let folder = refused("new-wrong");
+    try_with(&folder, NAME, with("add")).unwrap();
+    let new = first(&folder, NAME).searched_again.unwrap().new;
+    add_answer(&log_of_run(&folder), &other(), &new, "wrong");
+    let error = try_with(&folder, "second", with("add")).unwrap_err();
+    assert!(error.contains("SERIOUS MISTAKE"), "{error}");
+}
+
+#[test]
+fn the_new_rule_gets_a_free_name_and_no_old_steps() {
+    let folder = refused("name");
+    try_with(&folder, NAME, with("add")).unwrap();
+    let name = first(&folder, NAME).searched_again.unwrap().new_name;
+    // Now another rule of the run has this name already.
+    let folder = refused("name-taken");
+    let log = log_of_run(&folder);
+    change(&log, "select sub\\n", &format!("select {name}\\n"));
+    change(&log, r#""rule":"sub""#, &format!(r#""rule":"{name}""#));
+    try_with(&folder, NAME, with("add")).unwrap();
+    let again = first(&folder, NAME).searched_again.unwrap();
+    assert_eq!(again.new_name, format!("{name}.2"));
+
+    // The rule with steps is refused.
+    let folder = small_base("again-steps");
+    try_with(&folder, "normal", options()).unwrap();
+    let normal = first(&folder, "normal");
+    let mut rules = normal.rules.iter().map(|rule| &rule.text);
+    let old = rules.find(|text| text.contains(base::COMMENT)).unwrap();
+    let wrong = old.replace("XOR", "OR");
+    let name = old.split_whitespace().nth(1).unwrap();
+    assert!(wrong != *old && normal.steps.contains_key(name));
+    proved_by_another_prover(&folder, &[(old, &wrong)]);
+    try_with(&folder, NAME, with(name)).unwrap();
+    let start = first(&folder, NAME);
+    assert!(start.steps.is_empty(), "{:?}", start.steps);
+    drop(resume(model("toymin"), &folder, options()).unwrap());
+}
+
+/// Only a whole first line counts, and what it says is proved like everything else.
+#[test]
+fn a_damaged_or_changed_first_line_gives_no_rule() {
+    let folder = refused("damaged");
+    try_with(&folder, NAME, with("add")).unwrap();
+    let log = log_of(&folder, NAME);
+    let whole = fs::read_to_string(&log).unwrap();
+    let end = whole.find('\n').unwrap();
+    let resume = || resume(model("toymin"), &folder, options()).map(drop);
+    // The program was killed during the start.
+    for cut in [0, 1, end / 2, end] {
+        fs::write(&log, &whole[..cut]).unwrap();
+        let error = resume().unwrap_err();
+        assert!(error.contains("has not started"), "{cut}: {error}");
+    }
+    fs::write(&log, &whole[..end / 2]).unwrap();
+    try_with(&folder, NAME, with("add")).unwrap();
+    resume().unwrap();
+    // Somebody has changed it.
+    let again = first(&folder, NAME).searched_again.unwrap();
+    change(&log, &inside(&again.new), &inside(WRONG_ADD));
+    let error = resume().unwrap_err();
+    assert!(error.contains("SERIOUS MISTAKE"), "{error}");
+}
+
 #[test]
 fn only_a_rule_that_the_prover_refuses_now_is_replaced() {
     let error_in = |folder: &Path, options| {
         let error = try_with(folder, NAME, options).unwrap_err();
         // The file can exist, because it is opened before the rules are proved.
-        let log = fs::read(folder.join(RUN).join(NAME).join("log.jsonl"));
+        let log = fs::read(log_of(folder, NAME));
         assert!(log.unwrap_or_default().is_empty(), "{error}");
         error
     };
@@ -285,10 +416,8 @@ fn only_a_rule_that_the_prover_refuses_now_is_replaced() {
     // The same version has proved it once.
     let folder = refused("once-the-same-version");
     let log = log_of_run(&folder);
-    let mut other = Versions::current();
-    other.tool = "other".into();
     add_proved(&log, &Versions::current());
-    add_proved(&log, &other);
+    add_proved(&log, &other());
     serious(&folder);
     // Nobody knows which version has proved it.
     let folder = refused("unknown-version");

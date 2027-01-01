@@ -813,6 +813,8 @@ struct Told {
     problems: Vec<String>,
     /// None if they could not be read.
     answers: Option<AnswersOfRun>,
+    /// What the starts of these optimizations have refused, with their names.
+    refused: Vec<(String, SearchedAgain)>,
 }
 
 /// See [`Place::answers_of_run`].
@@ -897,8 +899,14 @@ impl Place {
                 _ => None,
             };
             let again = first.and_then(|first| first.searched_again.as_ref());
-            let fewer = again.map(|again| answers.without_refused(model, again));
-            let answers = fewer.as_ref().unwrap_or(answers);
+            // A "proved" in this log contradicts the refusal too.
+            let changed = again.map(|again| {
+                told.refused.push((name.clone(), again.clone()));
+                let mut answers = answers.without_refused(model, again);
+                answers.add_refused(model, again, None);
+                answers
+            });
+            let answers = changed.as_ref().unwrap_or(answers);
             add_new(
                 &mut all,
                 &answers.contradictions(model, &answers.read_another(model, &lines)),
@@ -925,7 +933,9 @@ impl Place {
                     ..why.clone()
                 };
                 for rule in first {
+                    // The own log has it already, or gets it with `known` above.
                     if let Some(origin) = &rule.optimization
+                        && origin != name
                         && same.is_ok()
                         && without_name(model, &rule.text) == same
                     {
@@ -1157,9 +1167,7 @@ fn start_from<'m>(
         milliseconds: 0,
         event: Event::Optimizes(Box::new(first.clone())),
     };
-    if from.is_some() {
-        answers.extend(others.clone());
-    }
+    answers.extend(others.clone());
     let restored = Rules::restore(cases, &[line], &mut answers, settings);
     let (rules, questions) = restored.map_err(|why| {
         let (Some((mut log, _)), Some(from)) = (stopped, from) else {
@@ -1457,7 +1465,11 @@ impl<'m> Optimization<'m> {
         }
         // Opening a log makes the folder, so this must know that there is a run.
         let told = Self::tell_first(model, base.runs, (base.run, name), base.finished, false)?;
-        let of_run = base.place(name).answers_of_run(model, told.answers)?;
+        let mut of_run = base.place(name).answers_of_run(model, told.answers)?;
+        for (other, again) in &told.refused {
+            let log = format!("{}/{other}", base.run);
+            of_run.add_refused(model, again, Some(&log));
+        }
         let mut measuring = None;
         let mut notes = vec![];
         let mut again = None;
@@ -5066,7 +5078,7 @@ mod tests {
             ChangedFiles, ComparedGroup, ComparedProgram, ComparedRules, MeasuringTimes,
             ProgramResult, RunnerEvent, StartRule,
         },
-        proved::contradiction,
+        proved::{contradiction, tests::arm},
     };
 
     /// For an area that has `add`, without a selection run: most of these tests need no rules.
@@ -5168,13 +5180,6 @@ mod tests {
 
     fn at<'m>(run: &Optimization<'m>, step: Step, act: impl FnOnce(&Optimization<'m>) + Send + 'm) {
         *run.hook.lock().unwrap() = Some((step, Box::new(act)));
-    }
-
-    /// Here, the result of a rule with several instructions can be in `sp`.
-    fn arm() -> &'static TargetModel<'static> {
-        let machine = Box::leak(Box::new(isa_arm::machine()));
-        let abi = Box::leak(Box::new(isa_arm::abi::aapcs32()));
-        Box::leak(Box::new(TargetModel::derive(machine, abi).unwrap()))
     }
 
     const SAME: &str = "select same\n  (eq $a $b)\n  CMP_R rn=$a rm=$b\n  \
@@ -5356,6 +5361,32 @@ mod tests {
         let told = place.tell(model, &names, &[]);
         assert!(told.is_unsure && told.answers.is_none());
         assert!(place.answers_of_run(model, None).is_err());
+    }
+
+    /// The search of its start found a rule, and an agent submits it under another name. Its own
+    /// log is open, and has the contradiction already.
+    #[test]
+    fn nobody_tells_an_optimization_what_it_has_found() {
+        let model = model("toymin");
+        let runs = folder("optimization-tells-itself");
+        write_log(&runs.join("run"), vec![change(0, &[SUB])]);
+        let rule = StartRule {
+            text: ADD.into(),
+            line: 0,
+            optimization: Some("new".into()),
+        };
+        let _open = start_in(&runs.join("run/new"), "new", vec![rule]);
+        let place = Place {
+            runs: runs.clone(),
+            finished: runs.join("rules"),
+            run: "run".into(),
+            name: "new".into(),
+        };
+        let again = ADD.replace("select add", "select again");
+        let why = contradiction(About::Rule, "again", &again, "both");
+        let told = place.tell(model, &["new".into()], &[why]);
+        assert!(told.problems.is_empty(), "{:?}", told.problems);
+        assert_eq!((told.found.len(), told.of_run.len()), (1, 0));
     }
 
     #[test]

@@ -15,7 +15,8 @@ use crate::{
     run::Settings,
 };
 
-/// As in the search of a run: see [`::search::TRIED`].
+/// As in the search of a run. The same number is in `find` in `crates/search/src/found.rs`, so
+/// both must change together.
 const INSTRUCTIONS: usize = 2;
 
 /// What the start has instead of one rule of the run.
@@ -83,6 +84,7 @@ pub(super) fn search_again(
         reason,
         old_prover: old_prover.clone(),
         prover,
+        lines_of_run: lines.len() as u64,
         new_name,
         new,
     };
