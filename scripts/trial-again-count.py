@@ -4,7 +4,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 isa, clang, library, *versions = sys.argv[1:]
 MATURE = {"rv32im": ["--target=riscv32-unknown-elf", "-march=rv32im", "-mabi=ilp32"],
-          "arm7tdmi": ["--target=armv4t-none-elf", "-mabi=aapcs", "-mcpu=arm7tdmi", "-marm", "-mfloat-abi=soft"]}
+          "arm7tdmi": ["--target=armv4t-none-elf", "-mabi=aapcs", "-mcpu=arm7tdmi", "-marm", "-mfloat-abi=soft"],
+          "lanai": ["--target=lanai"]}
 COMMON = ["-std=gnu17", "-ffreestanding", "-fomit-frame-pointer", "-S", "-o", "-", "-Itests/libc/include"]
 
 def count(text):
@@ -31,15 +32,18 @@ def compile(job):
         command = ["clang", *MATURE[isa], "-fglobal-isel", "-Wno-global-isel", "-mllvm", "-global-isel-abort=2"]
     else:
         command = [clang, f"--target=vb{isa}", "-mllvm", f"-vb{isa}-rules={library}"]
-        if "+" in version:
-            command += ["-mllvm", f"-vb{isa}-test-again={version.split('+')[1]}"]
+        command += ["-mllvm", f"-vb{isa}-test-again={(version + '+').split('+')[1]}"]
     run = subprocess.run(["timeout", "120", *command, level, *COMMON, file], stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
     if run.returncode:
         return job, None, run.stderr[-300:]
+    if "VB_SHOW" in os.environ:
+        os.makedirs(f"again-code/{version}", exist_ok=True)
+        with open(f"again-code/{version}/{os.path.basename(file)}{level}.s", "w") as out:
+            out.write(run.stdout)
     return job, count(run.stdout), ""
 
 files = sorted(glob.glob("tests/c/*.c"))
-versions += ["clang", "clang-gisel"] if isa in MATURE else []
+versions += ["clang"] * (isa in MATURE) + ["clang-gisel"] * (isa in ("rv32im", "arm7tdmi"))
 jobs = [(v, f, l) for v in versions for f in files for l in ("-O2", "-Os")]
 with ThreadPoolExecutor(int(os.environ.get("VB_JOBS", 4))) as pool:
     results = {job: (numbers, error) for job, numbers, error in pool.map(compile, jobs)}

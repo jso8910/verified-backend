@@ -275,7 +275,7 @@ struct Work {
 }
 
 /// For a trial: the value of the option `-test-again` for the next rules that are prepared.
-pub static AGAIN: Mutex<String> = Mutex::new(String::new());
+pub static AGAIN: Mutex<Option<String>> = Mutex::new(None);
 
 /// What all programs need with the same rules.
 struct Made {
@@ -772,7 +772,7 @@ impl<'m> Trials<'m> {
         let rules = format!("-{}-rules={}", tools.triple(), library.display());
         let limit = format!("-{}-test-PostLegalizer-steps-error", tools.triple());
         let again = AGAIN.lock().map_err(|error| error.to_string())?.clone();
-        let again = (!again.is_empty()).then(|| format!("-{}-test-again={again}", tools.triple()));
+        let again = again.map(|again| format!("-{}-test-again={again}", tools.triple()));
         let options = [Some(rules), self.has_combines.then_some(limit), again];
         let options: Vec<_> = options
             .into_iter()
