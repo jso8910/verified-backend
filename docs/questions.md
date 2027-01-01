@@ -6,7 +6,36 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-The next question is Q612.
+The next question is Q615.
+
+**Q612: does the prover also forget flags in rules that the compiler keeps together?** You decided that the prover forgets each flag that the next instruction does not read, according to our list (Q597). So a mistake in the list cannot lead to a proof of a wrong rule. The compiler keeps some instructions together as one pseudo-instruction, for example if one passes a carry to the next. The answer to Q597 does not say what happens in these rules.
+
+- a) Nothing is forgotten there, because no other instruction can come in between.
+- b) It forgets there too. If a later instruction reads the flag according to the list, it gets the value of the last write again. So a rule like "set the carry, load a value, add with carry" can still be proved.
+
+**Recommended:** b, by the author and the coordinator. The same list decides which rules are kept together, so with a, the prover would trust the list that it should check. There is also a case that neither the prover nor the random tester would notice with a: an instruction sets a flag, and then a branch reads it that the list wrongly calls no reader. With a correct list, b refuses no correct rule.
+
+**Source:** the author read the code of the prover, the tester and the compiler. Nothing of this was run yet. Whether b makes proofs slower is being measured, and you hear it before the merge if they get clearly slower.
+
+**Waits:** the end of the change for Q597, from about this evening. It is built as b, and a is one more condition. The nine runs do not wait.
+
+**Q613: do other names of values count when a rule is searched again?** `--search-again` replaces a rule that today's prover refuses. An old "proved" about exactly this rule then does not count as a contradiction (Q570). "Exactly" ignores the name of the rule today, but not the names of its values. Everywhere else, they no longer count either (Q606).
+
+- a) They still count here. That is stricter. But if the run also proved the same rule once with other names, every later start reports a contradiction that is none, and refuses.
+- b) They do not count here either, as in Q606.
+
+**Recommended:** b, by the author and the coordinator. Both are the same rule for the prover. The other conditions of Q570 stay: the old answer must be from before the refusal, and from another version of the prover.
+
+**Q614: what happens to the final files if a log cannot be read after they were written?** After writing its final rules, an optimization reads the logs of the others once more (Q604). If one is damaged at this moment, nobody knows whether a rule is contradicted, but the files are there already and say "proved".
+
+- a) The command refuses, names the log, and says that nobody may use the files yet. They stay.
+- b) It refuses too, and deletes the files.
+
+**Recommended:** a, by the author and the coordinator. Older files of the same optimization may have been there before, and the next try refuses too, until somebody repairs or moves the log. The price: somebody who ignores the error can use these files.
+
+**Source of Q613 and Q614:** the author read the code. Neither case has happened in a run.
+
+**Waits:** the end of the change for Q604 to Q606, from about this evening. Until you answer, both are built as a, the stricter way for Q613. The nine runs do not wait.
 
 **Q610: which way of making constants again gets built?** LLVM can calculate a cheap constant again where it is needed, instead of keeping it in a register or saving it in memory. The second trial (Q588) had a variant that helps on all eight ISAs. The numbers compare the means of all programs in our comparison with today's compiler: cycles at `-O2` / bytes at `-Os`.
 
