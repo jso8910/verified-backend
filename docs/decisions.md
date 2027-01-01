@@ -180,6 +180,11 @@ Decided on 29 December 2026:
     - If the run has finished but its files are not there, `vb breakdown` shows everything, says at the top that the origins were not checked and why, and ends with an error code.
     - If the run has not finished, the files are compared with the log up to the point where they were written last. Without such a point, there is nothing to compare, and that is no error.
     - Only the rules and their origins are compared. So a later `vb prove` is no error, and a changed rule is one.
+  - **Four cases that this did not name** (Q568, option a for all four, 31 December 2026, passed on by vb-advisor). Built in no merged version yet.
+    - Another order of the same rules is an error, like a changed rule, because [the order of the file](#rules-that-change-less) can decide which rule the compiler takes.
+    - An optimization run writes no rule files yet, so nothing can be compared. The output says so at the top, and that the result does not count as final. This is no error code.
+    - If there are files, but the run has not finished and its log has no line about writing them, the output says so at the top and ends with an error code.
+    - The same holds if a run has not finished, its log says that it wrote files, and they are missing.
 
 ### A wrong combining rule in LLVM
 
@@ -641,7 +646,7 @@ Decided on 31 December 2026 (passed on by vb-advisor: "yes" to "Should I tell vb
   - Variables that other files can use are merged too. Constants are not.
   - Merged variables are only as large as every load, store and addition reaches: 2047 bytes on RV32IM, 32767 on OpenRISC, 511 on Lanai and 255 on ARM.
   - If the loads and stores of an ISA have no such offsets, nothing is merged.
-  - With `-fdata-sections`, they are merged anyway. The linker can then leave out merged variables only together.
+  - With `-fdata-sections`, nothing is merged (option b, changed by the designer on 31 December 2026, passed on by vb-advisor; before: merged anyway). Otherwise a linker script that places a variable by the name `.data.NAME` would no longer find a merged one, without an error. And the linker could leave out merged variables only together. Not built.
 - **Tail calls come later.** Until then, `musttail` is refused and all other calls are normal calls.
 - **How much of our distance to Clang comes from GlobalISel is measured now,** by comparing Clang with itself, with and without `-fglobal-isel`.
 
@@ -1880,9 +1885,10 @@ Decided on 31 December 2026, in the morning, passed on by vb-advisor. Nothing he
 
 **A second run on ARM** (Q566, 31 December 2026, passed on by vb-advisor), because [the first one](harnesses.md#the-third-real-run-arm) brought almost nothing:
 
-- **It runs once, from the rules of stage 4 again,** with 12,000,000 weighted tokens and $1.20 (1a). It still needs the designer's own message for the start.
+- **It runs once, from the rules of stage 4 again,** with 12,000,000 weighted tokens and $1.20 (1a). The designer has ordered the start, with [conditions](progress.md#the-second-run-on-arm-and-the-first-on-lanai) and until 2 January 2027, 9:00. After it, the first run on Lanai may follow, with conditions of its own.
 - **Every area gets the normal limit of 400,000 tokens** (2a). The tool refuses a smaller one and says why. Not built.
 - **Two conditions for the start:** checking one submission takes less than 2 minutes with four agents at once, measured without an LLM. And the prompts have the hint about divisions.
+- **The changed prompts are approved** (31 December 2026, passed on by vb-advisor). The wording may still change in the review if the meaning stays the same. If the meaning changes, the designer sees the text again. The start of the run is a separate message of the designer.
 - **The hint about divisions** is for the orchestrator and the agents. LLVM replaces a division or remainder by a constant before our rules see it, so rules for it are hardly ever used. Claude checks first under which conditions this is true. Not built.
 - **The final report:** its agent takes the names of the accepted rules from `overview`, and uses `list_rules` only with a `pattern`, because the complete list can be too long. Not built.
 
