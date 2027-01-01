@@ -1543,7 +1543,7 @@ impl Sequence<'_> {
     /// Lets a compiler insert other instructions before the next one, which is
     /// then at `address`. They put each of `values` in the register with the
     /// number in front of it, all at the same time. This includes values that are
-    /// there already.
+    /// there already. A register can be a flag, and then its value has one bit.
     ///
     /// Two of the numbers can be the same, but the compiler never puts different
     /// values into one register. So nothing has to hold where that would happen.
@@ -1552,8 +1552,9 @@ impl Sequence<'_> {
     /// compiler, only the registers with these numbers are in use.
     pub fn place(&mut self, address: &Expr, values: &[(Expr, Expr)]) -> Result<(), String> {
         for (register, value) in values {
+            let width = value.expr_width();
             let mut nameable = self.semantics.context.nameable(register);
-            if value.expr_width() != Some(32) || !nameable.any(|r| r.width == 32) {
+            if !nameable.any(|r| Some(r.width.into()) == width) {
                 return Err(format!("{register:?} cannot hold the value"));
             }
         }
@@ -1568,7 +1569,10 @@ impl Sequence<'_> {
         });
         let named: Vec<_> = named.collect();
         for (index, (a, first)) in named.iter().enumerate() {
-            for (b, second) in &named[index + 1..] {
+            let others = named[index + 1..].iter();
+            // A register has only one width, so two of these are different registers.
+            let others = others.filter(|(_, second)| second.expr_width() == first.expr_width());
+            for (b, second) in others {
                 let same_value = same_number(first, second);
                 let agree = either(negate(same_number(a, b)), same_value);
                 self.possible = both(self.possible.clone(), agree);

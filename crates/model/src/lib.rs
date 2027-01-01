@@ -171,7 +171,7 @@ impl InstructionModel {
 }
 
 /// A flag has one bit.
-fn is_flag(register: ArchitecturalRegister) -> bool {
+pub fn is_flag(register: ArchitecturalRegister) -> bool {
     register.width == 1
 }
 
