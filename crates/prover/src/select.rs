@@ -1121,8 +1121,8 @@ mod tests {
     use isa_abi::Abi;
     use isa_spec::{
         instruction_semantics::{
-            Effect, Expr, Register, add, constant, derived_value, fixed_register, not_expr,
-            read_register, read_register_field, register_field, zero_extend,
+            Effect, Expr, Register, add, and_expr, constant, derived_value, fixed_register,
+            not_expr, read_register, read_register_field, register_field, zero_extend,
         },
         machine::Machine,
     };
@@ -1311,12 +1311,20 @@ mod tests {
     #[test]
     fn registers_are_kept_without_a_list_of_writes() {
         let r6 = Effect::write_register(number(named("r6")), constant(0, 32));
-        for (more, is_right) in [(None, true), (Some(r6), false)] {
-            let (machine, abi) = sum_and(more);
+        // Here, `add` also writes the flags, which have 1 bit.
+        let toyflags = (toy_isas::toyflags::machine(), toy_isas::toyflags::abi());
+        for ((machine, abi), changed) in [
+            (sum_and(None), None),
+            (sum_and(Some(r6)), Some("it changed r6")),
+            (toyflags, Some("it changed flag_z")),
+        ] {
             let mut model = TargetModel::derive(&machine, &abi).unwrap();
             let add = form(&model, "ADD");
-            // Now, nobody knows that it writes `r6`.
-            assert_eq!(model.instructions[add].implicit.is_empty(), is_right);
+            // Now, nobody knows what it writes besides its operand.
+            assert_eq!(
+                model.instructions[add].implicit.is_empty(),
+                changed.is_none()
+            );
             model.instructions[add].implicit.clear();
             let rule = sum(&model);
             let (semantics, help) = (Semantics::new(&model), Help::default());
@@ -1338,17 +1346,17 @@ mod tests {
             let budget = Budget::new(None, LIMIT);
             let (nothing, defined) = (Calculated::default(), &pattern.has_result);
             match run.show(after, kept, nothing, defined, &budget) {
-                Ok(()) => assert!(is_right, "`r6` is not as before"),
+                Ok(()) => assert_eq!(changed, None),
                 Err(Failure::Wrong(example)) => {
-                    assert!(!is_right, "{example}");
-                    assert!(example.contains("it changed r6"), "{example}");
+                    assert!(example.contains(changed.expect(&example)), "{example}");
                 }
                 Err(failure) => panic!("{}", failure.text()),
             }
         }
     }
 
-    /// The compiler copies a register that never changes, and the copy has its value.
+    /// The compiler copies a register that never changes, and the copy has its value. In the
+    /// stack pointer, this value is one more step.
     #[test]
     fn a_copy_of_a_register_that_never_changes() {
         let [rd, a, b] = ["rd", "rs1", "rs2"].map(|field| read_register_field(field, 32));
@@ -1358,40 +1366,53 @@ mod tests {
         let riscv = (isa_riscv::machine(), isa_riscv::abi::ilp32());
         let (machine, abi) = with_effects(riscv, "xor", vec![in_place]);
         let model = TargetModel::derive(&machine, &abi).unwrap();
-        for (pattern, is_right) in [("(add $a $b)", true), ("(add (add $a $b) 1)", false)] {
-            let text = format!("select copy\n {pattern}\n XOR rd=x0 -> $dst rs1=$a rs2=$b");
+        for (pattern, result, mistake) in [
+            ("(add $a $b)", "$dst", None),
+            ("(add (add $a $b) 1)", "$dst", Some("instead of")),
+            ("(add $a $b) -> sp", "sp", Some("in unsafe steps")),
+        ] {
+            let text = format!("select copy\n {pattern}\n XOR rd=x0 -> {result} rs1=$a rs2=$b");
             let rule = RuleSet::parse(&model, &text).unwrap().rules.remove(0);
             match ask(&model, &rule) {
-                Ok(()) => assert!(is_right),
-                Err(failure) => assert!(
-                    !is_right && matches!(failure, Failure::Wrong(_)),
-                    "{}",
-                    failure.text()
-                ),
+                Ok(()) => assert_eq!(mistake, None, "{text}"),
+                Err(Failure::Wrong(example)) => {
+                    assert!(example.contains(mistake.expect(&example)), "{example}");
+                }
+                Err(failure) => panic!("{}", failure.text()),
             }
         }
     }
 
-    /// Only an access of a whole word is one to the word near the code.
+    /// Only an access of the whole word, at its address, is one to the word near the code.
     #[test]
     fn a_word_near_the_code_has_four_bytes() {
-        let half = zero_extend(read_memory(derived_value("addr"), 16), 32);
+        let address = || derived_value("addr");
+        let half = zero_extend(read_memory(address(), 16), 32);
+        // The word after it does not change the value.
+        let next = read_memory(add(address(), constant(4, 32)), 32);
+        let both = add(read_memory(address(), 32), and_expr(next, constant(0, 32)));
         let toyshort = || (toy_isas::toyshort::machine(), toy_isas::toyshort::abi());
-        let changed = with_effects(toyshort(), "ldpc", vec![write("rd", half)]);
-        for ((machine, abi), is_right) in [(toyshort(), true), (changed, false)] {
+        let changed = |value| with_effects(toyshort(), "ldpc", vec![write("rd", value)]);
+        let (machine, abi) = toyshort();
+        let right = TargetModel::derive(&machine, &abi).unwrap();
+        for ((machine, abi), mistake) in [
+            (toyshort(), None),
+            (changed(half), Some("it loads something else")),
+            // Running the example stops at the second address.
+            (changed(both), Some("unmapped")),
+        ] {
             let mut model = TargetModel::derive(&machine, &abi).unwrap();
             let load = form(&model, "LDPC");
             // The list of the model is wrong, so the rule check finds nothing.
-            model.instructions[load].memory[0].bytes = 4;
+            model.instructions[load].memory = right.instructions[load].memory.clone();
             let text = "select half\n (value #c)\n if c >= 0 && c < 65536\n \
                         LDPC rd=$dst target=pool(c)";
             let rule = RuleSet::parse(&model, text).unwrap().rules.remove(0);
             rules::check(&model, &rule).unwrap();
             match ask(&model, &rule) {
-                Ok(()) => assert!(is_right),
+                Ok(()) => assert_eq!(mistake, None),
                 Err(Failure::Wrong(example)) => {
-                    assert!(!is_right, "{example}");
-                    assert!(example.contains("it loads something else"), "{example}");
+                    assert!(example.contains(mistake.expect(&example)), "{example}");
                 }
                 Err(failure) => panic!("{}", failure.text()),
             }
