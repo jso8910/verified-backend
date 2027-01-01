@@ -1415,7 +1415,7 @@ mod tests {
         let run = Run::start(model, &folder, RUN, Settings::new(LIMIT)).unwrap();
         run.assign("a", &["`add`", "`sub`"].map(String::from))
             .unwrap();
-        let small = "select small\n  (add $a #c)\n  if c >= 0 && c < 0x1234\n  \
+        let small = "select small\n  (add $a #c)\n  if c * 3 == 0x2370\n  \
                      ADDI rd=$dst ra=$a imm=c";
         let small = json!({ "rules": small });
         run.call_json("a", "submit_rule", &small).unwrap();
