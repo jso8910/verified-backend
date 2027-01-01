@@ -313,15 +313,19 @@ fn a_flag_passes_over_instructions_that_do_not_read_it() {
 fn a_flag_that_may_stay_is_not_forgotten() {
     let (machine, abi) = (isa_arm::machine(), isa_arm::abi::aapcs32());
     let mut model = TargetModel::derive(&machine, &abi).unwrap();
-    let rule = |condition: &str| {
+    let rule = |pattern: &str, second: &str, last: &str| {
         format!(
-            "select both\n (and (eq $a $b) (eq $c $d))\n MOV_I rd=$z imm=0\n CMP_R rn=$a rm=$b\n \
-             CMP_R_COND rn=$c rm=$d cond=\"{condition}\"\n \
-             MOV_I_COND rd=$z -> $dst imm=1 cond=\"eq\""
+            "select both\n {pattern}\n MOV_I rd=$z imm=0\n CMP_R rn=$a rm=$b\n \
+             CMP_R_COND rn=$c rm=$d cond=\"{second}\"\n \
+             MOV_I_COND rd=$z -> $dst imm=1 cond=\"{last}\""
         )
     };
-    passes(&model, &rule("eq"));
-    fails(&model, &rule("ne"), "it gives");
+    let both = |second| rule("(and (eq $a $b) (eq $c $d))", second, "eq");
+    // If `$a` is `$b`, the first comparison has set the carry flag, and it stays.
+    let one = rule("(or (eq $a $b) (geu $c $d))", "ne", "hs");
+    passes(&model, &both("eq"));
+    fails(&model, &both("ne"), "it gives");
+    passes(&model, &one);
     for (form, facts) in model.syntax.forms.iter().zip(&mut model.instructions) {
         if form.form.name == "CMP_R_COND" {
             for (register, access) in &mut facts.implicit {
@@ -331,5 +335,6 @@ fn a_flag_that_may_stay_is_not_forgotten() {
             }
         }
     }
-    passes(&model, &rule("eq"));
+    passes(&model, &both("eq"));
+    passes(&model, &one);
 }
