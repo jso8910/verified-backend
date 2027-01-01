@@ -5,7 +5,7 @@ use std::{sync::Barrier, time::Instant};
 
 use harness::{
     Settings,
-    tools::{AGENT, Description, ORCHESTRATOR, describe},
+    tools::{AGENT, Description, ORCHESTRATOR, describe, offered},
 };
 
 use super::{base::try_resume_with, *};
@@ -360,7 +360,8 @@ fn an_agent_gets_nothing_of_the_orchestrator() {
         "waits_for_orchestrator"
     );
     let open = run.questions().unwrap();
-    let own = describe(AGENT);
+    // This run does not show the shares of the rules.
+    let own = offered(AGENT, options().shows_shares);
     let attack = |agent: &str| {
         // Those of the other roles, and what the runner does itself.
         for name in [
