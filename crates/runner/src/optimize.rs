@@ -151,12 +151,12 @@ pub fn how_ended(lines: &[Line]) -> Result<Ended, String> {
                 (is_written, is_last) = (true, true);
             }
             Event::Runner(event) => {
-                // After the report, agents only work again with a larger budget.
                 let raises = progress.budget_raises.len();
                 progress.add(event);
-                if matches!(event, RunnerEvent::Stopped { .. })
-                    || progress.budget_raises.len() > raises
-                {
+                if progress.budget_raises.len() > raises {
+                    // Agents work again, so an older report says nothing about the end.
+                    (is_written, is_last) = (false, false);
+                } else if matches!(event, RunnerEvent::Stopped { .. }) {
                     is_last = false;
                 }
             }
@@ -558,7 +558,9 @@ mod tests {
             &[start, USED, WRITTEN],
             &[start, USED, RESERVE, STOPPED],
             &[start, USED, WRITTEN, STOPPED, start],
-            &[start, USED, WRITTEN, STOPPED, raised, USED, STOPPED],
+            &[
+                start, USED, WRITTEN, STOPPED, raised, USED, WRITTEN, STOPPED,
+            ],
         ] {
             assert_eq!(ended(events), Ok(Ended::BudgetUsed), "{events:?}");
         }
@@ -576,6 +578,9 @@ mod tests {
             // Agents can have accepted more since then.
             &[start, USED, WRITTEN, STOPPED, raised],
             &[start, USED, WRITTEN, STOPPED, raised, STOPPED],
+            // The report is from before the larger budget.
+            &[start, USED, WRITTEN, STOPPED, raised, USED],
+            &[start, USED, WRITTEN, STOPPED, raised, USED, STOPPED],
         ] {
             let error = ended(events).expect_err(&format!("{events:?}"));
             assert!(error.contains("--continue"), "{error}");

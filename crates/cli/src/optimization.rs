@@ -17,7 +17,7 @@ use anyhow::{Error, Result as Checked};
 use cli::{
     benchmark::{self, Group},
     targets,
-    unseen::Scope,
+    unseen::{Scope, require_public_text},
     versions,
 };
 use harness::{
@@ -390,6 +390,9 @@ fn write_files(run: &Optimization, ended: Ended, finished: &Path) -> Result<(), 
         Ended::Finished => run.finish(finished, &versions)?,
         Ended::BudgetUsed => run.write_unfinished(finished, &versions)?,
     };
+    for problem in run.not_told() {
+        eprintln!("{problem}");
+    }
     Ok(())
 }
 
@@ -452,6 +455,8 @@ impl FinalRules {
     pub fn read_log(&mut self, scope: &Scope, logs: &Path) -> Checked<String> {
         let log = log_of(logs, &full_name(&self.run, &self.name)).map_err(Error::msg)?;
         let log = scope.read(log)?;
+        // Before anything else, because an error about a line can quote it.
+        require_public_text(log.lines().next().unwrap_or_default())?;
         let lines = parse(complete(log.as_bytes())).map_err(Error::msg)?;
         if !self.has_limit {
             let last = lines.iter().rev().find_map(|line| match &line.event {

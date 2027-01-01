@@ -13,7 +13,7 @@ use rules::{Rule, operation::Operation, work_list::Entry};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Called, End, Options, Origins, Reading, kind, length};
+use super::{Called, End, Options, Origins, Reading, is_for, kind, length};
 use crate::{Commit, progress::Place, report::kinds, tokens::Weights};
 
 /// Longer texts of agents are cut. The log has all of them.
@@ -362,6 +362,13 @@ impl<'a> Text<'a> {
             accepted.count(),
             self.rules.len() - run.search.left
         ));
+        let combines = self.rules.iter().filter(|rule| rule.is_combine()).count();
+        if combines > 0 {
+            self.say(&format!(
+                "- `combine` rules at the end: {combines}. They change operations before \
+                 instructions are chosen, so the tables below leave them out"
+            ));
+        }
         let names = run.helped.iter();
         let helped = names.filter(|name| self.rules.iter().any(|rule| rule.name == ***name));
         self.say(&format!(
@@ -913,7 +920,10 @@ impl<'a> Text<'a> {
 /// which is the same with its operands swapped, although nobody submitted a rule for it.
 fn solves(rule: &Rule, entry: &Entry) -> bool {
     let operation = entry.operation();
-    entry.is_for(rule) || matches!(operation, Operation::Compare(_)) && rule.serves(operation)
+    is_for(entry, rule)
+        || !rule.is_combine()
+            && matches!(operation, Operation::Compare(_))
+            && rule.serves(operation)
 }
 
 /// The lengths of all rules for an entry, each once.

@@ -33,7 +33,7 @@ impl Test {
         Self::at(small_base(&format!("measuring-{name}")))
     }
 
-    /// The same with all rules, for a test of starting or continuing.
+    /// The same with all rules, for a test of starting with them.
     pub fn with_all_rules(name: &str) -> Self {
         Self::at(base(&format!("measuring-{name}")))
     }

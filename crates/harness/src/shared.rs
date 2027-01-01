@@ -237,6 +237,11 @@ pub trait Harness<'m>: Default {
         vec![]
     }
 
+    /// Why these rules, which are all proved again, may not be written into the final files.
+    fn may_write(&self, _: &TargetModel, _: &Rules) -> Result<(), String> {
+        Ok(())
+    }
+
     /// Refuses a text that is over a limit which only this harness has. The log does not get
     /// it either.
     fn is_short(&self, _: &Call) -> Result<(), (Limit, String)> {
@@ -1367,6 +1372,8 @@ impl<'m, H: Harness<'m>> Shared<'m, H> {
         if state.rules.version() != rules.version() {
             return Err("the rules changed while the run was ending".into());
         }
+        // As late as possible, because others can find contradictions during the proofs.
+        self.harness.may_write(self.model, &rules)?;
         let missing = H::missing(&state.own);
         let proofs = ProofFile {
             versions: versions.clone(),

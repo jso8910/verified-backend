@@ -6,27 +6,54 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-The next question is Q598.
+The next question is Q604.
 
-**Q596: how does `vb breakdown` show the `combine` rules of an optimization?** `combine` rules change operations before instructions are chosen. Today `vb breakdown RUN/NAME` ends with an error if an optimization has accepted one. So the origins of its rules are never compared with the log, and by [Q574](decisions.md#starting-and-continuing-an-optimization) its result can never be final. The comparison itself works with them. The open part is only the tables with lengths and entries, which are made for rules that choose instructions.
+**Q599 to Q603: how are Haiku 5.5, Sonnet 5.6 and Opus 5.6 compared in the optimization harness?** You approved [a proposal](decisions.md#runs-of-the-optimization-harness) for this on RV32IM. The recommended plan is nine runs, three for each model, all from the 650 rules of stage 4. It would cost about 110 dollars at API prices, which is about 4% of the week until 3 January, 18:00. The limits allow at most 220 dollars, or 8.4% of the week. Reading the logs costs more on top: perhaps half a percent to one percent of the week for each run, which is a guess. **No run starts without your own message in the coordinator's chat.**
 
-- a) The tables leave them out, and one line says how many there are. Their origins are compared as for all other rules.
-- b) They get a row of their own in the tables.
-- c) For such an optimization, only the origins are compared, and the breakdown says that the rest is not built.
+| One run | Haiku 5.5 | Sonnet 5.6 | Opus 5.6 |
+|---|---|---|---|
+| The tokens of the first run on RV32IM at today's prices (calculated) | $0.66 | $11.60 | $23.19 |
+| Likely (a guess from these numbers) | $0.60 | $10 | $26 |
+| At most, with the limit of 12 million weighted tokens | about $1.20 | $24 | $48 |
 
-**Recommended:** a, by the reviewer and the coordinator. It is small, and hides nothing. A row can be added later if the numbers are interesting.
+**Q599: how many runs for each model?**
 
-**Source:** tried by the reviewer of #169 with a copy of the first optimization of OpenRISC: "`combine` rules are not allowed here: add_add_imm". The log of the first one of RV32IM has such a rule too.
+- a) One.
+- b) Three, in three blocks. Each block has one run of each model.
+- c) One block, and then you decide about the others.
 
-**Waits:** the merge of the final rules (#169), from the afternoon of 1 January.
+**Recommended:** b. No run was ever repeated with the same version, so nobody knows how much results vary by chance. One run for each model shows only very large differences. You can also stop after each block.
 
-**Q597: does the prover itself forget flags that the next instruction does not read?** It is about a second safeguard against a mistake in our own tool. Some instructions of a rule pass a flag to the next one, such as the carry of an addition. Then the compiler must keep them together. It decides this with a list of which instructions read flags. If the list were wrong, other instructions could come in between and change the flag, and the program would be wrong. The prover does not notice this today: it assumes that the flag keeps its value. Only the random tester notices it, because it also runs the instructions in other orders. The lists are right for all eight public ISAs, as far as the tests show.
+**Q600: do these runs count as final results?**
 
-- a) Yes. Between two instructions, the prover forgets each flag that the next one does not read according to the list. If the instruction reads it after all, the value is unknown, and the rule is not proved.
-- b) No. The random tester stays the only safeguard, and the documents say so.
+- a) No. They choose the model for the next optimization runs, and the hidden half of the benchmark stays closed.
+- b) Yes. Then the important part of the deliberate mistakes in our own code (`cargo-mutants`) must be finished first, and the command for the hidden half must be built.
 
-**Recommended:** a, by the reviewer and the coordinator. Then a mistake in the list cannot lead to a proof of a wrong rule in this way. It changes the prover, so it gets a strict review, and all stored proofs are made again, which takes some minutes. Whether proofs get slower is not measured. If something gets clearly slower, you hear the numbers before the merge.
+**Recommended:** a. The tool still changes, and b cannot be finished before 3 January.
 
-**Source:** the strict review of #163, which tried it: with a deliberately wrong list, the prover accepted three wrong rules, and the random tester refused all three.
+**Q601: which limits does each run have?**
 
-**Waits:** nothing. #163 is merged with the documents corrected.
+- a) The same number of weighted tokens as the first run, for all models: 12 million, of which at most 400,000 for an area.
+- b) The same number of dollars for all models.
+- c) As a, but 600,000 for an area and about 17 million for the run.
+
+**Recommended:** a. It has worked before. The report shows the gain at each cost, so the models can be compared at the same number of dollars too.
+
+**Q602: does the first run with Haiku on RV32IM count as one of its three?**
+
+- a) No, it is only shown beside them.
+- b) Yes. This saves about 60 cents and 45 minutes.
+
+**Recommended:** a. It used an older version of the tool, the compiler and the prompts.
+
+**Q603: what do the runs wait for?** All of them use the same version of the tool.
+
+- a) For the order of rules that overwrite an operand (Q591), the faster checks and the check of flags (#166, #163), cycles in `compile` (Q581), the warning about library calls (Q592, Q598) and the final rules (#169).
+- b) Only for Q591 and for #166 with #163.
+- c) For nothing.
+
+**Recommended:** a, but b if the others are not merged by 2 January, 12:00. Q591 changes which rules the compiler takes, so results without it are soon out of date. The second trial with constants (Q588) is not awaited: it is only a measurement, and you decide later what is built.
+
+**Source:** the tokens are counted in the log of [the first run on RV32IM](harnesses.md#the-first-real-run-rv32im). The prices are from Anthropic's page on 1 January. The share of the week compares the local logs (810 dollars since 31 December, 9:00) with the 31% that Claude Code shows. Nearly all of this was Opus, so it is not checked whether Haiku and Sonnet count in the same way.
+
+**Waits:** only these runs. They could start on 2 January if the answers are there by then.

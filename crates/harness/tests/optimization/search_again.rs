@@ -143,7 +143,7 @@ fn continuing_takes_the_rule_from_the_log() {
 
     // One that starts from it has the rule too, with its origin, and says it.
     let after = |name: &str, options| {
-        let _only = only_start();
+        let _starting = one_start();
         let (model, rules) = (model("toymin"), folder.join("rules"));
         let names = (RUN, NAME, name);
         Optimization::start_after(model, &folder, names, &rules, settings(), options).map(drop)
@@ -259,7 +259,7 @@ fn an_agent_hears_that_the_replaced_rule_is_wrong() {
     // Later starts read its log, in which the rule is wrong.
     hears(start("second", with("add")).unwrap());
     let next = {
-        let _only = only_start();
+        let _starting = one_start();
         let (model, rules) = (model("toymin"), folder.join("rules"));
         let names = (RUN, NAME, "next");
         Optimization::start_after(model, &folder, names, &rules, settings(), options())
@@ -450,7 +450,7 @@ fn only_a_rule_that_the_prover_refuses_now_is_replaced() {
     // There is no time to find out. The first rule is proved alone, so the error names it, and
     // not the next one after a search.
     let error = {
-        let _only = only_start();
+        let _starting = one_start();
         let (model, rules) = (model("toymin"), folder.join("rules"));
         let late = Settings {
             proofs_at_once: NonZero::<usize>::MIN,

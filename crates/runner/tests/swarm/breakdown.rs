@@ -879,6 +879,28 @@ fn a_breakdown_reads_the_log_of_an_optimization() {
             &["cannot count its submissions yet", "- Limits: 60 seconds"],
         );
     }
+    // Q596: a `combine` rule is only counted. Without that, this one would be one for `add`.
+    const COMBINE: &str = "combine turned\n  (add $a $b)\n  (add $b $a)";
+    let with_rule = |rule: &str| {
+        let mut events = events.to_vec();
+        events[2]["called"]["call"]["arguments"]["rules"] = json!(rule);
+        events.push(json!({ "changed": { "call": 2, "removed": [], "added": [rule] } }));
+        of(&log_of(&events).concat()).unwrap()
+    };
+    let (select, combine) = (with_rule(RULE), with_rule(COMBINE));
+    let line = "- `combine` rules at the end: 1. They change operations";
+    assert!(!select.contains("`combine`"), "{select}");
+    has(
+        &combine,
+        &[line, "Together they added 1 rules, and 2 are left"],
+    );
+    // This `select` rule is for no entry, so nothing else is another one.
+    let others = combine.lines().filter(|other| !other.starts_with(line));
+    assert_eq!(
+        others.collect::<Vec<_>>(),
+        select.lines().collect::<Vec<_>>()
+    );
+
     let replaced = "One rule of the run was replaced before the start: the prover refuses `old`";
     let text = of(&lines.concat()).unwrap();
     assert!(!text.contains(replaced), "{text}");
@@ -925,12 +947,12 @@ fn a_breakdown_reads_the_log_of_an_optimization() {
     assert!(of(&twice).unwrap_err().contains("a second time"));
 }
 
-/// Q220: `vb generate` does not read the log, so only this finds a wrong origin.
 /// The log of a run names no others.
 fn no_other<'l>(_: Option<&str>) -> Result<std::borrow::Cow<'l, [harness::log::Line]>, String> {
     panic!("another log was read")
 }
 
+/// Q220: `vb generate` does not read the log, so only this finds a wrong origin.
 #[test]
 fn the_files_of_a_run_must_have_the_origins_of_its_log() {
     let test = Test::new("breakdown_origins", 2);

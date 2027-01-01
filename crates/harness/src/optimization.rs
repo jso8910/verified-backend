@@ -127,6 +127,8 @@ pub struct Improvement<'m> {
     sides: ShownCosts,
     /// **A real run must always set it.** Without it, no check has a limit.
     calculations: Option<Arc<Calculations<'m>>>,
+    /// See [`Optimization::not_told`].
+    not_told: Mutex<Vec<String>>,
 }
 
 /// Everything here follows from the lines of the log, except what says otherwise.
@@ -632,6 +634,13 @@ impl<'m> Harness<'m> for Improvement<'m> {
         })
     }
 
+    fn may_write(&self, model: &TargetModel, rules: &Rules) -> Result<(), String> {
+        let place = self.place.as_ref();
+        let place = place.ok_or("nobody knows which other optimizations there are")?;
+        *self.not_told.lock().unwrap() = place.may_write(model, rules)?;
+        Ok(())
+    }
+
     fn is_short(&self, call: &Call) -> Result<(), (Limit, String)> {
         let options = self.options();
         let (limit, what, most, written) = match call {
@@ -844,6 +853,8 @@ struct Told {
     /// All contradictions in the logs, and those about rules of the run.
     found: Vec<Contradiction>,
     of_run: Vec<Contradiction>,
+    /// Those of `found`, each with the name of the optimization whose log has it.
+    named: Vec<Contradiction>,
     /// Whether there can be others, because something could not be read.
     is_unsure: bool,
     /// What was not possible, for whoever started this.
@@ -882,18 +893,16 @@ impl Place {
             let log = bytes_in(&folder)?;
             Ok((lines_of(&folder, &log)?, log))
         });
-        let mut in_proofs = match &of_run {
-            // Before that, it has no such file.
-            Ok((lines, _))
-                if lines
-                    .iter()
-                    .any(|line| matches!(line.event, Event::Writing { .. })) =>
-            {
-                contradictions_in(lines)
+        let mut in_proofs = vec![];
+        if let Ok((lines, _)) = &of_run {
+            told.of_run = contradictions_in(lines);
+            // Before this line, the run has no such file.
+            let mut events = lines.iter().map(|line| &line.event);
+            if events.any(|event| matches!(event, Event::Writing { .. })) {
+                in_proofs.clone_from(&told.of_run);
             }
-            _ => vec![],
-        };
-        told.of_run.clone_from(&in_proofs);
+        }
+        let known_to_run = told.of_run.len();
         let rules = of_run.and_then(|(lines, log)| {
             let rules = rules_after(model, &lines)?;
             let answers = Answers::read(model, &lines);
@@ -969,6 +978,7 @@ impl Place {
                     earlier: None,
                     ..why.clone()
                 };
+                told.named.push(with(&why.rule));
                 for rule in first {
                     // The own log has it already, or gets it with `known` above.
                     if let Some(origin) = &rule.optimization
@@ -990,7 +1000,7 @@ impl Place {
             }
             told.found.extend(all);
         }
-        add_new(&mut in_proofs, &told.of_run);
+        add_new(&mut in_proofs, &told.of_run[known_to_run..]);
 
         for (origin, all) in origins {
             let folder = folder_in(&self.runs, &self.run, &origin);
@@ -1005,6 +1015,7 @@ impl Place {
             let proofs = proofs_in(&files_of(&self.finished, isa, &self.run), isa);
             told.problems.extend(store(model, &in_proofs, &proofs));
         }
+        add_new(&mut in_proofs, &told.of_run);
         add_new(&mut in_proofs, &told.found);
         let run = (&*self.runs, &*self.run);
         let marked = mark_optimizations(model, run, &self.finished, &in_proofs);
@@ -1022,6 +1033,34 @@ impl Place {
         }
         told.answers = of_run;
         told
+    }
+
+    /// Q594: an error if the log of the run or of any of its optimizations has a contradiction
+    /// about one of these rules, under any name, or cannot be read. Otherwise, it gives what
+    /// could not be written about other contradictions.
+    fn may_write(&self, model: &TargetModel, rules: &Rules) -> Result<Vec<String>, String> {
+        let written = rules.views().map(|rule| without_name(model, rule.text));
+        let written = written.collect::<Result<BTreeSet<_>, _>>()?;
+        let told = self.tell(model, &optimizations_of(&self.runs, &self.run)?, &[]);
+        let mut all = vec![];
+        add_new(&mut all, &told.of_run);
+        add_new(&mut all, &told.named);
+        // One that cannot be read can be about any of them.
+        all.retain(|why| {
+            without_name(model, &why.rule).map_or(true, |same| written.contains(&same))
+        });
+        let why = match reason_of(&all) {
+            Some(reason) => format!("there is a contradiction about one of them: {reason}"),
+            None if told.is_unsure => format!(
+                "nobody knows whether the prover contradicts itself about one of them: a log of \
+                 {} cannot be read",
+                self.run
+            ),
+            None => return Ok(told.problems),
+        };
+        let name = full_name(&self.run, &self.name);
+        let why = format!("the final rules of {name} are not written, because {why}");
+        Err(also(why, told.problems))
     }
 
     /// What new answers of this optimization are also compared with, if its start has replaced
@@ -1709,6 +1748,12 @@ impl<'m> Optimization<'m> {
     /// program.
     pub fn calculate_with(&mut self, calculations: &Arc<Calculations<'m>>) {
         self.harness.calculations = Some(Arc::clone(calculations));
+    }
+
+    /// What could not be written about contradictions of other rules when the files were last
+    /// written. The caller must show this.
+    pub fn not_told(&self) -> Vec<String> {
+        self.harness.not_told.lock().unwrap().clone()
     }
 
     /// How many calculations still go on that were given up. Only the end of the program ends

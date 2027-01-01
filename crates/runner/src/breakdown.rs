@@ -151,7 +151,11 @@ pub fn breakdown(
         }
         rules.extend(read);
     }
-    let hand_written = options.hand_written.map(|text| read(model, text));
+    let hand_written = options.hand_written.map(|text| {
+        let rules = read(model, text)?;
+        refuse_combines(&rules)?;
+        Ok::<_, String>(rules)
+    });
     let hand_written = hand_written
         .transpose()
         .map_err(|error| format!("the hand-written rules: {error}"))?;
@@ -168,8 +172,6 @@ pub fn breakdown(
 
 fn read(model: &TargetModel, text: &str) -> Result<Vec<Rule>, String> {
     let rules = RuleSet::split(model, text).map_err(String::from)?;
-    // They would look like rules that cover something.
-    refuse_combines(rules.iter().map(|(_, rule)| rule))?;
     Ok(rules.into_iter().map(|(_, rule)| rule).collect())
 }
 
@@ -551,7 +553,7 @@ impl<'a> Reading<'a> {
 
     fn with_entries(&self, rules: Vec<Rule>) -> WithEntries<'a> {
         let rules = rules.into_iter().map(|rule| {
-            let entries = self.entries.iter().filter(|entry| entry.is_for(&rule));
+            let entries = self.entries.iter().filter(|entry| is_for(entry, &rule));
             let entries = entries.map(|entry| &*entry.name).collect();
             (rule, entries)
         });
@@ -699,6 +701,12 @@ fn why(answer: &Result<Value, String>) -> String {
         .chain(problems)
         .collect();
     all.join(" / ")
+}
+
+/// Whether the rule covers something of the entry. A `combine` rule covers nothing, so it is in no
+/// table (Q596).
+fn is_for(entry: &Entry, rule: &Rule) -> bool {
+    !rule.is_combine() && entry.is_for(rule)
 }
 
 /// How many instructions a rule needs. A rewrite needs other rules, so it has no number.

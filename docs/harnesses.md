@@ -372,6 +372,7 @@ Built in `crates/runner/src/breakdown.rs`, for [the evaluation](next-steps.md#wh
 - **Rules of [the search without an LLM](search.md) are counted separately,** never as accepted rules of agents. A section of its own has their number, the versions, limits and times of the search, and the rules that were left out. A run without the search says so there. The log has the state of each entry with them. In an older log without these states, the state of an entry is "not known" until a change of an agent changes it.
 - **A rule for `ltu` also counts for `gtu`,** the same comparison with swapped operands, because the compiler uses it for both.
 - **[An optimization](#the-state-of-an-optimization) can be read, but its submissions are not counted yet.** The breakdown says so.
+- **`combine` rules are in no table** ([decided](decisions.md#starting-and-continuing-an-optimization), Q596), because they change operations before instructions are chosen. One line says how many there are at the end, if there are any. They count in the numbers of added and remaining rules, and their origins are compared like all others. A file with hand-written rules cannot have them here.
 - **It compares [the files of the run](#the-file-with-the-proofs) with its log** ([decided](decisions.md#a-run-uses-only-its-own-rules), Q220). It reads them in `rules/` of the current folder, or in the folder of `--rules FOLDER`. Each rule must be in both, with the same content and the origin that the log gives it. A rule too many, a missing one, `hand-written` or the name of another run is a mismatch. Then the breakdown says at the top that the result does not count, and names up to five rules for each kind of difference. It ends with an error code. `origin_mismatches` in `crates/harness/src/origins.rs` does this. It proves nothing.
   - **If the run has not finished,** the log counts up to the line where the run wrote its files last. What it changed later is not in them, and that is no mistake.
   - **A later `vb prove` is no mismatch** if only answers and versions have changed. A rule that somebody changed is one.
@@ -678,7 +679,7 @@ The client, its version and the usage of the account are checked first. Once age
 
 ##### The final rules of an optimization
 
-**State: built** ([decided](decisions.md#starting-and-continuing-an-optimization), Q573 to Q577), and tested only with the scripted client. An optimization writes its rules and their proofs into `rules/ISA/RUN.NAME/`, with the same code and in [the same form](#the-file-with-the-proofs) as a run. `vb generate` accepts this folder without an option.
+**State: built** ([decided](decisions.md#starting-and-continuing-an-optimization), Q573 to Q577 and Q594), and tested only with the scripted client. An optimization writes its rules and their proofs into `rules/ISA/RUN.NAME/`, with the same code and in [the same form](#the-file-with-the-proofs) as a run. `vb generate` accepts this folder without an option.
 
 **When it writes them:**
 
@@ -697,9 +698,13 @@ The client, its version and the usage of the account are checked first. Once age
 
 **If a rule is contradicted later,** its line changes in the files of all optimizations of `RUN` that have the rule under any name, as in those of `RUN`. `mark_optimizations` in `crates/harness/src/optimization.rs` does this. Files that are missing stay missing. What could not be written is in the error, and the next start or `--continue` tries again.
 
+**Before the files are written, the logs of `RUN` and of all its optimizations are read** (Q594), each time, also for an optimization that is finished. This comes after all rules are proved again. Nothing is written if one of them has a contradiction about a rule that would be written, under any name, also if today's prover has proved the rule again. A log that cannot be read stops it too, until somebody repairs or moves it. An empty log or an incomplete last line does not. The error names the log. `Place::may_write` in `crates/harness/src/optimization.rs` does this with the code that a start uses. A contradiction about another rule does not stop it. If that could not be written everywhere, the command prints what is missing.
+
 **Known gaps:**
 
-- Before it writes, an optimization looks for contradictions in its own log and in that of `RUN`, but not in those of other optimizations. Whether it should is an open question (Q594).
+- **A contradiction can arrive after the logs are read and before the files are there.** Then the files say "proved", until the next start from `RUN` or the next try to write these files reads the logs again. It marks them.
+- **Nothing locks the files while they are marked.** If an optimization replaces its files at the same moment, the mark can be lost until the next start from `RUN`, or the new folder gets the older proofs with the mark. Whoever marks them cannot wait for the log of that optimization, because it is locked for as long as the optimization runs.
+- Only contradictions count here. If the log of another optimization has only a "wrong" about a rule that `RUN` does not have, nothing compares it with the "proved" in this one.
 - If the program was stopped between the end of the budget and the report, or after a raise before the next report, only `--continue` can write the files.
 
 ##### Measuring a submission

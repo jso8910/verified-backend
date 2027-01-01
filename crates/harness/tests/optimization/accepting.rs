@@ -979,7 +979,7 @@ fn two_agents_accept_at_the_same_moment() {
 /// has, no change comes twice, and the agent can accept what is left.
 #[test]
 fn accepting_continues_wherever_it_was_killed() {
-    let test = Test::with_all_rules("accept-killed");
+    let test = Test::new("accept-killed");
     let run = test.start();
     measured(&run, "a", DOUBLE, json!([]));
     let steps = add_sub_steps();

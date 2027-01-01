@@ -2,11 +2,12 @@
 use std::{borrow::Cow, collections::BTreeMap};
 
 use harness::{INCOMPLETE, files_of, lines_in, origin_mismatches};
-use proofs::ProofFile;
+use proofs::{Lock, ProofFile, rule_hash};
+use rules::RuleSet;
 
 use super::{
     accepting::{FASTER, accept, measured, measured_in_steps, together},
-    from::{add_contradictions, log_of, try_after},
+    from::{add_contradictions, copy_files, log_of, say_the_opposite, try_after},
     in_steps::{TRUE, steps},
     measuring::Test,
     *,
@@ -61,9 +62,15 @@ fn append(log: &Path, events: &[Value]) {
     fs::write(log, text).unwrap();
 }
 
+/// How many of its rules are contradicted, according to its files.
+fn marked(test: &Test, name: &str) -> usize {
+    let [_, proofs] = read(test, &full(name));
+    proofs.matches("wrong contradicted").count()
+}
+
 /// Opens it only to write its files.
 fn at_end(test: &Test, name: &str) -> Result<Optimization<'static>, String> {
-    let _only = only_start();
+    let _starting = one_start();
     let (model, rules) = (model("toymin"), finished(test));
     let names = (RUN, name);
     Optimization::reopen_at_end(model, &test.folder, names, &rules, settings(), |_| Ok(()))
@@ -273,7 +280,7 @@ fn what_cannot_be_written_leaves_everything_as_it_is() {
     let log = log_of(&test.folder, NAME);
     let before = fs::read_to_string(&log).unwrap();
     let refused = {
-        let _only = only_start();
+        let _starting = one_start();
         let names = (RUN, NAME);
         let no = |_: &[Line]| Err("it goes on".into());
         let (folder, rules) = (&test.folder, finished(&test));
@@ -308,12 +315,7 @@ fn a_contradiction_is_in_the_files_of_every_optimization_with_the_rule() {
     // It has the rule, and has never written files.
     drop(try_after(&test, SECOND, "third").unwrap());
 
-    let marked = |name: &str| {
-        let text = fs::read_to_string(
-            files_of(&finished(&test), "toymin", &full(name)).join("toymin.proofs"),
-        );
-        text.unwrap().matches("wrong contradicted").count()
-    };
+    let marked = |name: &str| marked(&test, name);
     let tell = || {
         let (model, rules) = (model("toymin"), finished(&test));
         Optimization::tell_run(model, &test.folder, (RUN, "x"), &rules, false)
@@ -323,15 +325,190 @@ fn a_contradiction_is_in_the_files_of_every_optimization_with_the_rule() {
     add_contradictions(&log_of(&test.folder, "third"), &[DOUBLE]);
     let _ = tell();
     assert_eq!((marked(NAME), marked(SECOND)), (0, 1));
-    assert!(!files_of(&finished(&test), "toymin", &full("third")).exists());
+    let of_third = files_of(&finished(&test), "toymin", &full("third"));
+    assert!(!of_third.exists());
+    // Its log does not know these files, so they are not its own.
+    fs::create_dir(&of_third).unwrap();
+    for (file, text) in ["toymin.rules", "toymin.proofs"]
+        .iter()
+        .zip(read(&test, &full(SECOND)))
+    {
+        fs::write(of_third.join(file), text).unwrap();
+    }
 
     // The name of the rule does not count.
     let add = base::ADD.replace("select add\n", "select another\n");
     add_contradictions(&log_of(&test.folder, "third"), &[&add]);
     let _ = tell();
     assert_eq!((marked(NAME), marked(SECOND)), (1, 2));
+    assert_eq!(marked("third"), 1, "as it was copied");
+    // Whoever started this hears it if the files cannot be marked.
+    let rules = files_of(&finished(&test), "toymin", &full(SECOND)).join("toymin.rules");
+    let lock = Lock::of(&rules).unwrap();
+    let error = tell().unwrap_err();
+    assert!(
+        error.contains("the files of the optimization next may not say this"),
+        "{error}"
+    );
+    drop(lock);
     // Nobody can write its files as right again.
     let error = at_end(&test, SECOND).map(drop).unwrap_err();
     assert!(error.contains("two answers"), "{error}");
     assert_eq!(marked(SECOND), 2);
+}
+
+/// Q577: the proofs of the run at a start, or at its `--continue`, find the contradiction.
+#[test]
+fn a_contradiction_that_the_run_finds_is_in_the_files_too() {
+    let written = |name: &str| {
+        let test = Test::new(name);
+        let run = test.start();
+        let versions = versions(model("toymin"));
+        run.write_unfinished(&finished(&test), &versions).unwrap();
+        assert_eq!(marked(&test, NAME), 0);
+        test
+    };
+    // Another prover has proved a wrong rule, which these files have too.
+    let test = written("files-start-contradicted");
+    let wrong = RuleSet::parse(model("toymin"), base::WRONG_ADD).unwrap();
+    let file = files_of(&finished(&test), "toymin", &full(NAME)).join("toymin.proofs");
+    let mut proofs = ProofFile::read(&fs::read_to_string(&file).unwrap()).unwrap();
+    let mut entries = proofs.entries.iter_mut();
+    let add = entries.find(|entry| entry.name == "add").unwrap();
+    add.hash = rule_hash(model("toymin"), &wrong.rules[0], None).unwrap();
+    fs::write(&file, proofs.to_string()).unwrap();
+    base::proved_by_another_prover(&test.folder, &[(base::ADD, base::WRONG_ADD)]);
+    let names = (RUN, SECOND);
+    let new = try_start(model("toymin"), &test.folder, names, test.options.clone());
+    let error = new.map(drop).unwrap_err();
+    assert!(error.contains("SERIOUS MISTAKE"), "{error}");
+    assert_eq!(marked(&test, NAME), 1);
+
+    let test = written("files-run-contradicted");
+    say_the_opposite(&test.folder.join(RUN).join("log.jsonl"));
+    let (model, rules) = (model("toymin"), finished(&test));
+    let _ = Run::resume(model, &test.folder, RUN, &rules, settings());
+    assert_eq!(marked(&test, NAME), 1);
+}
+
+/// Tries both ways to the files, which must leave everything as it is. Returns the errors.
+fn refused(test: &Test, run: Optimization) -> [String; 2] {
+    let versions = versions(model("toymin"));
+    let log = log_of(&test.folder, NAME);
+    let before = fs::read_to_string(&log).unwrap();
+    let error = run.write_unfinished(&finished(test), &versions);
+    let error = error.unwrap_err();
+    assert_eq!(run.finish(&finished(test), &versions), Err(error.clone()));
+    assert_eq!(fs::read_to_string(&log).unwrap(), before);
+    drop(run);
+    let again = at_end(test, NAME).and_then(|run| run.finish(&finished(test), &versions));
+    for event in ["\"proved_again\"", "\"writing\"", "\"ending\""] {
+        assert!(!fs::read_to_string(&log).unwrap().contains(event));
+    }
+    assert!(!files_of(&finished(test), "toymin", &full(NAME)).exists());
+    [error, again.unwrap_err()]
+}
+
+/// Q594: whoever else has found it, the rule is not written as proved.
+#[test]
+fn nothing_is_written_if_another_optimization_has_a_contradiction() {
+    let test = Test::new("files-others");
+    let run = test.start();
+    measured(&run, "a", DOUBLE, json!([]));
+    accept(&run, "a", 1).unwrap();
+    let names = (RUN, SECOND);
+    drop(try_start(model("toymin"), &test.folder, names, test.options.clone()).unwrap());
+    let other = log_of(&test.folder, SECOND);
+    let right = fs::read_to_string(&other).unwrap();
+
+    // RUN does not have this rule, and the name does not count.
+    let double = DOUBLE.replace("select double\n", "select twice\n");
+    add_contradictions(&other, &[&double]);
+    for error in refused(&test, run) {
+        for part in ["two answers", "the optimization next", "are not written"] {
+            assert!(error.contains(part), "{error}");
+        }
+    }
+    fs::write(&other, format!("damaged\n{right}")).unwrap();
+    for error in refused(&test, at_end(&test, NAME).unwrap()) {
+        let place = format!("{}: line 1: ", other.display());
+        for part in ["nobody knows whether", &*place] {
+            assert!(error.contains(part), "{error}");
+        }
+    }
+
+    // What a killed program leaves, and a rule that nobody would write.
+    let run = at_end(&test, NAME).unwrap();
+    let versions = versions(model("toymin"));
+    let write = || run.write_unfinished(&finished(&test), &versions);
+    let cut = format!("{right}{}", &right[..20]);
+    for left in ["", &right[..20], &cut] {
+        fs::write(&other, left).unwrap();
+        write().unwrap();
+        assert_eq!(fs::read_to_string(&other).unwrap(), left);
+    }
+    fs::write(&other, &right).unwrap();
+    add_contradictions(&other, &[base::WRONG_ADD]);
+    write().unwrap();
+    assert_eq!(run.not_told(), Vec::<String>::new());
+    assert_eq!(marked(&test, NAME), 0);
+
+    // One that arrives right after the logs were read: the next one who reads them marks it.
+    add_contradictions(&other, &[&double]);
+    let (model, rules) = (model("toymin"), finished(&test));
+    let _ = Optimization::tell_run(model, &test.folder, (RUN, "x"), &rules, false);
+    assert_eq!(marked(&test, NAME), 1);
+    assert!(write().unwrap_err().contains("two answers"));
+    assert_eq!(marked(&test, NAME), 1);
+}
+
+/// The log of an older run does not say that it wrote files.
+#[test]
+fn a_contradiction_of_a_run_without_files_counts() {
+    let test = Test::new("files-old-run");
+    let of_run = test.folder.join(RUN).join("log.jsonl");
+    let text = fs::read_to_string(&of_run).unwrap();
+    let lines = text.lines().map(|line| {
+        let mut line: Value = serde_json::from_str(line).unwrap();
+        if line["event"].get("writing").is_some() {
+            line["event"] = json!({ "runner": "unpaused" });
+        }
+        format!("{line}\n")
+    });
+    let old: String = lines.collect();
+    assert!(text.contains("\"writing\"") && !old.contains("\"writing\""));
+    fs::write(&of_run, old).unwrap();
+    let proofs = copy_files(&test);
+    let before = fs::read_to_string(&proofs).unwrap();
+    let run = test.start();
+    add_contradictions(&of_run, &[base::ADD]);
+    for error in refused(&test, run) {
+        assert!(error.contains("two answers"), "{error}");
+    }
+    assert_eq!(fs::read_to_string(&proofs).unwrap(), before);
+}
+
+/// Q596 is about how `vb breakdown` shows such a rule. Its origin is compared in any case.
+#[test]
+fn a_combine_rule_has_its_origin_too() {
+    let test = Test::new("files-combine");
+    let run = test.start();
+    together(&test, "cancel", FASTER.0, FASTER.1);
+    let cancel = "combine cancel\n  (add (sub $a $b) $b)\n  $a";
+    measured(&run, "a", cancel, json!([]));
+    accept(&run, "a", 1).unwrap();
+    let versions = versions(model("toymin"));
+    run.write_unfinished(&finished(&test), &versions).unwrap();
+    drop(run);
+    let [rules, proofs] = read(&test, &full(NAME));
+    let own = format!("llm:{RUN}/{NAME}");
+    assert_eq!(origins(&proofs)["cancel"], own);
+    let files = [rules.clone(), proofs.clone()];
+    assert_eq!(mismatches(&test, NAME, &files), Vec::<String>::new());
+    assert_eq!(proofs.matches(&own).count(), 1);
+    for other in [format!("llm:{RUN}"), format!("search:{RUN}/{NAME}")] {
+        let files = [rules.clone(), proofs.replace(&own, &other)];
+        let found = mismatches(&test, NAME, &files);
+        assert_eq!(found.len(), 1, "{other}: {found:?}");
+    }
 }

@@ -49,14 +49,15 @@ pub mod tokens;
 
 pub use optimize::{Ended, Optimizing, how_ended, optimize, optimize_until_end};
 
-/// The folder for the files of all finished runs, inside of the repository.
-pub const RULES: &str = "rules";
 pub use process::Effort;
 use process::{CacheTime, Files};
 pub use progress::Place;
 use progress::{Began, Progress};
 pub use swarm::{BeforeLimit, Kind, Left, Limits, NotAdded, Record, Round, Stop, Swarm, Work};
 use tokens::Weights;
+
+/// The folder for the files of all finished runs, inside of the repository.
+pub const RULES: &str = "rules";
 
 /// [`Settings::new`] has the values that are decided.
 #[derive(Clone, Debug)]

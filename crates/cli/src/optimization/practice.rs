@@ -402,6 +402,13 @@ hang
         lines.map(str::to_owned).collect()
     };
     assert_eq!(without_time(&again), without_time(&report));
+    let mut raised = practice.start("--continue --raise-budget-to 200000");
+    assert!(raised.wait().unwrap().success());
+    let error = practice.text("error", "report");
+    assert!(
+        error.contains("only a run stopped by its budget"),
+        "{error}"
+    );
     check_files(&practice, &files);
 
     // The same files without an LLM, also if the tools of a measurement are others now, and
@@ -419,6 +426,8 @@ hang
     for version in versions.unwrap().values_mut() {
         *version = "another".into();
     }
+    // The limit of a later start counts.
+    first["event"]["optimizes"]["proof_seconds"] = json!(7.0);
     let old = format!("{first}\n{others}");
     let names = ["toymin.rules", "toymin.proofs"];
     let read = || names.map(|name| fs::read_to_string(files.join(name)).unwrap());
@@ -439,7 +448,14 @@ hang
     }
     fs::remove_dir_all(&files).unwrap();
 
+    // As for `vb breakdown`, an error quotes nothing of such a log.
+    fs::write(&log, format!("{}\n{old}", cli::unseen::WARNING_NAMES[0])).unwrap();
+    assert!(cli::unseen::is_protected(&final_rules(&[]).unwrap_err()));
+
     fs::write(&log, old).unwrap();
+    let mut command = FinalRules::parse(PLACE, &[]).unwrap();
+    command.read_log(&scope, &practice.logs).unwrap();
+    assert_eq!(command.settings.proof_limit, Duration::from_secs(60));
     let breakdown = |finished: &Path| {
         let (text, problem) =
             cli::breakdown::breakdown_with(&scope, &practice.logs, PLACE, None, finished).unwrap();
@@ -482,6 +498,13 @@ hang
         "{text}"
     );
     assert!(problem.unwrap().contains("does not count"));
+
+    // Nobody hears why if another log of the chain is protected.
+    let of_run = practice.logs.join(base::RUN).join("log.jsonl");
+    let text = fs::read_to_string(&of_run).unwrap();
+    fs::write(&of_run, format!("{text}{}\n", programs::unseen::MARK)).unwrap();
+    let error = cli::breakdown::breakdown_with(&scope, &practice.logs, PLACE, None, &finished);
+    assert!(cli::unseen::is_protected(&error.map(drop).unwrap_err()));
 }
 
 /// `vb generate` without any `--allow`.
