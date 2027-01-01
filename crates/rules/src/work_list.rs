@@ -1705,6 +1705,8 @@ mod hand_written;
 mod tests {
     use std::time::Duration;
 
+    use rand::{RngExt, SeedableRng, rngs::StdRng, seq::IndexedRandom};
+
     use super::*;
 
     fn hand_written_rules(model: &TargetModel) -> RuleSet {
@@ -1943,5 +1945,194 @@ mod tests {
             );
         }
         assert_eq!(cases.answered(), 3);
+    }
+
+    /// Makes the list, and again with a solver that is also asked what a path knows already. It
+    /// must agree, and nothing in the list may change. It also proves each fact again. Returns how
+    /// many questions both had, without these proofs.
+    fn compare_facts(model: &TargetModel, rules: &RuleSet) -> [usize; 2] {
+        let isa = &model.machine.name;
+        let [known, asked] = [(); 2].map(|()| KnownCases::new(model));
+        let list = WorkList::decided_with(&known, rules);
+        let mut compiler = Compiler::with_cases(&asked, rules).unwrap();
+        compiler.check_facts();
+        let checked = WorkList::decided_by(&compiler);
+        // Also if there is no list, so that no wrong fact hides behind another error.
+        assert_eq!(compiler.failure(), None, "{isa}");
+        assert_eq!(format!("{list:#?}"), format!("{checked:#?}"), "{isa}");
+        [known.asked(), asked.asked()]
+    }
+
+    /// See `Path::facts` in `paths.rs`.
+    #[test]
+    fn facts_change_no_list() {
+        for_each_target(|model, rules| {
+            let [known, asked] = compare_facts(model, rules);
+            println!("{}: {known} questions, not {asked}", model.machine.name);
+            assert!(known <= asked);
+        });
+    }
+
+    /// The search joins the parts of a path again if nothing differs between them. What holds for
+    /// one part is no fact of the joined path.
+    #[test]
+    fn facts_of_a_part_are_not_kept_for_the_joined_path() {
+        let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let low = "(c & 0xffff) == 0x4321";
+        let conditions = [
+            &format!("{low} && c < 0x700"),
+            low,
+            "(c & 0xffff) != 0x4321",
+        ];
+        let text = conditions.iter().enumerate().map(|(index, condition)| {
+            format!(
+                "select value{index}\n  (value #c)\n  if {condition}\n  \
+                 LUI rd=$h imm=zext(c >> 16, 16)\n  ORI rd=$dst ra=$h imm=c & 0xffff\n"
+            )
+        });
+        let text = text.collect::<Vec<_>>().join("\n");
+        let mut rules = RuleSet::parse(&model, &text).unwrap();
+        // The others for constants would hide these.
+        let others = hand_written_rules(&model).rules.into_iter();
+        let others = others.filter(|rule| !rule.name.contains("constant"));
+        rules.rules.extend(others);
+        compare_facts(&model, &rules);
+    }
+
+    /// A condition on these constants. They are from a short list, so the conditions of several
+    /// rules overlap, follow from each other or exclude each other.
+    fn random_condition(rng: &mut StdRng, constants: &[&str]) -> String {
+        const MASKS: [&str; 6] = [
+            "0xff",
+            "0xff00",
+            "0xffff",
+            "0x8000",
+            "0xffff8000",
+            "0xfff00000",
+        ];
+        const VALUES: [&str; 7] = [
+            "0",
+            "1",
+            "0x100",
+            "0x8000",
+            "-0x8000",
+            "0x1234567",
+            "0x1234568",
+        ];
+        let part = |rng: &mut StdRng| {
+            let constant = *constants.choose(rng).unwrap();
+            let sum = constants.join(" + ");
+            let value = VALUES.choose(rng).unwrap();
+            match rng.random_range(0..3) {
+                0 => {
+                    let mask = MASKS.choose(rng).unwrap();
+                    let is = ["==", "!="].choose(rng).unwrap();
+                    format!("({constant} & {mask}) {is} 0")
+                }
+                1 => {
+                    let is = ["==", "!="].choose(rng).unwrap();
+                    format!("{constant} {is} {value}")
+                }
+                _ => {
+                    let is = ["<", ">=", "<=", ">"].choose(rng).unwrap();
+                    format!("{sum} {is} {value}")
+                }
+            }
+        };
+        let parts = (0..rng.random_range(1..=2)).map(|_| part(rng));
+        parts.collect::<Vec<_>>().join(" && ")
+    }
+
+    /// A rule for toymin. It can be wrong, because the list does not depend on proofs.
+    fn random_rule(rng: &mut StdRng, index: usize) -> String {
+        const TWO: &[&str] = &["b", "c"];
+        let low = "ADDI rd=$dst ra=$a imm=c & 0xfff";
+        let (kind, pattern, constants, body) = *[
+            (
+                "select",
+                "(value #c)",
+                &TWO[1..],
+                "LUI rd=$dst imm=c & 0xfff",
+            ),
+            (
+                "select",
+                "(value #c)",
+                &TWO[1..],
+                "LUI rd=$t imm=c & 0xff\n  ADDI rd=$dst ra=$t imm=c & 0xfff",
+            ),
+            (
+                "select",
+                "(value #c)",
+                &TWO[1..],
+                "LUI rd=$t imm=c & 0xff\n  LUI rd=$u imm=c & 0xfff\n  OR rd=$dst ra=$t rb=$u",
+            ),
+            ("select", "(add $a #c)", &TWO[1..], low),
+            (
+                "select",
+                "(load8u (add $a #c))",
+                &TWO[1..],
+                "LBU rd=$dst imm=c & 0xfff ra=$a",
+            ),
+            ("select", "(add (xor $a #b) #c)", TWO, low),
+            ("rewrite", "(add $a #c)", &TWO[1..], "(sub $a #(0 - c))"),
+        ]
+        .choose(rng)
+        .unwrap();
+        let condition = random_condition(rng, constants);
+        format!("{kind} random{index}\n  {pattern}\n  if {condition}\n  {body}\n")
+    }
+
+    /// The same for rules whose conditions overlap in ways that nobody would write.
+    #[test]
+    fn facts_change_no_list_of_random_rules() {
+        let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let hand_written = hand_written_rules(&model);
+        let mut rng = StdRng::seed_from_u64(1);
+        let (mut skipped, mut lists) = (0, 0);
+        for round in 0..30 {
+            let count = rng.random_range(1..=6);
+            let text: Vec<_> = (0..count)
+                .map(|index| random_rule(&mut rng, index))
+                .collect();
+            let text = text.join("\n");
+            let mut rules = RuleSet::parse(&model, &text).unwrap();
+            // The first rule in the file wins if two are equal, so both orders matter.
+            let at = [0, rules.rules.len()][round % 2];
+            rules
+                .rules
+                .splice(at..at, hand_written.rules.iter().cloned());
+            println!("round {round}:\n{text}");
+            let [known, asked] = compare_facts(&model, &rules);
+            println!("{known} questions, not {asked}");
+            skipped += asked - known;
+            lists += usize::from(WorkList::decided(&model, &rules).is_ok());
+        }
+        println!("{skipped} questions skipped, {lists} lists");
+        // Otherwise, this test would compare nothing.
+        assert!(skipped > 100 && lists > 15);
+    }
+
+    /// To count the values of a stack access, the search goes through the same rules again for
+    /// each case. Without [`Path::facts`](crate::paths::Path), it asked about them each time.
+    #[test]
+    fn counting_values_asks_nothing_that_is_decided() {
+        let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let mut rules = hand_written_rules(&model);
+        let masks = ["0xffffff00", "0xfffffc03", "0xfffff00f", "0xffffc03f"];
+        let more = masks.iter().enumerate().map(|(index, mask)| {
+            format!(
+                "select value{index}\n  (value #c)\n  if (c & {mask}) != 0\n  \
+                 LUI rd=$t imm=c & 0xff\n  ADDI rd=$dst ra=$t imm=c & 0xfff\n"
+            )
+        });
+        let more = more.collect::<Vec<_>>().join("\n");
+        let more = RuleSet::parse(&model, &more).unwrap();
+        rules.rules.extend(more.rules);
+        let [known, asked] = compare_facts(&model, &rules);
+        // A solver that is asked anyway gets the questions from before: 38.
+        assert!(known <= 12, "{known} questions, not {asked}");
     }
 }

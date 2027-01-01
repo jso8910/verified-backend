@@ -698,6 +698,12 @@ impl<'a> Compiler<'a> {
         self.asks_everything = true;
     }
 
+    /// See [`Solver::check_facts`].
+    #[cfg(test)]
+    pub fn check_facts(&mut self) {
+        self.solver.check_facts();
+    }
+
     /// For a test: no search for an example finds an answer.
     #[cfg(test)]
     pub fn give_up_on_examples(&mut self) {
