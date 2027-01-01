@@ -171,6 +171,7 @@ impl Rule {
             fixed: Reverse(fixed),
             cost: Cost {
                 cycles: self.least_cycles(model),
+                overwritten: number(self.overwritten(model))?,
                 registers: 0,
                 bytes: number(self.bytes_with_words(model))?,
                 flags: number(flags.count())?,

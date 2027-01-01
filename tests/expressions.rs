@@ -24,9 +24,9 @@ const REGISTER: &str = "$REGISTER";
 /// What each instruction costs, by its name in the ISA.
 pub type InstructionCosts = Vec<(String, u16)>;
 
-/// A question to the search of the work list, for the one of the compiler: the costs, the
+/// A question to the search of the work list, for the one of the compiler: the ISA, the costs, the
 /// rules, a function, and what the compiler must print about it, see [`all_expected`].
-pub type Asked = (InstructionCosts, String, String, Expected);
+pub type Asked = (String, InstructionCosts, String, String, Expected);
 
 /// The answer of a search without a limit of steps, and those of the searches after this limit.
 pub type Expected = [String; 1 + FEW_REWRITES.len()];
@@ -306,7 +306,7 @@ fn predicate(comparison: Comparison) -> &'static str {
 /// What the search of the compiler prints about a function.
 #[derive(Clone, Copy, Debug)]
 pub struct Printed<'a> {
-    /// The cycles, additional registers, bytes and changed flags, and the rules in the order of
+    /// The cycles, overwritten operands, additional registers, bytes and changed flags, and the rules in the order of
     /// their instructions. Nothing if there is no way.
     pub way: &'a str,
     /// Those of the first search.
@@ -317,8 +317,8 @@ pub struct Printed<'a> {
     pub again: Option<usize>,
 }
 
-/// The four numbers of a way, in the order in which they are compared.
-pub fn numbers(way: &str) -> Option<[u32; 4]> {
+/// The five numbers of a way, in the order in which they are compared.
+pub fn numbers(way: &str) -> Option<[u32; 5]> {
     let numbers: Vec<_> = way.split(' ').map_while(|n| n.parse().ok()).collect();
     numbers.try_into().ok()
 }
@@ -368,7 +368,14 @@ pub fn expected_costs(compiler: &Compiler, case: &Case) -> String {
         return String::new();
     };
     let names: Vec<_> = compiler.rules().map(|rule| &*rule.name).collect();
-    let numbers = [cost.cycles, cost.registers, cost.bytes, cost.flags].map(|n| n.to_string());
+    let numbers = [
+        cost.cycles,
+        cost.overwritten,
+        cost.registers,
+        cost.bytes,
+        cost.flags,
+    ];
+    let numbers = numbers.map(|n| n.to_string());
     let rules = case
         .used
         .iter()

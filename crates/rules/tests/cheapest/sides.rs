@@ -153,21 +153,23 @@ fn an_undecided_side_is_no_answer() {
 /// Cycles, then bytes, and nothing else.
 #[test]
 fn a_step_is_cheaper_by_its_cycles_and_then_its_bytes() {
-    let cost = |[cycles, registers, bytes, flags]: [u32; 4]| Cost {
+    let cost = |[cycles, overwritten, registers, bytes, flags]: [u32; 5]| Cost {
         cycles,
+        overwritten,
         registers,
         bytes,
         flags,
     };
-    let before = cost([4, 4, 4, 4]);
+    let before = cost([4; 5]);
     for (after, is_cheaper) in [
-        ([3, 9, 9, 9], true),
-        ([4, 9, 3, 9], true),
-        ([4, 0, 4, 4], false),
-        ([4, 4, 4, 0], false),
-        ([4, 4, 4, 4], false),
-        ([4, 0, 5, 0], false),
-        ([5, 0, 0, 0], false),
+        ([3, 9, 9, 9, 9], true),
+        ([4, 9, 9, 3, 9], true),
+        ([4, 0, 4, 4, 4], false),
+        ([4, 4, 0, 4, 4], false),
+        ([4, 4, 4, 4, 0], false),
+        ([4, 4, 4, 4, 4], false),
+        ([4, 0, 0, 5, 0], false),
+        ([5, 0, 0, 0, 0], false),
     ] {
         assert_eq!(cost(after).is_cheaper_step(before), is_cheaper, "{after:?}");
     }

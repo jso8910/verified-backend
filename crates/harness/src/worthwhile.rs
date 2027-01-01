@@ -123,6 +123,9 @@ pub struct Example {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Price {
     pub cycles: u32,
+    /// Logs from before this number was compared do not have it.
+    #[serde(default)]
+    pub overwritten: u32,
     pub registers: u32,
     pub bytes: u32,
     pub flags: u32,
@@ -132,6 +135,7 @@ impl From<Cost> for Price {
     fn from(cost: Cost) -> Self {
         Self {
             cycles: cost.cycles,
+            overwritten: cost.overwritten,
             registers: cost.registers,
             bytes: cost.bytes,
             flags: cost.flags,
@@ -212,12 +216,14 @@ fn shown(examples: &[Example], [both, one]: [&str; 2]) -> String {
         Some(price) => {
             let Price {
                 cycles,
+                overwritten,
                 registers,
                 bytes,
                 flags,
             } = price;
-            let values: [(&str, &dyn std::fmt::Display); 4] = [
+            let values: [(&str, &dyn std::fmt::Display); 5] = [
                 ("cycles", &cycles),
+                ("overwritten", &overwritten),
                 ("registers", &registers),
                 ("bytes", &bytes),
                 ("flags", &flags),
@@ -579,6 +585,26 @@ mod tests {
                            select one\n(mul $a 1)\nXOR rd=$t ra=$a rb=$a\n\
                            XOR rd=$u ra=$t rb=$a\nXOR rd=$v ra=$u rb=$a\n\
                            XOR rd=$w ra=$v rb=$a\nXOR rd=$dst ra=$w rb=$a\n\n";
+
+    #[test]
+    fn a_price_has_each_number_in_its_place() {
+        let cost = Cost {
+            cycles: 1,
+            overwritten: 2,
+            registers: 3,
+            bytes: 4,
+            flags: 5,
+        };
+        let example = Example {
+            constants: BTreeMap::new(),
+            before: Some(cost.into()),
+            after: None,
+        };
+        let shown = select_sides(&[example]);
+        let numbers = "1 cycles, 2 overwritten operands, 3 additional registers, 4 bytes and 5 \
+                       changed flags";
+        assert!(shown.contains(numbers), "{shown}");
+    }
 
     fn compared(selection: &str, combine: &str) -> ComparedSides {
         compared_on(model("toymin"), selection, combine)

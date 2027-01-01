@@ -560,6 +560,42 @@ impl Search<'_> {
     }
 }
 
+impl Rule {
+    /// How many values from before the rule its instructions replace, as in `$a -> $dst`. If
+    /// the program still needs such a value, LLVM has to copy it first, and that costs a
+    /// cycle which [`Rule::cost`] does not have. Each value counts once, and one that the
+    /// rule has made itself does not count.
+    ///
+    /// This also counts where the copy is always there: if the value is in a register that
+    /// LLVM does not allocate, if the new one must be in another register, or if LLVM does not
+    /// know that a pseudo-instruction replaces it (see [`Pseudo`]).
+    pub fn overwritten(&self, model: &TargetModel) -> usize {
+        let (mut replaced, mut written): (Vec<Place>, Vec<Place>) = (vec![], vec![]);
+        for step in self.steps() {
+            let mut outputs = vec![];
+            for operand in &step.operands {
+                let Operand::Register { input, output } = operand else {
+                    continue;
+                };
+                // A fixed register that only gets a new value needs no copy.
+                if let (Some(old), Some(new)) = (input, output)
+                    && old != new
+                    && !written.contains(old)
+                    && !replaced.contains(old)
+                {
+                    replaced.push(old.clone());
+                }
+                outputs.extend(output.clone());
+            }
+            let implicit = model.instructions[step.form].implicit.iter();
+            let implicit = implicit.filter(|(_, access)| access.write != Write::Never);
+            outputs.extend(implicit.map(|(register, _)| Place::Fixed(*register)));
+            written.extend(outputs);
+        }
+        replaced.len()
+    }
+}
+
 /// This place, and those whose values the instructions replace with its value one
 /// after the other. All of them can be in the same register.
 pub fn replaced(rule: &Rule, place: Place) -> Vec<Place> {

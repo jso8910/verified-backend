@@ -2662,6 +2662,23 @@ fn each_criterion_goes_before_the_next_one() {
                 multiply.replace("$dst", "$u")
             ),
         ),
+        // The first one needs fewer cycles, but only the second one keeps `$a`.
+        (
+            "cycles before overwritten operands",
+            "select first\n(sub $a $b)\nCMP_R rn=$a rm=$b\n\
+             ADD_R_COND rd=$a -> $dst rn=$a rm=$b cond=eq",
+            "select second\n(sub $a $b)\nCMP_R rn=$a rm=$b\nCMP_R rn=$a rm=$b\n\
+             LSL_R rd=$dst rm=$a rs=$b",
+        ),
+        // Both need 4 cycles. One has an additional register, the other one none.
+        (
+            "overwritten operands",
+            &format!("select first\n(sub $a $b)\n{long}"),
+            &format!(
+                "select second\n(sub $a $b)\n{}ADD_R_COND rd=$a -> $dst rn=$a rm=$b cond=eq",
+                "CMP_R rn=$a rm=$b\n".repeat(3)
+            ),
+        ),
         // Both need 4 cycles. One has 8 bytes, the other one 4.
         (
             "additional registers",
@@ -2820,6 +2837,83 @@ fn additional_registers_are_those_at_the_same_time() {
     riscv.with(|model| assert_eq!(additional(model, zero), 0));
 }
 
+/// How many values from before the rule the only rule in the text replaces.
+fn overwritten(model: &TargetModel, text: &str) -> usize {
+    let rules = RuleSet::parse(model, text).unwrap();
+    let [rule] = &rules.rules[..] else {
+        panic!("{text} is not one rule");
+    };
+    let overwritten = rule.overwritten(model);
+    // The search leaves out candidates by this one, so it must not be worse.
+    let decoder = model.machine.isa.decode_index();
+    let least = rule.least_priority(model).unwrap();
+    assert!(least <= rule.priority(model, &decoder).unwrap(), "{text}");
+    assert_eq!(least.cost.overwritten as usize, overwritten, "{text}");
+    overwritten
+}
+
+#[test]
+fn each_operand_that_a_rule_overwrites_counts_once() {
+    let short = |pattern: &str, instructions: &str| {
+        let text = format!("select rule\n{pattern}\n{instructions}");
+        common::toyshort().with(|model| overwritten(model, &text))
+    };
+    let sum = "(add $a $b)";
+    for (pattern, instructions, expected) in [
+        (sum, "ADD rd=$a -> $dst rs=$b", 1),
+        // In the middle, also if the rule reads the operand again.
+        (sum, "ADD rd=$a -> $t rs=$b\nSUB rd=$t -> $dst rs=$b", 1),
+        (sum, "ADD rd=$a -> $t rs=$b\nSUB rd=$t -> $dst rs=$a", 1),
+        // The same one twice, and two.
+        (
+            sum,
+            "ADD rd=$a -> $t rs=$b\nADD rd=$a -> $u rs=$b\nADD rd=$t -> $dst rs=$u",
+            1,
+        ),
+        (
+            sum,
+            "ADD rd=$a -> $t rs=$b\nADD rd=$b -> $u rs=$t\nADD rd=$t -> $dst rs=$u",
+            2,
+        ),
+        // Both operands of the pattern are the same one.
+        ("(add $a $a)", "ADD rd=$a -> $dst rs=$a", 1),
+        // Values that the rule has made, also from a constant.
+        (sum, "MOV rd=$t rs=$a\nADD rd=$t -> $dst rs=$b", 0),
+        (
+            "(add $a #c)",
+            "MOVI rd=$t imm=c & 255\nADD rd=$t -> $dst rs=$a",
+            0,
+        ),
+        // The result is in another register, so the copy is always there.
+        ("(add $a $b) -> r1", "ADD rd=$a -> r1 rs=$b", 1),
+        // Nothing is copied.
+        ("(add r1 $a) -> r1", "ADD rd=r1 -> r1 rs=$a", 0),
+    ] {
+        let found = short(pattern, instructions);
+        assert_eq!(found, expected, "{pattern}\n{instructions}");
+    }
+
+    let compare = "CMP_R rn=$a rm=$b\n";
+    for (instructions, expected) in [
+        ("ADD_R_COND rd=$a -> $dst rn=$a rm=$b cond=eq", 1),
+        // LLVM does not know that the operand is replaced, because the rule still needs it.
+        // So it always reserves a register for the copy.
+        (
+            "ADD_R_COND rd=$a -> $t rn=$a rm=$b cond=eq\nADD_R rd=$dst rn=$t rm=$a",
+            1,
+        ),
+        // The value of a fixed register from before the rule is always copied.
+        ("ADD_R_COND rd=sp -> $dst rn=$a rm=$b cond=eq", 1),
+    ] {
+        let text = format!("select rule\n(sub $a $b)\n{compare}{instructions}");
+        assert_eq!(overwritten(arm(), &text), expected, "{text}");
+    }
+    // An instruction has written the register without an operand for it.
+    let text = "select rule\n(add $a $b)\nSETLR rs=$a\nADD rd=r3 -> $dst rs=$b";
+    let target = toyshort_with_implicit_r3();
+    target.with(|model| assert_eq!(overwritten(model, text), 0));
+}
+
 /// Each word near the code counts 4, whatever it holds.
 #[test]
 fn the_size_has_the_words_near_the_code() {
@@ -2846,15 +2940,16 @@ fn the_size_has_the_words_near_the_code() {
 /// The next one always says the opposite.
 #[test]
 fn costs_of_whole_expressions_compare_field_by_field() {
-    let cost = |[cycles, registers, bytes, flags]: [u32; 4]| Cost {
+    let cost = |[cycles, overwritten, registers, bytes, flags]: [u32; 5]| Cost {
         cycles,
+        overwritten,
         registers,
         bytes,
         flags,
     };
     assert_eq!(
-        cost([1, 20, 300, 4000]).checked_add(cost([5, 60, 700, 8000])),
-        Some(cost([6, 80, 1000, 12000]))
+        cost([1, 20, 300, 4000, 50000]).checked_add(cost([5, 60, 700, 8000, 90000])),
+        Some(cost([6, 80, 1000, 12000, 140000]))
     );
     let way = |[covered, fixed]: [usize; 2], own, others| {
         let rule = RuleCost {
@@ -2868,33 +2963,38 @@ fn costs_of_whole_expressions_compare_field_by_field() {
         // The rule alone costs more, and covers less.
         (
             "cycles",
-            way([1, 0], [2, 1, 0, 0], [0; 4]),
-            way([2, 0], [1, 0, 0, 0], [2, 0, 0, 0]),
+            way([1, 0], [2, 1, 1, 0, 0], [0; 5]),
+            way([2, 0], [1, 0, 0, 0, 0], [2, 0, 0, 0, 0]),
+        ),
+        (
+            "overwritten",
+            way([1, 0], [1, 1, 1, 4, 0], [1, 0, 1, 4, 0]),
+            way([1, 0], [2, 1, 0, 4, 0], [0, 1, 0, 0, 0]),
         ),
         (
             "registers",
-            way([1, 0], [1, 1, 4, 0], [1, 0, 4, 0]),
-            way([1, 0], [2, 1, 4, 0], [0, 1, 0, 0]),
+            way([1, 0], [1, 0, 1, 4, 0], [1, 0, 0, 4, 0]),
+            way([1, 0], [2, 0, 1, 4, 0], [0, 0, 1, 0, 0]),
         ),
         (
             "bytes",
-            way([1, 0], [1, 0, 4, 1], [0, 0, 0, 1]),
-            way([1, 0], [1, 0, 4, 0], [0, 0, 4, 0]),
+            way([1, 0], [1, 0, 0, 4, 1], [0, 0, 0, 0, 1]),
+            way([1, 0], [1, 0, 0, 4, 0], [0, 0, 0, 4, 0]),
         ),
         (
             "flags",
-            way([1, 0], [1, 0, 4, 1], [0; 4]),
-            way([2, 0], [1, 0, 4, 1], [0, 0, 0, 1]),
+            way([1, 0], [1, 0, 0, 4, 1], [0; 5]),
+            way([2, 0], [1, 0, 0, 4, 1], [0, 0, 0, 0, 1]),
         ),
         (
             "covered",
-            way([2, 0], [1, 0, 4, 1], [0; 4]),
-            way([1, 1], [1, 0, 4, 0], [0, 0, 0, 1]),
+            way([2, 0], [1, 0, 0, 4, 1], [0; 5]),
+            way([1, 1], [1, 0, 0, 4, 0], [0, 0, 0, 0, 1]),
         ),
         (
             "fixed",
-            way([2, 1], [1, 0, 4, 1], [0; 4]),
-            way([2, 0], [1, 0, 4, 1], [0; 4]),
+            way([2, 1], [1, 0, 0, 4, 1], [0; 5]),
+            way([2, 0], [1, 0, 0, 4, 1], [0; 5]),
         ),
     ] {
         assert!(first < second, "{what}");

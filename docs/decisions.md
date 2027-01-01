@@ -753,7 +753,7 @@ Decided on 29 December 2026. Built in [#50](https://github.com/jso8910/verified-
 
 1. most operations, constants and symbols, then most fixed values and registers, as before
 2. a `select` before a `rewrite`. The cost comes after this, because the cost of a `rewrite` is not known yet. When the tool can calculate the cost of whole expressions, [another order](#choosing-by-the-cost-of-whole-expressions) replaces this one.
-3. fewer cycles
+3. fewer cycles, and then fewer operands that the rule overwrites (Q591, 1 January 2027)
 4. fewer additional registers, without flags: how many the rule needs at the same time besides its operands and its result, and not how many names it has. If `$t1` is only read to make `$t2`, and `$t2` only to make `$dst`, the rule needs none, because each value can take the place of the one before. Two values that must exist at the same time need one more. Each fixed register that is overwritten counts as one.
 5. fewer bytes
 6. fewer changed flags
@@ -782,21 +782,22 @@ Decided on 29 December 2026. Built in [#50](https://github.com/jso8910/verified-
 Decided on 30 December 2026, passed on by vb-advisor (Q281, Q282). Built, except for the numbers at the end of this section: the compiler and the work list [search for the cheapest way](instruction-costs.md#the-cheapest-way-to-write-an-expression). [Costs](harnesses.md#costs) says why the compiler compares whole expressions. The order is then:
 
 1. fewest cycles for the whole expression
-2. fewest additional registers
-3. fewest bytes
-4. fewest changed flags
-5. most operations, constants and symbols covered
-6. the order of the file
+2. fewest overwritten operands ([Q591](#rules-that-change-less), 1 January 2027)
+3. fewest additional registers
+4. fewest bytes
+5. fewest changed flags
+6. most operations, constants and symbols covered
+7. the order of the file
 
 A `rewrite` costs as much as the best instructions for its result, so it needs no place of its own.
 
 **Details** (Q333 to Q338, 30 December 2026, passed on by vb-advisor):
 
 - **The numbers, how they are added and the order come from one place,** in Rust, and are written into the compiler's table. The search itself exists twice, in the compiler and in Rust, like [the choice of rules](work-list.md#how-it-is-decided) before. The test that compares both on random expressions also compares the costs.
-- **Additional registers, bytes and changed flags are added up** over all rules of the expression, like the cycles.
+- **Overwritten operands, additional registers, bytes and changed flags are added up** over all rules of the expression, like the cycles.
   - **A value between two rules does not count as an additional register,** only one between two instructions of the same rule (Q520, option a, 31 December 2026, passed on by vb-advisor). So with equal cycles, separate rules win over one large rule with the same instructions. A large rule still wins when it needs fewer cycles. [The document](instruction-costs.md) says so.
 - **A word near the code counts 4 bytes** for each `pool(...)` of a rule (Q340, 30 December 2026, passed on by vb-advisor). This is exact for a word that is used once, and too high for a shared one. Built.
-- **Point 5 compares the outermost rules** of the two ways. If they cover equally much, the one with most fixed values and registers wins, before the order of the file.
+- **Point 6 compares the outermost rules** of the two ways. If they cover equally much, the one with most fixed values and registers wins, before the order of the file.
 - **If rewrites lead back to each other, this way does not count,** and neither does one that needs more rewrites than the limit. It is an error only if no other way is left. Built in both. **The condition:** the compiler has a fixed limit for the number of steps, and tests use rules that go in circles and rules whose expressions keep growing.
 - **When the search reaches the fixed number of steps** (Q367, 30 December 2026, passed on by vb-advisor). Both halves are built.
   - **In the tool,** it is an error with a clear message, and the entry stays undecided in the work list. The limit is 1,000,000 steps at first. Each operation that the search looks at counts as one step, and so does each rule that fits there and is tried (Q385, 31 December 2026, passed on by vb-advisor).
@@ -1810,7 +1811,7 @@ Decided on 30 December 2026, passed on by vb-advisor (Q286, Q289 to Q293). Not b
 - **The other cases that no visible program notices** (Q547, Q552 and Q553, option a for every part, 31 December 2026, passed on by vb-advisor). All rules are proved in any case, so this is only about useless rules:
   - **A new rule with unknown costs is refused,** and the answer says why. This holds for every `rewrite` rule, and for a `select` rule if the solver had no answer. It also holds if the number is only [an estimate](#costs-before-the-proof), because the search for costs reached its limit. The tool marks estimates for this.
   - **A new `select` rule for something that the other rules cannot write at all is accepted,** because it covers something new.
-  - **For new and removed `select` rules, the four numbers count that the compiler compares, in its order:** cycles, additional registers, bytes, changed flags. So the answer fits what the compiler does.
+  - **For new and removed `select` rules, the numbers count that the compiler compares, in its order:** cycles, overwritten operands, additional registers, bytes, changed flags. So the answer fits what the compiler does. The answer and the explanation of the order for agents name the overwritten operands too, and a price in an older log counts as having none (chosen by Claude, 1 January 2027).
   - **Replacing a `select` rule at equal cost is refused.** The new rule is compared with the accepted rules including the old one.
   - **If one of several new rules saves nothing, the submission is refused,** and the answer names this rule. The others can be submitted again without it.
   - **Two new `select` rules of the same cost in one submission are refused,** and the answer says that one of them is enough.
