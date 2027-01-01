@@ -180,6 +180,11 @@ Decided on 29 December 2026:
     - If the run has finished but its files are not there, `vb breakdown` shows everything, says at the top that the origins were not checked and why, and ends with an error code.
     - If the run has not finished, the files are compared with the log up to the point where they were written last. Without such a point, there is nothing to compare, and that is no error.
     - Only the rules and their origins are compared. So a later `vb prove` is no error, and a changed rule is one.
+  - **Four cases that this did not name** (Q568, option a for all four, 31 December 2026, passed on by vb-advisor). Built in no merged version yet.
+    - Another order of the same rules is an error, like a changed rule, because [the order of the file](#rules-that-change-less) can decide which rule the compiler takes.
+    - An optimization run writes no rule files yet, so nothing can be compared. The output says so at the top, and that the result does not count as final. This is no error code.
+    - If there are files, but the run has not finished and its log has no line about writing them, the output says so at the top and ends with an error code.
+    - The same holds if a run has not finished, its log says that it wrote files, and they are missing.
 
 ### A wrong combining rule in LLVM
 
@@ -641,7 +646,7 @@ Decided on 31 December 2026 (passed on by vb-advisor: "yes" to "Should I tell vb
   - Variables that other files can use are merged too. Constants are not.
   - Merged variables are only as large as every load, store and addition reaches: 2047 bytes on RV32IM, 32767 on OpenRISC, 511 on Lanai and 255 on ARM.
   - If the loads and stores of an ISA have no such offsets, nothing is merged.
-  - With `-fdata-sections`, they are merged anyway. The linker can then leave out merged variables only together.
+  - With `-fdata-sections`, nothing is merged (option b, changed by the designer on 31 December 2026, passed on by vb-advisor; before: merged anyway). Otherwise a linker script that places a variable by the name `.data.NAME` would no longer find a merged one, without an error. And the linker could leave out merged variables only together. Not built.
 - **Tail calls come later.** Until then, `musttail` is refused and all other calls are normal calls.
 - **How much of our distance to Clang comes from GlobalISel is measured now,** by comparing Clang with itself, with and without `-fglobal-isel`.
 
