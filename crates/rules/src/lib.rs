@@ -3,6 +3,7 @@
 //! An LLM will write these, and later a prover checks them. Until then the
 //! rules are stand-ins: [`test`] runs each one on random inputs, which finds
 //! mistakes but proves nothing. `docs/rules.md` describes the file format.
+pub mod cases;
 mod check;
 pub mod choices;
 pub mod compiler;

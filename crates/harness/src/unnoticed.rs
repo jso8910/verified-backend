@@ -1,10 +1,9 @@
 //! Whether the costs allow a submission that no visible program notices. Then no measurement
 //! says whether it is right, and rules that only hidden programs need could disappear. **Nothing
 //! here says that a rule is right.** The details are from Q547.
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, sync::Arc};
 
-use model::TargetModel;
-use rules::{Action, Rule, RuleSet, compiler::Sides};
+use rules::{Action, Rule, RuleSet, cases::KnownCases, compiler::Sides};
 
 use crate::{
     log::Reason,
@@ -26,7 +25,7 @@ pub struct Unnoticed<'m> {
 /// One text for each rule for which the costs do not show that the change is right. None if
 /// they allow all of it. An error says nothing about the rules.
 pub fn cost_objections(
-    model: &TargetModel,
+    cases: &Arc<KnownCases>,
     change: &Unnoticed,
 ) -> Result<Vec<String>, (Reason, String)> {
     let mut found = vec![];
@@ -63,7 +62,7 @@ pub fn cost_objections(
     }
     let ask = |asked: &[(RuleSet, Rule)], no_gain| {
         let asked = asked.iter().map(|(rules, rule)| (rules, rule));
-        compare_all(model, asked, |rule, known| objection(rule, no_gain, &known))
+        compare_all(cases, asked, |rule, known| objection(rule, no_gain, &known))
     };
     found.extend(ask(&removed, None)?.into_iter().flatten());
     let answers = ask(&added, Some("unnoticed twice"))?;
@@ -143,6 +142,8 @@ fn objection(rule: &Rule, no_gain: Option<&str>, known: &Known) -> Option<String
 mod tests {
     use std::time::Duration;
 
+    use model::TargetModel;
+
     use super::*;
     use crate::{
         common::{LIMIT, model, model_within},
@@ -183,7 +184,7 @@ mod tests {
             removed,
             new,
         };
-        cost_objections(model, &change).unwrap()
+        cost_objections(&KnownCases::new(model), &change).unwrap()
     }
 
     /// Exactly one objection, with this in it.

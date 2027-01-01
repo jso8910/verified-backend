@@ -20,6 +20,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     panic,
     rc::Rc,
+    sync::Arc,
     thread,
 };
 
@@ -40,6 +41,7 @@ pub use worthwhile::{NotCompared, Side, Sides};
 
 use crate::{
     Action, Node, Operand, Place, RESULT, Rule, RuleSet, Slots, Step,
+    cases::KnownCases,
     cost::RuleCost,
     frame_values::{self, AtOnce, Inserted, Written},
     number::{Calculated, Constants, Number, NumberOperator, Unknowns},
@@ -254,7 +256,7 @@ struct Match {
 pub struct Compiler<'a> {
     pub model: &'a TargetModel<'a>,
     rules: Vec<Prepared<'a>>,
-    solver: Solver,
+    solver: Solver<'a>,
     /// The conditions that [`Compiler::split`] has built.
     conditions: RefCell<HashMap<Asked, Condition>>,
     /// For a test: [`Compiler::why_hidden`] searches for all constants at once even if an
@@ -707,7 +709,15 @@ impl<'a> Compiler<'a> {
         self.limits.set([steps, rewrites]);
     }
 
-    pub fn new(model: &'a TargetModel, rules: &'a RuleSet) -> Result<Self, String> {
+    /// For one set of rules alone.
+    pub fn new(model: &'a TargetModel<'a>, rules: &'a RuleSet) -> Result<Self, String> {
+        Self::with_cases(&KnownCases::new(model), rules)
+    }
+
+    /// The same, but it asks the solver nothing that is known already, and others can use its
+    /// answers.
+    pub fn with_cases(cases: &Arc<KnownCases<'a>>, rules: &'a RuleSet) -> Result<Self, String> {
+        let model = cases.model;
         let is_passing = |rule: &&Rule| {
             let is_branch = matches!(rule.pattern, Node::Operation(Operation::Branch, _));
             rule.is_pseudo(model) && !is_branch
@@ -721,7 +731,7 @@ impl<'a> Compiler<'a> {
         Ok(Self {
             model,
             rules: prepared.collect::<Result<_, _>>()?,
-            solver: Solver::new(model),
+            solver: Solver::new(Arc::clone(cases)),
             conditions: RefCell::default(),
             asks_everything: false,
             most_steps_for_example: MAX_STEPS_FOR_WARNING,

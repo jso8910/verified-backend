@@ -3,13 +3,13 @@
 //! `Compiler::compare_sides`, and only `Cost::is_cheaper_step` compares them.
 use std::{
     collections::BTreeMap,
-    sync::{Mutex, MutexGuard, PoisonError, TryLockError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError},
     time::{Duration, Instant},
 };
 
-use model::TargetModel;
 use rules::{
     Action, Rule, RuleSet,
+    cases::KnownCases,
     compiler::{Compiler, NoCosts, NotCompared, Side, Sides, with_enough_stack},
     cost::Cost,
     work_list::{NoList, replaced_operation},
@@ -259,13 +259,13 @@ pub type Known = Result<Vec<Sides>, (Undecided, String)>;
 /// Compares each of these rules with these selection rules, which include its own ones. The
 /// rules have passed all checks. An error says nothing about them. `rewrite` rules are left out.
 pub fn compare(
-    model: &TargetModel,
+    cases: &Arc<KnownCases>,
     selection: &RuleSet,
     rules: &[&Rule],
 ) -> Result<Vec<ComparedSides>, (Reason, String)> {
     let rules: Vec<_> = rules.iter().filter(|rule| !is_rewrite(rule)).collect();
     let rules = rules.iter().map(|rule| (selection, **rule));
-    compare_all(model, rules, |rule, known| {
+    compare_all(cases, rules, |rule, known| {
         let is_estimate = matches!(&known, Ok(sides) if sides.iter().any(|side| side.is_estimate));
         let costs = without_rule(rule, selection).unwrap_or_else(|| match known {
             Ok(sides) => judge(rule, &sides),
@@ -327,14 +327,15 @@ pub fn lost_costs(
 /// The same for rules that each have their own selection rules. `judge` says what the costs of a
 /// rule mean. None of them is a `rewrite` rule.
 pub fn compare_all<'a, T: Send>(
-    model: &TargetModel,
+    cases: &Arc<KnownCases>,
     rules: impl Iterator<Item = (&'a RuleSet, &'a Rule)> + Send,
     judge: impl Fn(&Rule, Known) -> T + Sync,
 ) -> Result<Vec<T>, (Reason, String)> {
+    let model = cases.model;
     let compare = |(selection, rule): (&RuleSet, &Rule)| {
         // One question without an answer spoils everything that a compiler says afterwards.
         // So each rule has its own.
-        let compiler = Compiler::new(model, selection).map_err(NoList::Refused)?;
+        let compiler = Compiler::with_cases(cases, selection).map_err(NoList::Refused)?;
         let sides = match rule.action {
             Action::Combine(_) => compiler.compare_sides(rule),
             Action::Select(_) | Action::Rewrite(_) => compiler.compare_selection(&rule.name),
@@ -417,9 +418,13 @@ fn judge(rule: &Rule, sides: &[Sides]) -> Costs {
 
 /// What both sides of a `combine` rule cost with these selection rules, for whoever looks at it.
 /// Nothing is decided with this. None if nobody knows.
-pub fn costs_of_sides(model: &TargetModel, selection: &RuleSet, combine: &Rule) -> Option<String> {
+pub fn costs_of_sides(
+    cases: &Arc<KnownCases>,
+    selection: &RuleSet,
+    combine: &Rule,
+) -> Option<String> {
     let rule = [(selection, combine)].into_iter();
-    let costs = compare_all(model, rule, |rule, known| {
+    let costs = compare_all(cases, rule, |rule, known| {
         let sides = known.ok()?;
         let is_cheaper = |side: &&Sides| side.is_cheaper() == Some(true);
         // Those where it is not cheaper come first, because nobody expects them.
@@ -556,6 +561,7 @@ rewrite add_one
 mod tests {
     use std::{cell::Cell, panic, time::Duration};
 
+    use model::TargetModel;
     use rules::work_list::WorkList;
 
     use super::*;
@@ -582,7 +588,7 @@ mod tests {
     fn compared_on(model: &TargetModel, selection: &str, rule: &str) -> ComparedSides {
         let rules = |text| RuleSet::parse(model, text).unwrap();
         let rule = rules(rule).rules.remove(0);
-        let mut compared = compare(model, &rules(selection), &[&rule]).unwrap();
+        let mut compared = compare(&KnownCases::new(model), &rules(selection), &[&rule]).unwrap();
         assert_eq!(compared.len(), 1);
         compared.remove(0)
     }
@@ -675,7 +681,11 @@ mod tests {
         let model = model("toymin");
         let shown = |selection: &str, combine: &str| {
             let rules = |text| RuleSet::parse(model, text).unwrap();
-            costs_of_sides(model, &rules(selection), &rules(combine).rules[0])
+            costs_of_sides(
+                &KnownCases::new(model),
+                &rules(selection),
+                &rules(combine).rules[0],
+            )
         };
         let cheaper = "combine one\n(add (add $a $a) $a)\n(add $a $a)\n";
         assert_eq!(
@@ -793,7 +803,7 @@ mod tests {
         let lost = |before: &[&str], after: &[&str]| {
             let sets = [&rules(before), &rules(after)];
             lost_costs(
-                |rules, combines| compare(model, rules, combines),
+                |rules, combines| compare(&KnownCases::new(model), rules, combines),
                 sets,
                 &[&combine.rules[0]],
             )
@@ -839,7 +849,7 @@ mod tests {
             assert!(why.contains(&format!("its {name} has `mul`")), "{why}");
             let combine = RuleSet::parse(model, &combine).unwrap();
             let lost = lost_costs(
-                |rules, combines| compare(model, rules, combines),
+                |rules, combines| compare(&KnownCases::new(model), rules, combines),
                 [&before, &after],
                 &[&combine.rules[0]],
             )

@@ -25,7 +25,9 @@ use model::{Destination, TargetModel, Write};
 use prover::Answer;
 use rand::{SeedableRng, rngs::StdRng};
 use rules::{
-    Action, Operand, Place, Refusals, RuleSet, choices,
+    Action, Operand, Place, Refusals, RuleSet,
+    cases::KnownCases,
+    choices,
     compiler::{Compiler, Free, Register, Stage, Tree},
     cost::{Cost, RuleCost},
     number::Number,
@@ -864,7 +866,11 @@ fn finds_rewrites_that_lead_back_to_themselves() {
     let (machine, abi) = toymin();
     let model = TargetModel::derive(&machine, &abi).unwrap();
     let found = |text: &str| -> Vec<(String, Option<String>)> {
-        let cycles = cycles(&model, &RuleSet::parse(&model, text).unwrap()).unwrap();
+        let cycles = cycles(
+            &KnownCases::new(&model),
+            &RuleSet::parse(&model, text).unwrap(),
+        )
+        .unwrap();
         let cycles = cycles.into_iter();
         cycles.map(|c| (c.rules.join(" "), c.values)).collect()
     };
@@ -941,7 +947,10 @@ fn finds_rewrites_that_lead_back_to_themselves() {
     let mut slow = TargetModel::derive(&machine, &abi).unwrap();
     slow.question_limit = Duration::ZERO;
     let text = rule("a", "(rotl $a #c)\n if c * 3 == 21", "(rotl $a #c)");
-    let answer = cycles(&slow, &RuleSet::parse(&slow, &text).unwrap());
+    let answer = cycles(
+        &KnownCases::new(&slow),
+        &RuleSet::parse(&slow, &text).unwrap(),
+    );
     assert!(matches!(answer, Err(NoList::NoAnswer(_))), "{answer:?}");
 }
 

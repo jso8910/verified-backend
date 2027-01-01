@@ -1,9 +1,12 @@
 //! The same check of a whole rule set as in `vb generate`, and what a change of the
 //! rules does to the work list.
+use std::sync::Arc;
+
 use emit::Refusal;
 use model::{TargetModel, hide_limit};
 use rules::{
     Action, Rule, RuleSet,
+    cases::KnownCases,
     compiler::Endless,
     stack_pointer::StackPointer,
     work_list::{Cycle, Entry, NoList, State, WorkList, cycles},
@@ -32,19 +35,20 @@ pub fn work_list(
 /// copy or something else. A run must not decide anything because the solver was too slow,
 /// so this is an error with a kind of its own.
 pub fn review(
-    model: &TargetModel,
+    cases: &Arc<KnownCases>,
     rules: &[Marked],
 ) -> Result<(WorkList, Option<Reason>), (Reason, String)> {
+    let model = cases.model;
     // A `combine` rule covers nothing. The generator refuses one whose replacement has an
     // operation that no selection rule covers. `worthwhile::compare` and `lost_costs` find that.
     let rules = &selection(rules)[..];
     let set = set_of(rules);
-    let mut list = WorkList::decided(model, &set).map_err(|why| no_list(model, why))?;
+    let mut list = WorkList::decided_with(cases, &set).map_err(|why| no_list(model, why))?;
     let reason = ask_generator(model, &set, &mut list);
     hide_limit_of_refusal(model, &mut list);
     // This only explains why an entry is open. So a submission is not refused if this has
     // no answer: the answer about the rule itself says the same.
-    for (index, names) in waiting(model, rules, &list).unwrap_or_default() {
+    for (index, names) in waiting(cases, rules, &list).unwrap_or_default() {
         let entry = &mut list.entries[index];
         let names: Vec<_> = names.iter().map(|name| format!("`{name}`")).collect();
         let problem = entry.problem.take();
@@ -76,10 +80,11 @@ fn hide_limit_of_refusal(model: &TargetModel, list: &mut WorkList) {
 /// The entries of the list of these rules that would be covered if every rule without an
 /// answer about the stack pointer could move it, with the names of these rules.
 pub fn waiting(
-    model: &TargetModel,
+    cases: &Arc<KnownCases>,
     rules: &[Marked],
     list: &WorkList,
 ) -> Result<Vec<(usize, Vec<String>)>, (Reason, String)> {
+    let model = cases.model;
     let late = rules.iter().filter(|marked| marked.is_late());
     let late: Vec<_> = late.map(Marked::rule).collect();
     if late.is_empty() {
@@ -91,7 +96,7 @@ pub fn waiting(
             rule.moves_sp = Some(StackPointer::May);
         }
     }
-    let best = WorkList::decided(model, &set).map_err(|why| no_list(model, why))?;
+    let best = WorkList::decided_with(cases, &set).map_err(|why| no_list(model, why))?;
     let entries = pairs(list, &best)
         .enumerate()
         .filter(|(_, (now, best))| now.state != State::Covered && best.state == State::Covered);
@@ -123,7 +128,7 @@ pub fn no_list(model: &TargetModel, why: NoList) -> (Reason, String) {
 /// nobody covers their entries yet. `rules` has the new ones already, and `number_of` knows
 /// the others.
 pub fn endless(
-    model: &TargetModel,
+    cases: &Arc<KnownCases>,
     rules: &RuleSet,
     new: &[Rule],
     number_of: impl Fn(&str) -> Option<u64>,
@@ -138,7 +143,7 @@ pub fn endless(
         return Ok(vec![]);
     }
     let is_new = |name: &String| new.iter().any(|rule| rule.name == *name);
-    let cycles = cycles(model, rules).map_err(|why| no_list(model, why))?;
+    let cycles = cycles(cases, rules).map_err(|why| no_list(cases.model, why))?;
     let cycles = cycles
         .into_iter()
         .filter(|cycle| cycle.rules.iter().any(is_new));
