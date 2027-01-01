@@ -64,6 +64,18 @@ pub struct Path {
     /// empty.
     examples: Vec<Rc<Constants>>,
     is_brief: bool,
+    /// Conditions that hold for all of these values: [`Path::conditions`], and those that
+    /// follow from them. So the opposite of each one is possible for none of the values, and
+    /// [`Solver::split`] does not ask about it again.
+    ///
+    /// Each was found for a path with some of the conditions of this one, and never with
+    /// another one. This stays true because only [`Solver::split`] changes a path: it adds
+    /// conditions and removes none, and each part gets only what was found for itself. More
+    /// conditions leave fewer values, so what holds for all values still does.
+    ///
+    /// A brief path asks with only some of its conditions. What follows from some of them
+    /// follows from all.
+    facts: Rc<HashSet<Kept>>,
 }
 
 impl Path {
@@ -107,6 +119,8 @@ pub struct Solver<'a> {
     numbers: RefCell<HashMap<Kept, u32>>,
     /// See [`Solver::failure`].
     failure: RefCell<Option<Failure>>,
+    /// For a test: asks also where [`Path::facts`] has the answer, and compares both.
+    checks_facts: bool,
 }
 
 /// Why a question has no answer.
@@ -162,6 +176,7 @@ pub fn everything(count: usize) -> Path {
         conditions: vec![],
         examples: examples.collect(),
         is_brief: false,
+        facts: Rc::default(),
     }
 }
 
@@ -174,6 +189,7 @@ impl<'a> Solver<'a> {
             constants: RefCell::default(),
             numbers: RefCell::default(),
             failure: RefCell::default(),
+            checks_facts: false,
         }
     }
 
@@ -200,6 +216,11 @@ impl<'a> Solver<'a> {
     #[cfg(test)]
     pub fn set_limit(&mut self, limit: Duration) {
         self.limit = limit;
+    }
+
+    #[cfg(test)]
+    pub fn check_facts(&mut self) {
+        self.checks_facts = true;
     }
 
     fn keep(&self, expr: Expr) -> Kept {
@@ -237,8 +258,22 @@ impl<'a> Solver<'a> {
         }
         let examples = path.examples.iter().cloned();
         let (yes, no): (Vec<_>, Vec<_>) = examples.partition(|example| holds(example));
-        let part = |mut examples: Vec<Rc<Constants>>, condition: &Kept, is_yes: bool| {
+        let Condition {
+            holds: when_yes,
+            fails: when_no,
+        } = condition;
+        let part = |mut examples: Vec<Rc<Constants>>, is_yes: bool| {
+            let (condition, opposite) = match is_yes {
+                true => (when_yes, when_no),
+                false => (when_no, when_yes),
+            };
             if examples.is_empty() {
+                // Searches go through the same rules again for each part of a path, so most
+                // questions are about something that is decided already.
+                let is_impossible = path.facts.contains(opposite);
+                if is_impossible && !self.checks_facts {
+                    return Ok(None);
+                }
                 let known = match path.is_brief {
                     true => self.related(&path.conditions, condition),
                     false => path.conditions.clone(),
@@ -255,6 +290,12 @@ impl<'a> Solver<'a> {
                     self.cases.keep(asked, None);
                     return Ok(None);
                 };
+                if is_impossible {
+                    return Err(self.fail(Failure {
+                        error: format!("{question}: {found:?} is no value of this path"),
+                        is_late: false,
+                    }));
+                }
                 let mut example = found.clone();
                 // It has only the constants that matter. Conditions that were left out hold for
                 // the other constants together, as they did before.
@@ -279,19 +320,21 @@ impl<'a> Solver<'a> {
             }
             let mut conditions = path.conditions.clone();
             conditions.push(condition.clone());
+            let mut facts = path.facts.clone();
+            if !facts.contains(condition) {
+                Rc::make_mut(&mut facts).insert(condition.clone());
+            }
             Ok(Some(Path {
                 conditions,
                 examples,
                 is_brief: path.is_brief,
+                facts,
             }))
         };
-        match (
-            part(yes, &condition.holds, true)?,
-            part(no, &condition.fails, false)?,
-        ) {
-            // Without the condition, which says nothing new.
-            (Some(_), None) => Ok([Some(path), None]),
-            (None, Some(_)) => Ok([None, Some(path)]),
+        match (part(yes, true)?, part(no, false)?) {
+            // Without the condition, which says nothing new. But now it is a fact.
+            (Some(Path { facts, .. }), None) => Ok([Some(Path { facts, ..path }), None]),
+            (None, Some(Path { facts, .. })) => Ok([None, Some(Path { facts, ..path })]),
             parts => Ok(parts.into()),
         }
     }
@@ -401,7 +444,7 @@ fn values(example: &Example) -> Constants {
 mod tests {
     use std::{sync::Mutex, thread};
 
-    use isa_spec::instruction_semantics::equal;
+    use isa_spec::instruction_semantics::{equal, extract, unsigned_less_than};
     use model::TargetModel;
 
     use super::*;
@@ -578,9 +621,202 @@ mod tests {
         };
         // All of its examples have this value, and nothing is known.
         path.conditions.clear();
+        path.facts = Rc::default();
         let parts = solver.split(path, &condition, holds, "a test").unwrap();
         assert!(parts.iter().all(Option::is_some));
         assert_eq!(cases.asked(), 2);
+    }
+
+    /// What was decided for a path is not asked again for a part of it, but for every other
+    /// path. Each condition here is about values that no example has.
+    #[test]
+    fn a_path_knows_only_what_holds_for_all_of_its_values() {
+        let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        for checks_facts in [false, true] {
+            let cases = KnownCases::new(&model);
+            let mut solver = Solver::new(Arc::clone(&cases));
+            solver.checks_facts = checks_facts;
+            let unknown = unknowns(1)[&name(0)].clone();
+            let split = |path: Path, holds: Expr, rule: &dyn Fn(u32) -> bool| {
+                let holds = solver.condition(holds);
+                let rule = |example: &Constants| rule(example[&name(0)] as u32);
+                solver.split(path, &holds, rule, "a test").unwrap()
+            };
+            let is = |path: Path, value: u32| {
+                let holds = equal(unknown.clone(), constant(value.into(), 32));
+                split(path, holds, &|c| c == value)
+            };
+            let below = |path: Path, most: u32| {
+                let holds = unsigned_less_than(unknown.clone(), constant(most.into(), 32));
+                split(path, holds, &|c| c < most)
+            };
+            // How many questions something needs. With the check, all are asked, but the
+            // store has the answers to those that are the same.
+            let asked = |expected: usize, before: usize| {
+                let asked = cases.asked() - before;
+                assert!(asked == expected || checks_facts && asked >= expected);
+                cases.asked()
+            };
+
+            let (one, other) = (0x1234567, 0x7654321);
+            let [Some(small), Some(large)] = below(everything(1), 0x2000000) else {
+                panic!("both are possible");
+            };
+            let count = asked(0, 0);
+            // No small value is the other one. This is no new condition, but a fact.
+            let [None, Some(small)] = is(small, other) else {
+                panic!("no small value is {other:#x}");
+            };
+            assert_eq!(small.conditions.len(), 1);
+            let count = asked(1, count);
+            // It holds for both parts of the path, whose conditions are others.
+            let [Some(is_one), Some(not_one)] = is(small, one) else {
+                panic!("both are possible");
+            };
+            let count = asked(1, count);
+            for part in [&is_one, &not_one] {
+                assert!(matches!(is(part.clone(), other), [None, Some(_)]));
+            }
+            let count = asked(0, count);
+            // Each part knows its own side, and not the one of the other part.
+            assert!(matches!(is(not_one, one), [None, Some(_)]));
+            assert!(matches!(is(is_one, one), [Some(_), None]));
+            let count = asked(0, count);
+            // For large values, nothing of this is known.
+            assert!(matches!(is(large.clone(), other), [Some(_), Some(_)]));
+            assert!(matches!(is(large, one), [None, Some(_)]));
+            let count = asked(2, count);
+            assert!(matches!(is(everything(1), other), [Some(_), Some(_)]));
+            asked(1, count);
+            assert_eq!(solver.failure(), None);
+        }
+    }
+
+    /// The tests that compare facts with the solver would notice a wrong one.
+    #[test]
+    fn a_wrong_fact_is_noticed_if_it_is_checked() {
+        let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        for checks_facts in [false, true] {
+            let mut solver = Solver::new(KnownCases::new(&model));
+            solver.checks_facts = checks_facts;
+            let unknown = unknowns(1)[&name(0)].clone();
+            let condition = solver.condition(equal(unknown, constant(0x1234567, 32)));
+            let mut path = everything(1);
+            // As if it came from another path.
+            path.facts = Rc::new(HashSet::from([condition.fails.clone()]));
+            let holds = |example: &Constants| example[&name(0)] == 0x1234567;
+            let parts = solver.split(path, &condition, holds, "a test");
+            assert_eq!(parts.is_err(), checks_facts);
+            assert_eq!(solver.failure().is_some(), checks_facts);
+        }
+    }
+
+    /// Only an answer makes a fact. A question that ran out of time is asked again.
+    #[test]
+    fn no_answer_is_no_fact() {
+        let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let cases = KnownCases::new(&model);
+        let mut solver = Solver::new(Arc::clone(&cases));
+        let unknown = unknowns(1)[&name(0)].clone();
+        let below = unsigned_less_than(unknown.clone(), constant(0x2000000, 32));
+        let below = solver.condition(below);
+        let small = |example: &Constants| (example[&name(0)] as u32) < 0x2000000;
+        let parts = solver.split(everything(1), &below, small, "a test");
+        let [Some(path), Some(_)] = parts.unwrap() else {
+            panic!("both are possible");
+        };
+        let facts = path.facts.clone();
+        let condition = solver.condition(equal(unknown, constant(0x7654321, 32)));
+        let holds = |example: &Constants| example[&name(0)] == 0x7654321;
+        solver.limit = Duration::ZERO;
+        for asked in [1, 2] {
+            let late = solver.split(path.clone(), &condition, holds, "a test");
+            assert!(late.is_err());
+            assert!(solver.failure().is_some_and(|failure| failure.is_late));
+            assert_eq!(cases.asked(), asked);
+            assert_eq!(path.facts, facts);
+        }
+        solver.limit = Duration::from_secs(60);
+        let parts = solver.split(path, &condition, holds, "a test").unwrap();
+        assert!(matches!(parts, [None, Some(_)]));
+        assert_eq!(cases.asked(), 3);
+    }
+
+    /// Everything follows from a path without any values. This must be an error, and no fact.
+    #[test]
+    fn an_empty_path_has_no_facts() {
+        let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let cases = KnownCases::new(&model);
+        let solver = Solver::new(Arc::clone(&cases));
+        let unknown = unknowns(1)[&name(0)].clone();
+        let is = |value: u32| equal(unknown.clone(), constant(value.into(), 32));
+        // No constant meets this, but the rules say that some do.
+        let never = solver.condition(both(is(1), is(2)));
+        let parts = solver.split(everything(1), &never, |c| c[&name(0)] == 1, "a test");
+        let [Some(empty), Some(_)] = parts.unwrap() else {
+            panic!("the examples decide");
+        };
+        let facts = empty.facts.clone();
+        let condition = solver.condition(is(0x1234567));
+        let holds = |example: &Constants| example[&name(0)] == 0x1234567;
+        let error = solver.split(empty.clone(), &condition, holds, "a test");
+        assert_eq!(error.unwrap_err(), "a case without any constants");
+        assert!(solver.failure().is_some_and(|failure| !failure.is_late));
+        assert_eq!(empty.facts, facts);
+        // Nothing of this is in the store or known for another path.
+        assert_eq!(cases.answered(), 0);
+        let parts = solver.split(everything(1), &condition, holds, "a test");
+        assert!(matches!(parts.unwrap(), [Some(_), Some(_)]));
+    }
+
+    /// A fact is about one whole expression: not about another constant, and not about a part
+    /// of the same one.
+    #[test]
+    fn a_fact_is_about_the_same_expression() {
+        let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        for is_brief in [false, true] {
+            let cases = KnownCases::new(&model);
+            let solver = Solver::new(Arc::clone(&cases));
+            let [first, second] = [0, 1].map(|index| unknowns(2)[&name(index)].clone());
+            let other = 0x7654321;
+            let split = |path: Path, holds: Expr, rule: &dyn Fn([u32; 2]) -> bool| {
+                let holds = solver.condition(holds);
+                let rule = |c: &Constants| rule([0, 1].map(|index| c[&name(index)] as u32));
+                solver.split(path, &holds, rule, "a test").unwrap()
+            };
+            let path = match is_brief {
+                true => everything(2).brief(),
+                false => everything(2),
+            };
+            let below = unsigned_less_than(first.clone(), constant(0x2000000, 32));
+            let [Some(path), _] = split(path, below, &|[c, _]| c < 0x2000000) else {
+                panic!("some are small");
+            };
+            let is = |constant_: &Expr| equal(constant_.clone(), constant(other.into(), 32));
+            let [None, Some(path)] = split(path, is(&first), &|[c, _]| c == other) else {
+                panic!("no small value is {other:#x}");
+            };
+            // The second constant can have this value, and the lowest bits of the first one can
+            // be the same.
+            let second_is = split(path.clone(), is(&second), &|[_, d]| d == other);
+            let [Some(second_is), Some(_)] = second_is else {
+                panic!("nothing is known about the second constant");
+            };
+            let low = |expr: Expr| extract(expr, 15, 0);
+            let low_is = equal(low(first.clone()), constant((other & 0xffff).into(), 16));
+            let low_is = split(path, low_is, &|[c, _]| c & 0xffff == other & 0xffff);
+            assert!(matches!(low_is, [Some(_), Some(_)]));
+            // What is known about the first one still holds after a condition on the second.
+            let count = cases.asked();
+            let parts = split(second_is, is(&first), &|[c, _]| c == other);
+            assert!(matches!(parts, [None, Some(_)]));
+            assert_eq!(cases.asked(), count);
+        }
     }
 
     /// Otherwise, one expression would get the answers about another one.
