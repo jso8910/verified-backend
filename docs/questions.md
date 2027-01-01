@@ -6,7 +6,7 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-The next question is Q590.
+The next question is Q591.
 
 **Q579: does one check get a time limit?** **The run on Lanai has stood still since 7:08 on 1 January because of this.** One agent submitted three rewrites that split a multiplication by a constant again and again. The search for rewrites that lead back to each other did about 9 steps per second in a measurement on the server, and its limit is 1,000,000 steps: about 30 hours, for the first of several questions. The run uses no tokens meanwhile, and nothing is lost.
 
@@ -108,6 +108,21 @@ Lanai used the hand-written rules, and the others those of stage 4. On the four 
 - a) (recommended) The test allows only this: the mark `undef` for a flag, in an instruction whose printed operator reads no flag according to the ISA description. Every other `undef` still fails, also this one in an instruction that adds with carry. So the test also checks that these marks are right, and two deliberate mistakes must show that.
 - b) The compiler leaves the flag out of such an instruction. The test stays as it is, but it could not notice if a flag were left out wrongly.
 - c) The better check is not merged. Then the exception of Q559 b stays.
+
+**Q590: do the checks of the warning "it is never used" get a time limit for each answer?** Only the merge of this part (Q348 and Q384) waits, and no run. Measured on 1 January 2027 on the busy server, with the rules of stage 4:
+
+| ISA | Warnings today | Wrong today, because the rule is needed | One check |
+|---|---|---|---|
+| RV32IM | 106 | 14 | 0.6 to 1.2 s |
+| OpenRISC | 83 | 11 | 0.3 to 0.7 s |
+| Lanai | 89 | 7 | 0.6 to 1.3 s |
+| ARM | 189 | 2 | 5.6 to 11.6 s |
+
+The agent waits for these checks. As decided (Q384), only new warnings are checked, usually a few in each answer. But one submission can have 50 rules. If all of them got a new warning on ARM, the agent would wait about 6.5 minutes (calculated, not seen in a run).
+
+- a) No limit, as decided. Every new warning is checked.
+- b) (recommended) After 30 seconds in one answer, no further check starts, and the other new warnings come without a check, as today. They can be wrong, but `remove_rule` still checks every removal. The 30 seconds are a guess and a setting.
+- c) Do not build it.
 
 **Q571: may one half sentence that the designer has not seen stay in an explanation for agents?** Nothing waits for this any more: both ordered runs use it, because [what Claude may do while the designer cannot be reached](decisions.md#small-details-that-the-coordinator-may-settle) (Q550 a, points 2 and 3) covers it. The designer decides afterwards. If they decide otherwise, the results of the runs say so.
 
