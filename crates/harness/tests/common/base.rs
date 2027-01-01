@@ -35,6 +35,7 @@ pub fn options() -> Options {
         versions: BTreeMap::from(versions.map(|(what, version)| (what.into(), version.into()))),
         has_areas: true,
         unfinished: 2,
+        search_again: None,
         open_questions: 5,
         note_characters: 200,
         question_characters: 300,
@@ -176,4 +177,35 @@ pub fn try_resume_with(
     let _only = only_start();
     let finished = folder.join("rules");
     Optimization::resume(model, folder, names, &finished, settings, options)
+}
+
+/// The text of a right rule of the run, and of a wrong one with the same pattern.
+pub const ADD: &str = "select add\n  (add $a $b)\n  ADD rd=$dst ra=$a rb=$b";
+pub const WRONG_ADD: &str = "select add\n  (add $a $b)\n  SUB rd=$dst ra=$a rb=$b";
+
+/// Changes the log in `folder`, as if the run had `rules` instead of these, had searched, and
+/// another version of the prover had proved everything.
+pub fn proved_by_another_prover(folder: &Path, rules: &[(&str, &str)]) {
+    let log = folder.join(RUN).join("log.jsonl");
+    let mut text = fs::read_to_string(&log).unwrap();
+    let inside = |text: &str| {
+        let text = json!(text).to_string();
+        text[1..text.len() - 1].to_owned()
+    };
+    for (old, new) in rules {
+        // In the text of the call, other rules follow.
+        assert!(text.contains(&inside(old)));
+        text = text.replace(&inside(old), &inside(new));
+    }
+    let now = search::Versions::current();
+    assert!(text.contains(&now.tool));
+    text = text.replace(&now.tool, "another");
+    let searched = json!({
+        "versions": now, "limit_seconds": LIMIT.as_secs(),
+        "pattern_limit_seconds": LIMIT.as_secs(), "patterns": 1, "proved": 1, "undecided": 0,
+        "milliseconds": 1,
+    });
+    let number = text.lines().count();
+    let line = json!({ "number": number, "milliseconds": 0, "event": { "searched": searched } });
+    fs::write(&log, format!("{text}{line}\n")).unwrap();
 }

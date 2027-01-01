@@ -13,6 +13,7 @@ use std::{
 };
 
 use programs::measure::LEVELS;
+use proofs::Origin;
 use prover::{Method, Times};
 use rules::{Rule, test::About};
 use search::{Compared, Found, Versions};
@@ -209,6 +210,10 @@ pub struct Optimizes {
     pub left_out: Vec<String>,
     /// What nobody has checked before the start, although it is needed.
     pub not_checked: Vec<String>,
+    /// If a rule of the run is not in `rules`, because the prover refuses it now and a search
+    /// found another one (Q569). Also if `from` has done this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub searched_again: Option<SearchedAgain>,
     #[serde(flatten)]
     pub questions: Questions,
 }
@@ -219,10 +224,45 @@ pub struct StartRule {
     /// The line in the log of the run where it was submitted or found, or in the log of
     /// `optimization`.
     pub line: u64,
-    /// The optimization of the run in which an agent wrote it. `None` if it is a rule of the
-    /// run itself.
+    /// The optimization of the run in which an agent wrote it, or whose start found it
+    /// ([`SearchedAgain`]). `None` if it is a rule of the run itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub optimization: Option<String>,
+}
+
+/// The one rule of a run that another version of the prover refuses, and the rule that a
+/// search without an LLM found for the same pattern. The log of the run does not change, but
+/// what it says about the old rule counts less here, see
+/// [`crate::answers::Answers::without_refused`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchedAgain {
+    /// Whose start did this. It is not the one with this log if that started from another one.
+    pub optimization: String,
+    pub old_name: String,
+    pub old: StartRule,
+    /// An example for which the old rule is wrong, from the prover.
+    pub reason: String,
+    /// What proved the old rule last, and what refuses it. No "proved" of the run about the old
+    /// rule from before that counts any more, except one from `prover`.
+    pub old_prover: Versions,
+    pub prover: Versions,
+    /// How many lines the log of the run had then.
+    pub lines_of_run: u64,
+    pub new_name: String,
+    /// The text of the new rule, which is proved like all others.
+    pub new: String,
+}
+
+impl SearchedAgain {
+    /// For people. `run` is the run of the optimization.
+    pub fn summary(&self, run: &str) -> String {
+        let origin = Origin::Search(format!("{run}/{}", self.optimization));
+        format!(
+            "One rule of the run was replaced before the start: the prover refuses `{}` now, and a \
+             search without an LLM found `{}` instead. Its origin is `{origin}`",
+            self.old_name, self.new_name
+        )
+    }
 }
 
 /// What happens in an optimization. A submission is known by the line of its call, because

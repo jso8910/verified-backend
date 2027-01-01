@@ -194,7 +194,7 @@ fn say_the_opposite(log: &Path) {
 }
 
 /// Changes each "proved" about the rule with this text in this log.
-fn say_wrong(log: &Path, rule: &str) {
+pub fn say_wrong(log: &Path, rule: &str) {
     fn change(value: &mut Value, rule: &str, count: &mut usize) {
         if value["text"] == rule && value["answer"] == "proved" {
             value["answer"] = "wrong".into();

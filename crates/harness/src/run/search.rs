@@ -26,7 +26,6 @@ use rules::{
     Node, Rule, RuleSet,
     cases::KnownCases,
     operation::Operation,
-    test::About,
     work_list::{Search, SearchState, State as EntryState, WorkList},
 };
 use search::{Found, Limits, Progress as Saying, try_in_parallel};
@@ -34,13 +33,10 @@ use source_hash::Hash;
 
 use super::{LargerRules, Run, Selection};
 use crate::{
-    log::{
-        Contradiction, Event, LeftOut, Proof, Questions, Reason, SearchChecked, Searched,
-        milliseconds, word,
-    },
+    log::{Event, LeftOut, Proof, Questions, Reason, SearchChecked, Searched, milliseconds, word},
     proved::{
-        Marked, NotAgain, NotChanged, NotProved, ProvedRule, mark_found, prove, prove_found,
-        unproved,
+        Marked, NotAgain, NotChanged, NotProved, ProvedRule, contradiction_in_search, mark_found,
+        prove, prove_found, unproved,
     },
     review::{objections, review},
     shared::{State, Step},
@@ -299,13 +295,7 @@ impl<'m> Run<'m> {
         if !prover::is_contradiction(&error) {
             return error;
         }
-        let reason = format!(
-            "SERIOUS MISTAKE: two answers contradict each other in the search. The run stops, \
-             and must not continue. Do not try again, and tell the designer. The answers, and \
-             the rule at the end: {error}"
-        );
-        // The error of the search has the rule.
-        self.stop(vec![Contradiction::new(About::Rule, &error, reason)])
+        self.stop(vec![contradiction_in_search(&error)])
     }
 
     /// Proves the rules, several at the same time. The search has proved them before, so one
@@ -562,6 +552,7 @@ mod tests {
     use crate::{
         Settings,
         common::{LIMIT, folder, model, versions},
+        log::Contradiction,
         proved::tests::AtOnce,
         run::tests::{at, names, submit},
         saved::found,

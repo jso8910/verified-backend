@@ -240,6 +240,10 @@ impl<'a> Text<'a> {
             self.say(&format!("- {what}: {value}"));
         }
         if let Some(Event::Optimizes(start)) = self.lines.first().map(|line| &line.event) {
+            if let Some(again) = &start.searched_again {
+                let summary = self.quote(0, &again.summary(&start.run));
+                self.say(&format!("- {summary}"));
+            }
             self.say(&format!(
                 "- Limits: {} seconds for each way to prove a rule, {} seconds for a question \
                  about the work list",

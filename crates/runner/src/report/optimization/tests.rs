@@ -541,6 +541,30 @@ fn waiting_times_leave_out_the_stops_of_the_program() {
 }
 
 #[test]
+fn a_rule_that_was_searched_again_is_named() {
+    let text = report(&[start()]);
+    assert!(!text.contains("was replaced before the start"), "{text}");
+    let version = |tool: &str| json!({ "specification": "s", "tool": tool, "z3": "1" });
+    let mut first = start();
+    first["optimizes"]["searched_again"] = json!({
+        "optimization": "first", "old_name": "old", "old": { "text": "select old", "line": 3 },
+        "reason": "it is wrong for 5", "lines_of_run": 9, "old_prover": version("before"),
+        "prover": version("now"), "new_name": "search.new", "new": "select search.new",
+    });
+    has(
+        &report(&[first]),
+        &[
+            "One rule of the run was replaced before the start: the prover refuses `old` now, \
+             and a search without an LLM found `search.new` instead. Its origin is \
+             `search:run/first`. The reason: it is wrong for 5. The old rule was proved with",
+            "before",
+            "and is refused with",
+            "does not count for the old rule.",
+        ],
+    );
+}
+
+#[test]
 fn what_makes_a_result_worthless_comes_first() {
     let mut first = start();
     first["optimizes"]["from"] = json!("before");

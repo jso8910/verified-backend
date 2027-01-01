@@ -282,6 +282,16 @@ pub fn contradiction(about: About, name: &str, rule: &str, both: &str) -> Contra
     Contradiction::new(about, rule, reason)
 }
 
+/// The same if the search for rules finds such a contradiction. Its error has the rule.
+pub fn contradiction_in_search(error: &str) -> Contradiction {
+    let reason = format!(
+        "SERIOUS MISTAKE: two answers contradict each other in the search. The run stops, \
+         and must not continue. Do not try again, and tell the designer. The answers, and \
+         the rule at the end: {error}"
+    );
+    Contradiction::new(About::Rule, error, reason)
+}
+
 /// Asks with this limit. Only if `is_late` is true for the answer, it asks again, with
 /// twice and four times the limit.
 fn with_more_time<T>(
@@ -358,6 +368,28 @@ fn prove_again<'m>(
 ) -> Result<(ProvedRule<'m>, Proof), NotProved> {
     let (result, proof) = prove_longer(limit, |limit| prove(marked, limit));
     Ok((result?, proof))
+}
+
+/// The example, if the prover says now that this rule is wrong, and nothing else is the matter
+/// with it. `None` for every other answer, such as a lack of time, and also if an answer about
+/// the stack pointer contradicts one in the log: [`Rules::restore`] then says what it means.
+pub fn refused_now(
+    model: &TargetModel,
+    rule: &Logged,
+    answers: &Answers,
+    settings: &Settings,
+) -> Option<String> {
+    let steps = rule.in_steps(settings);
+    let marked = Marked::in_steps(model, &rule.text, steps, settings.stack_pointer_limit);
+    let marked = marked.ok()?;
+    let new = New::stack_pointer(&marked);
+    if new.is_some_and(|new| answers.against(&new).is_some()) {
+        return None;
+    }
+    match prove_again(settings.proof_limit, &marked) {
+        Err(NotProved::Wrong(example)) => Some(example),
+        _ => None,
+    }
 }
 
 /// What it means if a rule that was proved before is not proved now.
@@ -562,6 +594,14 @@ pub struct Logged {
 }
 
 impl Logged {
+    fn in_steps(&self, settings: &Settings) -> Option<InSteps> {
+        let proof = self.steps.clone()?;
+        Some(InSteps {
+            proof,
+            settings: settings.in_steps(),
+        })
+    }
+
     /// The steps as a log has them.
     pub(crate) fn steps_text(&self, model: &TargetModel) -> Option<String> {
         let text = self.steps.as_ref()?.text(model);
@@ -711,10 +751,7 @@ impl<'m> Rules<'m> {
                 let mut all = all.unwrap_or_else(PoisonError::into_inner);
                 all.push((*index, about, answer));
             };
-            let steps = rule.steps.clone().map(|proof| InSteps {
-                proof,
-                settings: settings.in_steps(),
-            });
+            let steps = rule.in_steps(settings);
             let limit = settings.stack_pointer_limit;
             let marked = mark_longer(limit, |limit| mark(text, steps.clone(), limit));
             let marked = match marked {
@@ -975,6 +1012,7 @@ pub(crate) mod tests {
         thread,
     };
 
+    use isa_spec::instruction_semantics::{Effect, Register, constant, fixed_register};
     use prover::Method;
     use rules::test::{Failure, Inputs, Notice};
 
@@ -987,6 +1025,13 @@ pub(crate) mod tests {
     const ADD: &str = "select add\n  (add $a $b)\n  ADD rd=$dst ra=$a rb=$b";
     const SUB: &str = "select sub\n  (sub $a $b)\n  SUB rd=$dst ra=$a rb=$b";
     const WRONG: &str = "select or\n  (or $a $b)\n  XOR rd=$dst ra=$a rb=$b";
+
+    /// Here, the result of a rule with several instructions can be in `sp`.
+    pub(crate) fn arm() -> &'static TargetModel<'static> {
+        let machine = Box::leak(Box::new(isa_arm::machine()));
+        let abi = Box::leak(Box::new(isa_arm::abi::aapcs32()));
+        Box::leak(Box::new(TargetModel::derive(machine, abi).unwrap()))
+    }
 
     /// Counts how many threads do something at the same time.
     #[derive(Default)]
@@ -1877,6 +1922,60 @@ pub(crate) mod tests {
             let (error, limits) = try_until(2, why);
             assert!(matches!(error, Some(NotAgain::Unproved(_))) && limits == [1]);
         }
+    }
+
+    fn logged(text: &str) -> Logged {
+        Logged {
+            name: "any".into(),
+            text: text.into(),
+            steps: None,
+            call: 0,
+            number: 0,
+            changed: 0,
+        }
+    }
+
+    /// Q569: another answer in the log about the stack pointer still counts for a wrong rule.
+    #[test]
+    fn a_contradiction_about_the_stack_pointer_is_no_refusal() {
+        let model = arm();
+        // It adds too much, and copies `$a` to the result first.
+        let text = "select lower\n  (add $a #c)\n  if c < 0\n  CMP_R rn=$a rm=$a\n  \
+                    SUB_I_COND rd=$a -> $dst rn=$a imm=-c cond=ne";
+        let refused = |said: &str| {
+            let line = serde_json::json!({ "number": 0, "milliseconds": 0, "event": { "proved_again": {
+                "proofs": [],
+                "stack_pointer": [{ "rule": "lower", "text": text, "answer": said, "solver": {} }],
+            } } });
+            let answers = Answers::read(model, &[serde_json::from_value(line).unwrap()]);
+            refused_now(model, &logged(text), &answers, &settings(LIMIT))
+        };
+        // Today it is `yes`, because the second instruction never happens.
+        assert!(refused("yes").is_some());
+        assert_eq!(refused("no"), None);
+    }
+
+    /// Q569: nobody knows whether such a rule is wrong.
+    #[test]
+    fn an_unsupported_rule_is_no_refusal() {
+        let mut all = toy_isas::all().into_iter();
+        let (mut machine, abi) = all.find(|(machine, _)| machine.name == "toymin").unwrap();
+        // LLVM can have another value in this register.
+        let effect = Effect::write_register(fixed_register(Register(5), 4), constant(0, 32));
+        let mut instructions = machine.isa.instructions.iter_mut();
+        let add = instructions.find(|one| one.name == "add").unwrap();
+        add.effects.push(effect);
+        let changed = TargetModel::derive(&machine, &abi).unwrap();
+        let answer = prove(&marked(&changed, ADD), LIMIT).0.err();
+        assert!(
+            matches!(answer, Some(NotProved::Unsupported(_))),
+            "{answer:?}"
+        );
+        let refused = |model: &TargetModel, text: &str| {
+            refused_now(model, &logged(text), &Answers::default(), &settings(LIMIT))
+        };
+        assert_eq!(refused(&changed, ADD), None);
+        assert!(refused(model("toymin"), WRONG).is_some());
     }
 
     #[test]
