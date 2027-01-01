@@ -262,6 +262,7 @@ fn the_check_says_what_is_not_allowed() {
             access,
         ),
         ("(store32 $a $b)\n (load32 $a)", access),
+        ("(store32 $a $b)\n (sub $a $b)", access),
         ("(branch (eq $a $b) @l)\n (sub $a $b)", branch),
         ("(sub $a $b)\n (branch (eq $a $b) @l)", branch),
         ("(branch (eq $a $b) @l)\n (store32 $a $b)", branch),
