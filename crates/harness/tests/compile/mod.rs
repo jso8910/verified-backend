@@ -123,6 +123,8 @@ fn shows_a_program_and_its_functions() {
     let answer = compiled(&run);
     assert_eq!((&*answer.program, answer.size), (PROGRAM, 592));
     assert_eq!((answer.instructions, answer.stopped), (Some(395), None));
+    // The same as in the test of the simulator for this program.
+    assert_eq!(answer.cycles, Some(644));
     // Only proved rules, without their authors.
     assert_eq!(answer.rules, ["add", "sub"]);
     assert_eq!(answer.functions, ["main", "helper"]);
@@ -442,7 +444,7 @@ fn stops_a_program_without_an_end() {
     // It jumps to itself.
     change_program(&stand_in, 0x0000_006f);
     let answer = compiled(&run);
-    assert_eq!(answer.instructions, None);
+    assert_eq!((answer.instructions, answer.cycles), (None, None));
     assert!(answer.stopped.unwrap().contains("20000000"));
     assert_eq!(failures(&folder), []);
     // Somebody must look at it after the run.

@@ -12,7 +12,7 @@ use rules::{
     cases::KnownCases,
     compiler::Compiler,
     test::{About, Failure},
-    work_list::{NoList, WorkList, cycles},
+    work_list::{NoList, WorkList, cycles, never_made},
 };
 
 use common::{Both, LIMIT, RUNS, Target, all, both, hand_written::rule_file, marked, toymin};
@@ -385,6 +385,12 @@ fn replaced_operations() {
             let (rules, combines) = RuleSet::parse(model, text).unwrap().split_combines();
             rules.check_combines(&combines)
         };
+        // The list has the same warnings. Nothing here asks the solver for them.
+        let warnings = |text: &str| {
+            let rules = RuleSet::parse(model, text).unwrap();
+            let warnings = never_made(rules.rules.iter()).into_iter();
+            warnings.map(|w| w.to_string()).collect::<Vec<_>>()
+        };
         let refused = |rule: &str, operation: &str| {
             format!(
                 "the rule `{rule}`: its replacement has `{operation}`, which no selection rule \
@@ -394,14 +400,12 @@ fn replaced_operations() {
         const PRODUCT: &str = "combine product\n (add (shl $a 2) $a)\n (mul $a 5)\n\n";
         const SUM: &str = "combine sum\n (mul $a 5)\n (add (shl $a 2) $a)\n\n";
         assert_eq!(check(PRODUCT).unwrap_err(), refused("product", "mul"));
-        let [warning] = &check(SUM).unwrap()[..] else {
-            panic!("one rule has no effect");
-        };
-        assert_eq!(
-            warning.to_string(),
-            "the rule `sum`: it has no effect. LLVM replaces `mul` before `combine` rules \
-             apply, because no selection rule covers it for any registers"
-        );
+        assert_eq!(check(SUM), Ok(()));
+        let sum = "the rule `sum`: it is never used: LLVM replaces `mul` with other operations \
+                   or a library call, because no `select` or `rewrite` rule covers \
+                   `(mul $a $b)` for any registers. Only with such a rule can this one have an \
+                   effect";
+        assert_eq!(warnings(SUM), [sum]);
         // Both sides are looked at, also inside, and every rule is named.
         let inside = PRODUCT
             .replace("product", "inside")
@@ -420,14 +424,86 @@ fn replaced_operations() {
             "rewrite some\n (add (mul $a $b) $c)\n (add $c $a)\n\n",
         ] {
             assert!(check(&format!("{some}{PRODUCT}")).is_err(), "{some}");
-            assert_eq!(check(&format!("{some}{SUM}")).unwrap().len(), 1, "{some}");
+            // They have no effect either, whatever kind of rule it is.
+            let same = sum.replace("sum", "some");
+            assert_eq!(warnings(&format!("{some}{SUM}")), [&*same, sum], "{some}");
         }
         // One that is right for any registers is enough, also a `rewrite`. Only its form
         // matters here.
         let any = "rewrite any\n (mul $a $b)\n (add $a $b)\n\n";
-        assert_eq!(check(&format!("{any}{PRODUCT}{SUM}")).unwrap(), []);
+        let all = format!("{any}{PRODUCT}{SUM}");
+        assert_eq!(check(&all), Ok(()));
+        assert_eq!(warnings(&all), [""; 0]);
         // LLVM never replaces these.
         let usual = "combine usual\n (add $a $a)\n (shl $a 1)\n\n";
-        assert_eq!(check(usual).unwrap(), []);
+        assert_eq!(check(usual), Ok(()));
+        assert_eq!(warnings(usual), [""; 0]);
+    });
+}
+
+/// Which rules are for something that no program has, whatever kind of rule it is. Only the
+/// form of these rules matters, so most are wrong.
+#[test]
+fn rules_without_their_pattern() {
+    let ten = "rewrite ten\n (mul $a 10)\n (shl (mul $a 5) 1)";
+    let five = "rewrite five\n (mul $a 5)\n (add (shl $a 2) $a)";
+    let any = "rewrite any\n (mul $a $b)\n (add $a $b)";
+    let product = "rewrite product\n (add $a (shl $a 2))\n (mul $a 5)";
+    let clmul = "rewrite clmul\n (clmul $a $b)\n (xor $a $b)";
+    let looks = "combine looks\n (add (clmul $a $b) $c)\n (add $a $b)";
+    let makes = "combine makes\n (add $a (add $b $b))\n (add $a (clmul $b 2))";
+    let makes_late = "rewrite makes_late\n (add $a (add $b $b))\n (add $a (clmul $b 2))";
+    toymin().with(|model| {
+        for (rules, unused) in [
+            // The place of the rules makes no difference.
+            (&[five][..], &["five"][..]),
+            (&[five, any], &[]),
+            (&[any, five], &[]),
+            // Each of these makes what the other one is for, but nothing makes the first.
+            (&[ten], &["ten"]),
+            (&[ten, five], &["ten", "five"]),
+            (&[ten, five, product], &[]),
+            // A condition, a number, and the same register twice are not enough.
+            (&["rewrite some\n (mul $a $a)\n $a"], &["some"]),
+            (
+                &["rewrite some\n (divu $a #c)\n if c == 8\n (shru $a 3)"],
+                &["some"],
+            ),
+            (&["rewrite some\n (ctlz 5)\n 29"], &["some"]),
+            // LLVM leaves all of these to the rules.
+            (&["rewrite usual\n (shl $a 1)\n (add $a $a)"], &[]),
+            (&["rewrite usual\n (ltu $a 1)\n (eq $a 0)"], &[]),
+            (&["rewrite usual\n (sext8 (sext8 $a))\n (sext8 $a)"], &[]),
+            (
+                &["rewrite usual\n (select (ne $a 0) $b $c)\n (select (eq $a 0) $c $b)"],
+                &[],
+            ),
+            // LLVM never makes `clmul`, also with a rule for it. `combine` rules apply first,
+            // so no `rewrite` makes anything for them.
+            (&[clmul], &["clmul"]),
+            (&[clmul, looks], &["clmul", "looks"]),
+            (&[clmul, looks, makes], &[]),
+            (&[clmul, looks, makes_late], &["looks"]),
+        ] {
+            let text = rules.join("\n\n");
+            let set = RuleSet::parse(model, &text).unwrap();
+            let found = never_made(set.rules.iter()).into_iter();
+            let found: Vec<_> = found.map(|warning| warning.rule).collect();
+            assert_eq!(found, unused, "{text}");
+
+            // The list has them too.
+            let (selecting, combines) = set.split_combines();
+            let list = WorkList::with_combines(model, &selecting, &combines).unwrap();
+            let is_named = |name: &&str| list.warnings.iter().any(|w| w.rule == **name);
+            assert!(unused.iter().all(|name| is_named(name)), "{text}");
+        }
+        // LLVM replaces nothing by others here, because it only makes this one if it is legal.
+        let average = "rewrite average\n (avgflooru $a 0)\n (shru $a 1)";
+        let set = RuleSet::parse(model, average).unwrap();
+        let text = &never_made(set.rules.iter())[0].text;
+        assert!(
+            text.starts_with("it is never used: LLVM does not use `avgflooru`, because no"),
+            "{text}"
+        );
     });
 }

@@ -153,8 +153,8 @@ pub fn read_rules(
             open.join(", ")
         );
     }
-    let without_effect = rules.check_combines(&combines).map_err(explain)?;
-    for warning in list.warnings.iter().chain(&without_effect) {
+    rules.check_combines(&combines).map_err(explain)?;
+    for warning in &list.warnings {
         eprintln!("{isa}: {warning}");
     }
     rules.rules.extend(combines);

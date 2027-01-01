@@ -67,7 +67,7 @@ Built as functions: `work_list`, `find_instructions`, `check`, `submit_rule`, `r
 | `submit_rule` | Takes one or more rules that belong together. Runs all checks, compares [costs](decisions.md#costs-before-the-proof), and proves the rules, then adds them. Can replace a rule for one of the agent's own entries in one step. Can take [intermediate steps](#intermediate-steps). |
 | `remove_rule` | Removes a rule for one of the agent's own entries, if no entry gets worse |
 | `search_sequence` | The superoptimizer. Searches for a cheaper sequence, or fills the gaps in one, such as "`LUI`, then `ADDI`: find the constants". |
-| `compile` | Compiles a sample program from `tests/c` with the current rules, never a program of the benchmark. Shows the size, the number of executed instructions, which rules were used and the names of the functions, and for one function its assembly. [How it works](#compiling-a-program). |
+| `compile` | Compiles a sample program from `tests/c` with the current rules, never a program of the benchmark. Shows the size, the cycles, the number of executed instructions, which rules were used and the names of the functions, and for one function its assembly. [How it works](#compiling-a-program). |
 | `report_problem` | [Reports](#reports-from-agents) anything that gets in the way: the specification, the rule format, the harness itself, or a general complaint. Also gives up on an entry, with a reason. |
 
 [All eight](decisions.md#harnesses-for-the-llm) are built with this harness.
@@ -140,6 +140,10 @@ Steps 5 and 6 ask the solver for which constants the rules apply. Each question 
 **`all_yours_are_covered`** is in every answer of `submit_rule`, `remove_rule` and `work_list`, unless the answer is only an error. It is true if rules cover all entries of the agent, also if the call changed nothing. **A warning has the name and the number of its rule,** in the form that `remove_rule` needs.
 
 **The warning that a rule is never used** comes only if the work list stays as good without the rule. [The check behind it](work-list.md#warnings) looks only at the pattern of the rule itself. An entry can still need the rule, for example for an address with an offset that does not fit in the instruction. Agents then tried to remove the rule, and the tool refused. So before a change is made, the tool asks for each new warning what `remove_rule` would say, with the same function (`try_rules` in `run.rs`). If it would refuse because of the other rules, no answer shows the warning ([decided](decisions.md#harnesses-for-the-llm), Q348 and Q384). 30 seconds after the first check for an answer, no further one starts, and the other new warnings are shown without one (Q590, `needed_limit` in `Settings`). They can be wrong, but `remove_rule` still checks every removal.
+
+**`work_list` joins the warnings with the same text** (Q598): `rules` has all their rules, and `text` starts with "for each of these rules:" if there is more than one. Answers about a submission still have one warning for each rule, and so has `vb work-list`.
+
+**In the optimization harness,** the answer about a submission has `warnings` only for rules [whose pattern no program has](work-list.md#warnings) with the accepted rules and this submission (Q592). They are calculated for each answer, without the solver, and refuse nothing. A refused submission has none, and neither has a rule whose reason in `not_worthwhile` says the same.
 
 - **Only new warnings are checked.** A warning is new if it has another rule, number or text than all before the change. For the others, and in `work_list`, the last result counts. A later change can make it outdated: then a warning is missing, or `remove_rule` refuses, because it always checks again.
 - **Each warning is checked alone.** Of two equal rules, each can go, but perhaps not both.

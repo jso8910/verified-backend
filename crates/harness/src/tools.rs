@@ -5,7 +5,7 @@
 //! log, see [`crate::log::Proof`].
 use std::collections::BTreeMap;
 
-use rules::work_list::{Entry, Section, State};
+use rules::work_list::{Entry, Section, State, grouped};
 use schemars::{JsonSchema, generate::SchemaSettings};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -544,7 +544,8 @@ pub struct Overview {
     pub all: usize,
     /// All entries that are not covered.
     pub missing: Vec<Entry>,
-    pub warnings: Vec<RuleWarning>,
+    /// One for all rules with the same reason.
+    pub warnings: Vec<SharedWarning>,
 }
 
 /// The facts that an agent may see.
@@ -579,6 +580,28 @@ pub struct RuleWarning {
     /// As `remove_rule` and `replaces` need it.
     pub rule: RuleId,
     pub text: String,
+}
+
+/// The same about one rule or several.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SharedWarning {
+    pub rules: Vec<RuleId>,
+    pub text: String,
+}
+
+impl SharedWarning {
+    /// Joins those with the same text, in the order of the first ones. No rule is left out.
+    pub(crate) fn join(warnings: Vec<RuleWarning>) -> Vec<Self> {
+        let groups = grouped(warnings.into_iter().map(|one| (one.text, one.rule)));
+        let join = |(text, rules): (String, Vec<_>)| Self {
+            text: match rules.len() {
+                1 => text,
+                _ => format!("for each of these rules: {text}"),
+            },
+            rules,
+        };
+        groups.into_iter().map(join).collect()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -670,6 +693,8 @@ pub struct Compiled {
     pub level: Level,
     /// The bytes of all instructions, with those of the library functions.
     pub size: usize,
+    /// None if the program was stopped, like `instructions`.
+    pub cycles: Option<u64>,
     /// How many instructions ran. None if the program was stopped.
     pub instructions: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -791,6 +816,34 @@ mod tests {
 
     /// Claude Code cuts longer descriptions.
     const MOST_CHARACTERS: usize = 4096;
+
+    /// Q598: nothing gets lost, and only the same text is joined.
+    #[test]
+    fn rules_with_the_same_reason_share_a_warning() {
+        let id = |number| RuleId {
+            name: format!("r{number}"),
+            number,
+        };
+        let join = |warnings: &[(u64, &str)]| {
+            let warnings = warnings.iter().map(|(number, text)| RuleWarning {
+                rule: id(*number),
+                text: text.to_string(),
+            });
+            SharedWarning::join(warnings.collect())
+        };
+        let shared = |numbers: &[u64], text: &str| SharedWarning {
+            rules: numbers.iter().copied().map(id).collect(),
+            text: text.into(),
+        };
+        assert_eq!(join(&[]), []);
+        assert_eq!(join(&[(1, "why")]), [shared(&[1], "why")]);
+        let different = [shared(&[1], "why"), shared(&[2], "other")];
+        assert_eq!(join(&[(1, "why"), (2, "other")]), different);
+        // Also if another one is between them.
+        let both = shared(&[1, 3], "for each of these rules: why");
+        let all = join(&[(1, "why"), (2, "other"), (3, "why")]);
+        assert_eq!(all, [both, shared(&[2], "other")]);
+    }
 
     /// Every kind has a description, and two of them need an entry.
     #[test]
