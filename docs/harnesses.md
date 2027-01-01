@@ -850,21 +850,42 @@ Once by hand, on 31 December 2026, with a real compiler for trials on RV32IM: `c
 
 ##### Where the time goes
 
-**State: only the counting is built, and nothing uses it.** No compiler writes the marks yet, so it was tested only with invented programs. What a rule-writing LLM will see is [partly decided](decisions.md#harnesses-for-the-llm) (Q428 to Q432), and [partly open](questions.md) (Q582 to Q587).
+**State: the compiler writes marks, and the cycles of each are counted. No harness uses it yet.** The compiler writes no names of rewrites, because what belongs to one is open (Q587). What a rule-writing LLM will see is [partly decided](decisions.md#harnesses-for-the-llm) (Q428 to Q432), and [partly open](questions.md) (Q582 to Q587).
 
 **What it does.** `Measure::times` in `crates/programs/src/measure/time.rs` runs the programs of a list at `-O2`, the level that decides about speed. For each one, it gives the cycles of each mark, the cycles without a mark, and all cycles. These are raw numbers without shares or means. A mark is a local symbol `$rule.NAME` at an instruction, and counts for this one instruction. If none of its instructions ran, it has 0 cycles.
 
+**What a mark says.** `NAME` is the name of the rule that wrote the instruction, then any number of purposes and rewrites, such as `add_imm.copy$mul_by_5`:
+
+| Part | Meaning |
+|---|---|
+| `.copy` | Only copies a value |
+| `.tied_copy` | Copies an operand that the next instruction overwrites, after register allocation. LLVM makes such copies before it too, and they have only `.copy`. |
+| `.spill` | Saves or restores a value for which no register was left |
+| `.saved_register` | Saves or restores a register of the caller |
+| `.stack_pointer` | Moves the stack or frame pointer |
+| `.long_jump` | Gets the address of a jump that is too far for one instruction |
+| `$NAME` | Came from this rewrite. The compiler does not write it yet. |
+
+These are separate facts, and an instruction can have several. Which of them belong into one line is [open](questions.md) (Q586). The program's own accesses to its stack variables have none. Jumps, calls, returns, `nop`s and inline assembly have no mark, because no rule wrote them.
+
 **How it works:**
 
+- **The compiler writes marks only with its hidden option `-TRIPLE-test-rule-marks`** (`Marks.cpp` in `crates/emit/templates`). `RuleSelector` marks each instruction when it makes it. LLVM's later steps carry the mark with the instruction, and do not look at it when they compare instructions. Where our own code replaces an instruction, such as a pseudo-instruction or a copy, it takes over the purposes, and the rule is the new one. If LLVM turns a branch around, its mark goes along.
+- **Before printing, each instruction that only rules can write must have a mark.** Otherwise, the compiler stops with an internal error.
 - The caller gives the programs, as for every measurement, and two sets of rules: the normal one, and the same one with marks. The library functions need marks too, otherwise their cycles have none.
 - **Marks must not change a program.** Both linked files are compared: the address, size, access rights and content of everything that is loaded, and the entry point. Only the file with marks runs, and its output is checked as always.
 - **A wrong mark, or a changed program, is an error for the whole list,** because it is a mistake of the compiler. Wrong are two marks at one address, and a mark where no instruction starts. One case is not found: a mark at data between instructions, or inside an instruction that never ran, if the bytes there look like an instruction. It has 0 cycles, and changes no other number.
 - A program that fails, for example because of a limit, does not stop the others.
 - The results stay in memory, and never get into the file with results. They have no names of programs, only the order of the list and the index of the group. Only an error names its program.
 
-**What is trusted.** No proof depends on it. A mark at the wrong instruction gives a wrong number, and nothing here can notice it.
+**What is trusted.** No proof depends on it. A mark at the wrong instruction gives a wrong number. The tests notice it only if the rule in the mark has no such instruction.
 
 **How to test.** `cargo test -p programs --test measure time::`, without LLVM. The marks are written into invented files, and the cycles are calculated by hand.
+
+With a generated compiler, `scripts/e2e.sh ISA mc` has two tests:
+
+- **`rule_marks`** compiles `tests/c` and the library at `-O2` and `-Os`, with and without marks. Both must be the same program. Each mark must be at an instruction that its rule has, also in delay slots, and all purposes that every ISA needs must occur. One program has jumps that are too far.
+- **`marks_of_own_accesses`** compiles a function that stores to its own stack variable, spills values and saves registers. Only its own store may have no purpose.
 
 #### What needs care
 
