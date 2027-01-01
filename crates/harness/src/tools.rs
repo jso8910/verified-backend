@@ -670,6 +670,8 @@ pub struct Compiled {
     pub level: Level,
     /// The bytes of all instructions, with those of the library functions.
     pub size: usize,
+    /// None if the program was stopped, like `instructions`.
+    pub cycles: Option<u64>,
     /// How many instructions ran. None if the program was stopped.
     pub instructions: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -1915,7 +1915,7 @@ Decided on 31 December 2026, passed on by vb-advisor (Q387 to Q401, option a for
 9. Every number without a decision is a required option of the command, as for `vb run selection`. An option `--from` starts from the rules of a stopped optimization.
 10. Texts that both harnesses need move to a shared folder. The prompt of the selection harness stays the same, byte for byte. **One exception** (Q519, option a, 31 December 2026, passed on by vb-advisor): two links that agents cannot open and one sentence about our own code leave the rule format, in both harnesses.
 
-**`compile` of the selection harness also shows cycles** (Q400), because the prompt says that the lowest cost in cycles is best. The runs of stage 4 on 31 December start without this. It is needed before the runs whose results count.
+**`compile` of the selection harness also shows cycles** (Q400), because the prompt says that the lowest cost in cycles is best. The runs of stage 4 on 31 December start without this. It is needed before the runs whose results count. Built (Q581).
 
 ### More details of the optimization harness
 
@@ -2017,7 +2017,7 @@ Decided on 31 December 2026, in the morning, passed on by vb-advisor. Nothing he
   - The designer knows that it would have refused two slow submissions in the second run on ARM, which were right.
   - It was built before the answer, and the run on Lanai went on with it ([Q550 a](#small-details-that-the-coordinator-may-settle)). No result depends on it: it refused nothing there.
 - **The work list may skip a question to the solver if the answer follows from an earlier one** (Q580, option a, 1 January 2027, passed on by vb-advisor). It remembers what is decided for a group of constants, and this still holds for a smaller group. A test asks the solver anyway and compares, for the hand-written rules of all public ISAs and for random rules. The review is strict. In rare cases, rules are accepted that were refused before, because such a repeated question could run out of time. Not built yet.
-- **`compile` shows cycles in both harnesses,** with one tool and one text (Q581, option a, 1 January 2027, passed on by vb-advisor). The answer gets the field `cycles`, which is empty if the program was stopped at its limit. Not built yet.
+- **`compile` shows cycles in both harnesses,** with one tool and one text (Q581, option a, 1 January 2027, passed on by vb-advisor). The answer gets the field `cycles`, which is empty if the program was stopped at its limit. Built.
 - **The checks of the warning "it is never used" have a limit for each answer** (Q590, option b, 1 January 2027, passed on by vb-advisor): after 30 seconds, no further check starts, and the other new warnings come without one. They can be wrong, but `remove_rule` still checks every removal. The 30 seconds are a setting. This adds to Q384. The time starts with the first check, and goes on if another change makes the answer start again. Built. Measured before: one check takes 0.3 to 1.3 seconds on RV32IM, OpenRISC and Lanai, and 5.6 to 11.6 on ARM. Of the warnings with the rules of stage 4, 14 of 106 on RV32IM were wrong, 11 of 83 on OpenRISC, 7 of 89 on Lanai and 2 of 189 on ARM.
 - **The half sentence "unless the effect says what happens otherwise" stays** in the explanation of `find_instructions` (Q571, option a, 1 January 2027, passed on by vb-advisor). Both runs of 1 January had it.
 
