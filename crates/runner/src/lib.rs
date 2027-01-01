@@ -418,6 +418,32 @@ fn spent(run: &impl Record, weights: &Weights) -> Result<f64, String> {
     Ok(weights.of(progress.tokens(|_| true)))
 }
 
+/// How the work of a run ended, or an error if its prover contradicted itself. Ctrl-C can come
+/// first, and a proof that still runs finds it then. The result would be worthless, and a hint
+/// to continue wrong.
+fn unless_contradicted(
+    run: &impl Record,
+    ended: Result<Result<(), Stop>, String>,
+) -> Result<Result<(), Stop>, String> {
+    match run.contradiction() {
+        Some(contradiction) => Err(with_other_reason(contradiction, ended)),
+        None => ended,
+    }
+}
+
+/// After a contradiction, Ctrl-C and a used budget do not matter any more, but an error does.
+fn with_other_reason(contradiction: String, ended: Result<Result<(), Stop>, String>) -> String {
+    let other = match ended {
+        Ok(Ok(()) | Err(Stop::BudgetUsed | Stop::Interrupted)) => return contradiction,
+        Ok(Err(stop)) => stop.reason(),
+        Err(reason) => reason,
+    };
+    match contradiction.contains(&other) {
+        true => contradiction,
+        false => format!("{contradiction}. Also, the work stopped for another reason: {other}"),
+    }
+}
+
 /// After [`Stop::Run`]: a tool crashed, for example. The log stays right and has all tokens, so
 /// the run can go on from it, but only if agents have worked since `before`. Otherwise the same
 /// would happen for ever.
@@ -666,7 +692,7 @@ impl<'a> Job<'a> {
             if progress.budget_stopped {
                 break (true, run.write_unfinished(self.rules, &self.versions)?);
             }
-            match work(&run, is_retry)? {
+            match unless_contradicted(&run, work(&run, is_retry))? {
                 Ok(()) => {
                     run.record_runner(RunnerEvent::Finishing {
                         is_budget_used: false,
@@ -1052,6 +1078,48 @@ mod tests {
             assert!(!job.rules.exists());
             assert_eq!(job.resume_run().err().unwrap(), "both answers");
         });
+    }
+
+    /// A proof that still runs after Ctrl-C, or after another end of the work, can find it.
+    #[test]
+    fn no_end_hides_a_contradiction_that_comes_later() {
+        let rule = json!({ "rules": "select add\n  (add $a $b)\n  ADD rd=$dst ra=$a rb=$b" });
+        let check = |run: &Run| run.call_json("a", "check", &rule);
+        for ended in [
+            Err(Stop::Interrupted),
+            Err(Stop::BudgetUsed),
+            Ok(()),
+            Err(Stop::Everyone("the limit of the account".into())),
+        ] {
+            with_job("contradiction_after_ctrl_c", |job| {
+                let _ = fs::remove_dir_all(job.logs);
+                let run = new_run(job);
+                run.assign("a", &[]).unwrap();
+                check(&run).unwrap();
+                drop(run);
+                // As if the prover had said before that the rule is wrong.
+                let path = job.logs.join(job.name).join("log.jsonl");
+                let log = fs::read_to_string(&path).unwrap();
+                let (proved, wrong) = (r#""answer":"proved""#, r#""answer":"wrong""#);
+                assert_eq!(log.matches(proved).count(), 1, "{log}");
+                fs::write(path, log.replace(proved, wrong)).unwrap();
+
+                let outcome = job.finish_with(job.resume_run().unwrap(), |run, _| {
+                    check(run).unwrap_err();
+                    Ok(ended.clone())
+                });
+                let error = outcome.unwrap_err();
+                assert!(error.starts_with("SERIOUS MISTAKE"), "{ended:?}: {error}");
+                assert!(!error.contains("Use --continue"), "{error}");
+                let has_other = error.contains("the limit of the account");
+                assert_eq!(
+                    has_other,
+                    matches!(ended, Err(Stop::Everyone(_))),
+                    "{error}"
+                );
+                assert!(!job.rules.exists());
+            });
+        }
     }
 
     /// The tool has a mistake, so a person must look at it before the run goes on.
