@@ -6,7 +6,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 
 ## 1. Current state
 
-*31 December 2026*
+*1 January 2027*
 
 - **Phase:** B. Phase A is finished since 30 December 2026, 14:09 ([summary](#phase-a-steps-1-to-3)).
 - **At most four agents write code, and three review,** until 3 January, 18:00, and then only small finishing work follows until 7 January ([details](#the-end-of-phase-a-and-more-agents)). At most two [helpers for the coordinator](#helpers-for-the-coordinator) come on top.
@@ -32,7 +32,9 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
   - **[The second one](harnesses.md#the-second-real-run-openrisc) is done** on OpenRISC (19:47 to 20:45), once, with version `3de5bff`. Programs need 0.65% fewer cycles at `-O2`, for about 54 cents, and GCC's complete tests found no wrong program. Its log is in `stage4-or1k/first` and its rules in `rules-or1k`, beside those of RV32IM. None of the three runs must be started from the beginning again.
   - **[The third one](harnesses.md#the-third-real-run-arm) is done** on ARM (21:36 to 22:16), once, with version `165cb1e` (#150). Programs need only 0.10% fewer cycles at `-O2`, for about 27 cents. No program was wrong, also not in GCC's complete tests. Long answers, small limits for the areas and long waits stopped most agents before they submitted anything. [A second run](decisions.md#more-details-of-the-optimization-harness) follows after corrections, and needs the designer's own message. The log is in `stage4-arm7tdmi/first` and the rules in `rules-arm7tdmi`. **The ordered runs are over,** so the merges that waited for them can start: the faster checks, the harness tests, the answers about the processor, and then merging globals and type promotion.
   - **The comparison with Clang and GCC [is merged](https://github.com/jso8910/verified-backend/pull/148)** (18:35). With the rules of stage 4, our programs need this much, divided by LLVM's own backend, or by GCC on OpenRISC (cycles at `-O2` and bytes at `-Os`, means over the groups): RV32IM 1.13 and 1.18, ARM 1.23 and 1.38, OpenRISC 0.99 and 1.22, Lanai 1.37 and 1.09.
-  - **What LLVM's other steps are worth is measured** (18:31), on LLVM's own backends for RV32IM and ARM. All steps that were tried make the code 1.2% and 1.1% faster (`-O2`), and 3.0% and 2.0% smaller (`-Os`). Merging globals, type promotion and tail calls give most of it. [The designer decided](decisions.md#llvms-other-steps): merging globals and type promotion are built after the answers about the processor.
+  - **What LLVM's other steps are worth is measured** (18:31), on LLVM's own backends for RV32IM and ARM. All steps that were tried make the code 1.2% and 1.1% faster (`-O2`), and 3.0% and 2.0% smaller (`-Os`). Merging globals, type promotion and tail calls give most of it. [The designer decided](decisions.md#llvms-other-steps): merging globals and type promotion came after the answers about the processor.
+  - **[The compilers answer LLVM's questions about the processor](decisions.md#llvms-other-steps), merge globals and promote types** ([#155](https://github.com/jso8910/verified-backend/pull/155), 1 January 2027, 0:17), and the checks of an optimization are faster. This contains #151.
+  - **The version for the second run on ARM** is on the branch `joint-arm`: shorter answers (#153), origins (#152), unknown flags of Lanai (Q409), no merging of globals with `-fdata-sections` (Q564), and soon the answers of the solver kept for a whole run (Q268). Once it is merged and measured, [the run may start](#the-second-run-on-arm-and-the-first-on-lanai) if all five conditions hold.
   - **Choosing by the cost of whole expressions [is merged](https://github.com/jso8910/verified-backend/pull/144)** (C1, 15:15): the compiler and the work list take the rules that need the fewest cycles together.
   - **The changes after the practice run are merged** ([#142](https://github.com/jso8910/verified-backend/pull/142), 14:35): fewer questions for the orchestrator, shorter answers, and the texts of Q415. Steps of a proof in the optimization harness [are merged](https://github.com/jso8910/verified-backend/pull/141) (13:06), and no prompt offers them yet.
   - **[The protected test](decisions.md#the-isa-that-nobody-used) of the unseen ISA** passes again, also on the server. There, an earlier version had failed at another line once. This was not repeated, and its reason is not known.
@@ -164,9 +166,9 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-- [Q569](questions.md): how the run on Lanai starts without the rule of stage 4 that is refused now.
+- [Q570](questions.md): what happens if an agent on Lanai tries the replaced rule again.
 
-Q402 to Q532 and Q534 to Q568 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it ([section 4](#4-decisions)). The next question is Q570.
+Q402 to Q532 and Q534 to Q569 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it ([section 4](#4-decisions)). The next question is Q571.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
@@ -1348,6 +1350,7 @@ In the order in which the designer made them, since this work began:
   - Q568 a for all four: [the origin of rules](decisions.md#a-run-uses-only-its-own-rules)
   - Q564, point 6, is now b: [no merging of globals with `-fdata-sections`](decisions.md#llvms-other-steps)
 - 31 December 2026, recorded at 23:42, passed on by vb-advisor ("all good." to "Are the changed prompts for the second ARM run OK, including small wording changes from the review as long as the meaning stays the same?"): [the prompts for the second run on ARM](decisions.md#more-details-of-the-optimization-harness). This does not start the run.
+- 1 January 2027, recorded at 0:21, passed on by vb-advisor ("569 is good." to "Should I tell vb-build to go with that for Lanai?"): Q569 a, [the start searches again for one rule](decisions.md#starting-and-continuing-an-optimization)
 
 ## 5. Merged pull requests
 
@@ -1471,6 +1474,7 @@ Committed directly to main:
 - 31 December 2026, 18:35: [#148](https://github.com/jso8910/verified-backend/pull/148), `fbf085f` (closes #145). `vb compare-compilers` compares our compiled code with that of Clang and GCC, and the tool knows that one value in two places is in one register. All rules were proved again: 638 proved, none wrong, 1 without an answer. `scripts/compare-costs.sh`: 13,308 expressions, no difference. The complete `cargo test` passed on the server (1,372 tests, one unstable test only when it ran alone), and `mc` on RV32IM. The generated files are the same as before. A strict review asked the real compiler 3,392 more questions, without constants: 5 answers differ, all from an older gap where the tool finds no way or a dearer one. Its correction and two tests follow.
 - 31 December 2026, 19:47: [#149](https://github.com/jso8910/verified-backend/pull/149), `3de5bff`. `list_rules` shows at most 30,000 characters and says how to see the rest, so that the list no longer fills a conversation. One short review, which recommended the number and a clearer text. The tests of `harness`, `server` and `cli` passed on the server.
 - 31 December 2026, 21:35: [#150](https://github.com/jso8910/verified-backend/pull/150), `165cb1e`. All output of a stopped agent counts for the budget, and `list_rules` shows a long list in parts (Q561). One strict review of the budget and a short one of the list. Their findings are corrected: a log line without a limit, and a note that could lead an agent through the whole list. The tests of `harness`, `server`, `runner` and `cli` passed, and a start with a fake client on ARM.
+- 1 January 2027, 0:17: [#155](https://github.com/jso8910/verified-backend/pull/155), `e0f7bbf` (closes #151). The compilers answer LLVM's questions about the processor for all ISAs, and LLVM's passes GlobalMerge, TypePromotion and LoopTermFold run. The checks that an optimization repeats take less time, and its tests too. Three strict reviews. Findings: a crash with very large vectors, corrected, and missing tests, added. All rules were proved again: 638 proved, none wrong, 1 without an answer. The complete `cargo test` passed on the server (1,399 tests), and `mc` on all eight ISAs. On OpenRISC, one test failed at first, because two tests wrote a file of the same name at the same time. They have different names now.
 
 ## 6. Problems
 
