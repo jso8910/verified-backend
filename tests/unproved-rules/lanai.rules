@@ -191,6 +191,24 @@ select load32
   (load32 $a)
   LD_RM_ZERO rs1=$a rd=$dst
 
+; Of the operators, only `addc` and `subb` read the carry flag. So this needs no
+; instruction that sets it.
+select load32_sum
+  (load32 (add $a $b))
+  LD_RRM rs1=$a op="add" rs2=$b rd=$dst
+
+; The subtraction sets the carry flag, and the load adds it.
+select load32_sum_and_1
+  (load32 (add (add $a $b) 1))
+  SUBS_R rs1=r0 rs2=r0 rd=$zero
+  LD_RRM rs1=$a op="addc" rs2=$b rd=$dst
+
+; Nothing needs the addition, neither its result nor its flags.
+select load32_sum_after_flags
+  (load32 (add $a $b))
+  ADDS_R rs1=$a rs2=$b rd=$unused
+  LD_RRM rs1=$a op="add" rs2=$b rd=$dst
+
 select load32_offset
   (load32 (add $a #c))
   LD_RM imm=c rs1=$a rd=$dst
@@ -214,6 +232,10 @@ select store16_offset
 select store32
   (store32 $a $v)
   ST_RM_ZERO rd=$v rs1=$a
+
+select store32_sum
+  (store32 (add $a $b) $v)
+  ST_RRM rd=$v rs1=$a op="add" rs2=$b
 
 select store32_offset
   (store32 (add $a #c) $v)

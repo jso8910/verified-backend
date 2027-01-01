@@ -215,7 +215,8 @@ impl<'r> Compiler<'r> {
                 _ => None,
             });
             // One with a value that never changes is like a number.
-            let implicit = facts.implicit.iter();
+            let implicit = step.implicit(model);
+            let implicit = implicit.iter();
             let implicit = implicit.filter(|(r, _)| model.abi.registers.constant(*r).is_none());
             let read = implicit
                 .clone()

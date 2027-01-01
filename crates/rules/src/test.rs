@@ -1212,10 +1212,10 @@ impl<'r> Run<'r> {
             }
         }
         if let Chosen::ForEachOperand(_) = self.case.registers {
-            let implicit = facts.implicit.iter();
+            let implicit = step.implicit(self.model).into_iter();
             for (register, _) in implicit.filter(|(_, access)| access.needs_old_value()) {
-                let value = held(places, &Place::Fixed(*register));
-                copies.extend(value.map(|value| (*register, value)));
+                let value = held(places, &Place::Fixed(register));
+                copies.extend(value.map(|value| (register, value)));
             }
         }
         // A copy to a register that is always 0 changes nothing.

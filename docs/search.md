@@ -93,7 +93,7 @@ The result does not have patterns with one operation, because the comparison abo
 **Every instruction that this does not work for is named with the reason.** The reasons on the eight ISAs are:
 
 - It jumps to an address in a register, or always jumps.
-- It can read a flag, which has no known value. The rule check refuses such an instruction even if another operand says that it does not use the flag. This is why Lanai's loads and stores with two registers, such as `LD_RRM`, are missing: the same instruction can add with carry.
+- It can read a flag, which has no known value. The search refuses such an instruction even if its operator does not use the flag, although [the rule check](rules.md#what-the-tool-works-out-itself) accepts it then. This is why Lanai's loads and stores with two registers, such as `LD_RRM`, are missing: the same instruction can add with carry.
 - It only changes flags, or does nothing.
 - It uses the program counter, a list of registers, or has an effect that the specification does not describe.
 - Its pattern would have more than 32 parts. These are OpenRISC's `DIV`, `FF1` and `FL1`. The comparison with the catalogue finds the first one.

@@ -193,9 +193,10 @@ fn lanai() {
     let addresses = [(-512, 511, 1), (-512, 511, 1), SIGNED_16].map(|range| Addresses {
         offsets: numbers(&[range]),
         absolute: true,
-        // The instructions that add two registers can also add the carry flag.
-        shifts: 0,
-        subtracted_shifts: 0,
+        // These instructions can also add the carry flag. With other operators, they add or
+        // subtract only the two registers.
+        shifts: 1,
+        subtracted_shifts: 1,
     });
     let expected = Processor {
         loads: addresses.clone(),
