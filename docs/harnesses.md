@@ -93,6 +93,7 @@ Built, in `crates/harness`. `Run` in `run.rs` answers the calls of all agents, f
 | `searched` | [The search](#the-search-runs-first) is complete, and its result is saved. With a hash of the saved file, its versions, limit, numbers and time. The time is missing if the program was killed right after it had saved the result. |
 | `search_checked` | The rules of the search are proved again. With [the proofs](#times-and-methods-are-only-in-the-log), the rules that are left out, with the reasons, and the state of each entry with the others. Older logs have no states. |
 | `changed` | The rules change: the names of the removed rules, and the texts of the new ones. With the line of the call, or of `searched`. |
+| `needed_rules` | Just before a change: the warnings that a rule is never used that no tool shows, because an entry needs the rule, as described below. It replaces the last such line. Older logs have none, and then all warnings are shown. |
 | `answered` | The agent gets this answer. The line also has what the agent does not see: the time of the call, [the proofs](#times-and-methods-are-only-in-the-log), and the [reasons](#reasons-for-refusals) if the call was refused. |
 | `proved_again` | All rules are proved again before `ending`. With [the proofs](#times-and-methods-are-only-in-the-log). |
 | `contradicted` | Two answers about a rule contradict each other, or a rule that was proved before is wrong. With the text of the rule, both answers, the versions that gave the last one in `prover`, and whether it is only about the stack pointer. If the first answer is in the log, `earlier` has its line and versions. The line has a list, with everything that is known at this moment, so a stop of the program loses none. Older logs have one line for each rule. The run never continues. |
@@ -137,6 +138,13 @@ Steps 5 and 6 ask the solver for which constants the rules apply. Each question 
 - Not yet: if nobody can read the rules, the answer has only the first error.
 
 **`all_yours_are_covered`** is in every answer of `submit_rule`, `remove_rule` and `work_list`, unless the answer is only an error. It is true if rules cover all entries of the agent, also if the call changed nothing. **A warning has the name and the number of its rule,** in the form that `remove_rule` needs.
+
+**The warning that a rule is never used** comes only if the work list stays as good without the rule. [The check behind it](work-list.md#warnings) looks only at the pattern of the rule itself. An entry can still need the rule, for example for an address with an offset that does not fit in the instruction. Agents then tried to remove the rule, and the tool refused. So before a change is made, the tool asks for each new warning what `remove_rule` would say, with the same function (`try_rules` in `run.rs`). If it would refuse because of the other rules, no answer shows the warning ([decided](decisions.md#harnesses-for-the-llm), Q348 and Q384).
+
+- **Only new warnings are checked.** A warning is new if it has another rule, number or text than all before the change. For the others, and in `work_list`, the last result counts. A later change can make it outdated: then a warning is missing, or `remove_rule` refuses, because it always checks again.
+- **Each warning is checked alone.** Of two equal rules, each can go, but perhaps not both.
+- **Without an answer in time, the warning is shown,** as if nobody had checked it. The same holds for the warnings about the rules of the search, and for a log without `needed_rules`.
+- Which rules are accepted or removed does not depend on any of this.
 
 For one entry, `work_list` shows the newest submissions that have at most 100,000 characters together, and `attempts_left_out` says how many are missing. One that is longer alone is skipped. The same limit holds for the new versions of outdated rules in a refusal, which only names the others. The answer to a `check` with `run` is an error if it would be longer.
 
