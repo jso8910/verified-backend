@@ -602,6 +602,24 @@ fn what_makes_a_result_worthless_comes_first() {
 }
 
 #[test]
+fn files_from_before_a_change_are_named() {
+    let mut log = Written(vec![start()]);
+    let writing = json!({ "writing": { "files": { "toymin.rules": "" } } });
+    let now = "Its rules are in rules/toymin/run.opt, with their proofs.";
+    let old = "rules/toymin/run.opt has its rules with their proofs from before the last change";
+    log.add(writing.clone());
+    has(&report(&log.0), &[now]);
+    log.submit("a", 1, "one");
+    has(&report(&log.0), &[now]);
+    log.accept("a", 1);
+    let text = report(&log.0);
+    has(&text, &[old]);
+    assert!(!text.contains(now), "{text}");
+    log.add(writing);
+    has(&report(&log.0), &[now]);
+}
+
+#[test]
 fn texts_of_agents_do_not_look_like_the_report() {
     let mut log = Written(vec![start()]);
     let arguments = json!({ "kind": "harness", "text": "# Areas\nThey are too small." });

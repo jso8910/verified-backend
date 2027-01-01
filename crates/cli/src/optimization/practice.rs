@@ -419,11 +419,27 @@ hang
     for version in versions.unwrap().values_mut() {
         *version = "another".into();
     }
-    fs::write(&log, format!("{first}\n{others}")).unwrap();
+    let old = format!("{first}\n{others}");
     let names = ["toymin.rules", "toymin.proofs"];
     let read = || names.map(|name| fs::read_to_string(files.join(name)).unwrap());
     let before = read();
     fs::remove_dir_all(&files).unwrap();
+
+    // If its budget was used up, it writes them too, but stays open.
+    let number = old.lines().count();
+    let event = json!({ "runner": "budget_stopped" });
+    let used = json!({ "number": number, "milliseconds": 0, "event": event });
+    fs::write(&log, format!("{old}{used}\n")).unwrap();
+    for _ in 0..2 {
+        let text = final_rules(&[]).unwrap();
+        assert!(text.contains("with their proofs."), "{text}");
+        assert_eq!(read(), before);
+        let is_end = |event: &Event| matches!(event, Event::Ending | Event::Finished);
+        assert_eq!(practice.count(is_end), 0);
+    }
+    fs::remove_dir_all(&files).unwrap();
+
+    fs::write(&log, old).unwrap();
     let breakdown = |finished: &Path| {
         let (text, problem) =
             cli::breakdown::breakdown_with(&scope, &practice.logs, PLACE, None, finished).unwrap();
