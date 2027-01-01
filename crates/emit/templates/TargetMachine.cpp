@@ -39,7 +39,7 @@
 using namespace llvm;
 
 static cl::opt<std::string>
-    Again("@NAME@-test-again", cl::Hidden, cl::init("rcfl"),
+    Again("@NAME@-test-again", cl::Hidden, cl::init("rcflkp"),
           cl::desc("How LLVM may calculate constants again, for a trial"));
 
 bool llvm::@ID@::calculatesAgain(char Way) {

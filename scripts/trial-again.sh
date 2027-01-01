@@ -5,7 +5,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 isa=$1 rules=$2; shift 2
-versions=("${@/%/=$rules}")
+versions=("${@/%/=$rules}") names=("$@")
 VB_MATURE_BIN=$(dirname "$(command -v clang)")
 export VB_MATURE_BIN
 ls "$VB_MATURE_BIN"/{clang,ld.lld} || exit 1
@@ -15,7 +15,9 @@ code=${PIPESTATUS[0]}
 grep -v '^|\|never used\|^flock' again.err | cut -c1-600 | tail -60
 build=${VB_ROOT:?}/build/run-$isa.compare-$(basename "$PWD")
 library=$(ls -t "$PWD/target/compare-compilers/$isa/compiler/rules/"*/rules.so | head -1)
-python3 scripts/trial-again-count.py "$isa" "$build/bin/clang" "$library" "$@"
+# COUNT has the versions to count, if they are not those to compare.
+[[ -z ${COUNT-} ]] || read -ra names <<<"$COUNT"
+python3 scripts/trial-again-count.py "$isa" "$build/bin/clang" "$library" "${names[@]}"
 # For reading the code of tests/c on another computer.
 [[ -z ${VB_SHOW-} ]] || { echo "code:"; tar cJ again-code | base64; }
 exit "$code"
