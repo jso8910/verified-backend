@@ -169,7 +169,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-- **Not a design question, asked in the chat on 1 January 2027, 9:24:** may the agent that corrects the slow checks add two comparison tests to `work_list.rs` in its own working copy, and build and run the tests of `rules`? The permission check refused this. The correction of Q580 waits for the answer.
+- [Q593](questions.md): which copies count for the new order of rules. The merge of Q591 waits for it, and then the new search.
 
 Q402 to Q532, Q534 to Q577 and Q579 to Q592 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q593.
 
@@ -1036,6 +1036,13 @@ The designer's own message (31 December 2026, 23:43):
 > You may run the new search for Q591 on Lanai and ARM once each, without an LLM,
 > after the change of the order is reviewed and merged. Every new rule must be proved.
 
+### The correction of the slow checks
+
+1 January 2027, about 11:07, in the coordinator's chat:
+
+> Yes, an agent may add the two comparison tests to work_list.rs in its own working copy,
+> then build the rules crate and run its tests, here with at most 2 GB of memory or on the server.
+
 ## 4. Decisions
 
 In the order in which the designer made them, since this work began:
@@ -1370,7 +1377,7 @@ In the order in which the designer made them, since this work began:
   - Q589, first part, a: [the better check of flags](decisions.md#what-llvm-asks-about-the-processor)
   - Q591 a for both parts: [a rule that overwrites an operand is worse](decisions.md#rules-that-change-less)
   - Q592 a, and a small trial of c, only as a measurement: [rules for library calls](decisions.md#details-of-the-pass-for-combine-rules)
-- 1 January 2027, recorded at 11:16, passed on by vb-advisor ("sure" to "Should I tell vb-build to go with a for the second part of Q589, so the test allows this one harmless mark?"): [the better check of flags](decisions.md#what-llvm-asks-about-the-processor)
+- 1 January 2027, recorded at 11:06, passed on by vb-advisor ("sure" to "Should I tell vb-build to go with a for the second part of Q589, so the test allows this one harmless mark?"): [the better check of flags](decisions.md#what-llvm-asks-about-the-processor)
 
 ## 5. Merged pull requests
 
