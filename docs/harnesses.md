@@ -116,7 +116,7 @@ Built, in `crates/harness`. `Run` in `run.rs` answers the calls of all agents, f
 2. Check that the replaced rules are still the same, and that each one is for an entry of this agent. An entry and a rule belong together if they have the same outermost operation.
 3. Try each new rule with [random inputs](prover.md#how-it-works). If they show that rules are wrong, the answer has an example for each of them, and nothing is proved. They never accept a rule, and step 7 repeats them. If a rule passed them [only near its own numbers](rules.md#random-inputs), the answer to step 7 says so in `random_inputs`, and that this is no error and the proof decides.
 4. Ask whether the compiler may put the result of each new rule [in the stack pointer](#the-question-about-the-stack-pointer). No answer in time does not refuse the submission.
-5. Check the whole new rule set like `vb generate`. No covered entry may get open, broken or [undecided](work-list.md#entries) ([decision](decisions.md#harnesses-for-the-llm)). What counts is the state after the whole submission. A new rule is also refused if [rewrites surely lead back to each other](work-list.md#how-it-is-decided) with it, even if nothing covers their entries yet ([decided](decisions.md#harnesses-for-the-llm)). The answer names them, and those that are in the run already with their numbers.
+5. Check the whole new rule set like `vb generate`. No covered entry may get open, broken or [undecided](work-list.md#entries) ([decision](decisions.md#harnesses-for-the-llm)). What counts is the state after the whole submission. A new rule is also refused if [rewrites surely lead back to each other](work-list.md#how-it-is-decided) with it, even if nothing covers their entries yet ([decided](decisions.md#harnesses-for-the-llm)). The answer names them, and those that are in the run already with their numbers. If the tool gave up before it knew whether a rewrite ends, this refuses nothing, and the rewrite gets a [warning](work-list.md#warnings) (Q622).
 6. Check that each new rule is for an entry of this agent, or that the submission would be refused without it, for a reason that it does not have with it. This happens also if step 5 found something.
 7. Prove each new rule, with its [steps](#intermediate-steps) if the submission has some. Other agents can work in the meantime. If they changed the rules, steps 2, 5 and 6 are repeated, but not what steps 3, 4 and 7 found out about each rule alone.
 8. Write the change to the log, then make it. If the run has ended in the meantime, the submission is refused.
@@ -141,14 +141,21 @@ Steps 5 and 6 ask the solver for which constants the rules apply. Each question 
 
 **The warning that a rule is never used** comes only if the work list stays as good without the rule. [The check behind it](work-list.md#warnings) looks only at the pattern of the rule itself. An entry can still need the rule, for example for an address with an offset that does not fit in the instruction. Agents then tried to remove the rule, and the tool refused. So before a change is made, the tool asks for each new warning what `remove_rule` would say, with the same function (`try_rules` in `run.rs`). If it would refuse because of the other rules, no answer shows the warning ([decided](decisions.md#harnesses-for-the-llm), Q348 and Q384). 30 seconds after the first check for an answer, no further one starts, and the other new warnings are shown without one (Q590, `needed_limit` in `Settings`). They can be wrong, but `remove_rule` still checks every removal.
 
-**`work_list` joins the warnings with the same text** (Q598): `rules` has all their rules, and `text` starts with "for each of these rules:" if there is more than one. Answers about a submission still have one warning for each rule, and so has `vb work-list`.
-
-**In the optimization harness,** the answer about a submission has `warnings` only for rules [whose pattern no program has](work-list.md#warnings) with the accepted rules and this submission (Q592). They are calculated for each answer, without the solver, and refuse nothing. A refused submission has none, and neither has a rule whose reason in `not_worthwhile` says the same.
-
 - **Only new warnings are checked.** A warning is new if it has another rule, number or text than all before the change. For the others, and in `work_list`, the last result counts. A later change can make it outdated: then a warning is missing, or `remove_rule` refuses, because it always checks again.
 - **Each warning is checked alone.** Of two equal rules, each can go, but perhaps not both.
 - **Without an answer in time, the warning is shown,** as if nobody had checked it. The same holds for the warnings about the rules of the search, and for a log without `needed_rules`.
 - Which rules are accepted or removed does not depend on any of this.
+
+**`work_list` joins the warnings with the same text** (Q598): `rules` has all their rules, and `text` starts with "for each of these rules:" if there is more than one. Answers about a submission still have one warning for each rule, and so has `vb work-list`.
+
+**The warning that nobody knows whether a rewrite ends** (Q622) comes from the check of a submission with a new `rewrite`. A later change without one keeps it for the rules that stay. It is not in the log as a state of the run, and a run that continues does not search again, because this can take minutes. So for now, `work_list` has it again only after the next submission with a `rewrite`. Whether this stays is an open question (Q636).
+
+**In the optimization harness,** the answer about a submission has `warnings` only for two kinds of rules:
+
+- Rules [whose pattern no program has](work-list.md#warnings) with the accepted rules and this submission (Q592). They are calculated for each answer, without the solver. A rule whose reason in `not_worthwhile` says the same has none.
+- Rewrites of which nobody knows whether they end (Q622), from the last check of the submission. They can be accepted ones that the submission leads to.
+
+They refuse nothing, and a refused submission has none.
 
 For one entry, `work_list` shows the newest submissions that have at most 100,000 characters together, and `attempts_left_out` says how many are missing. One that is longer alone is skipped. The same limit holds for the new versions of outdated rules in a refusal, which only names the others. The answer to a `check` with `run` is an error if it would be longer.
 

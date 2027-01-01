@@ -291,6 +291,9 @@ struct Submission {
     must_see: bool,
     /// Why it may have rules outside of the area, from its last check.
     needed: Vec<Needed>,
+    /// The rewrites that the last check could not follow to their end (Q622). This does not
+    /// follow from the log, but the next program checks it again.
+    undecided: Vec<Warning>,
     /// Whether any measurement had a wrong result of a program, also an outdated one.
     had_wrong_result: bool,
     /// It has waited because of its costs. If it is proved afterwards, nobody measures it until
@@ -2449,7 +2452,7 @@ impl<'m> Optimization<'m> {
             question: state.own.lost_question(call),
             refused,
             not_worthwhile,
-            warnings: submission.never_used(&state.rules.marked()),
+            warnings: submission.warnings(&state.rules.marked()),
             not_measured,
             failed,
             measured,
@@ -3294,10 +3297,11 @@ impl<'m> Optimization<'m> {
                 )
             };
             let mut needed = submission.needed.clone();
+            let mut undecided = submission.undecided.clone();
             let to = self.check_with(
                 &submission,
                 (&rules, &list),
-                (&areas, &mut needed, &mut spent),
+                (&areas, &mut needed, &mut undecided, &mut spent),
                 &mut marked,
                 questions,
             )?;
@@ -3308,6 +3312,9 @@ impl<'m> Optimization<'m> {
             }
             if checked_for != (state.own.generation, state.rules.version()) {
                 continue;
+            }
+            if let Some(submission) = state.own.submissions.get_mut(&call) {
+                submission.undecided = undecided;
             }
             let own = &state.own;
             let to = match self.may_wait(own, call, &to) {
@@ -3406,7 +3413,12 @@ impl<'m> Optimization<'m> {
         &self,
         submission: &Submission,
         (rules, list): (&Rules<'m>, &WorkList),
-        (areas, needed, spent): (&Areas, &mut Vec<Needed>, &mut Spent),
+        (areas, needed, undecided, spent): (
+            &Areas,
+            &mut Vec<Needed>,
+            &mut Vec<Warning>,
+            &mut Spent,
+        ),
         marked: &mut Option<Vec<Marked<'m>>>,
         questions: &mut Questions,
     ) -> Result<Progress, String> {
@@ -3446,15 +3458,21 @@ impl<'m> Optimization<'m> {
             let set = set_of(&selection(&all));
             let (after, reason) = limit.within(move |cases| review(cases, &all))?;
             let (new, numbers) = (set_of(marked).rules, rules.clone());
-            let mut reasons = limit.within(move |cases| {
+            let (mut reasons, undecided) = limit.within(move |cases| {
                 endless(cases, &set, &new, |name: &str| numbers.number_of(name))
             })?;
             // An agent may leave an optional entry open again.
             let counts = |entry: &rules::work_list::Entry| entry.is_required || entry.is_error();
             reasons.extend(objections(list, (&after, reason), counts));
-            Ok(reasons)
+            Ok((reasons, undecided))
         };
-        let reasons = check().unwrap_or_else(|why| vec![why]);
+        let reasons = match check() {
+            Ok((reasons, found)) => {
+                *undecided = found;
+                reasons
+            }
+            Err(why) => vec![why],
+        };
         if !reasons.is_empty() {
             return Ok(refusal(reasons));
         }
@@ -4778,6 +4796,7 @@ impl<'m> Work<'m> {
                     seen: None,
                     must_see: false,
                     needed: vec![],
+                    undecided: vec![],
                     had_wrong_result: false,
                     has_waited: false,
                     is_waking: false,
@@ -5306,6 +5325,16 @@ impl Submission {
         removed.collect()
     }
 
+    /// What is no reason against it. A refused one has none.
+    fn warnings(&self, accepted: &[Marked]) -> Vec<Warning> {
+        if matches!(self.state, Progress::Refused { .. }) {
+            return vec![];
+        }
+        let mut warnings = self.never_used(accepted);
+        warnings.extend(self.undecided.iter().cloned());
+        warnings
+    }
+
     /// The new rules whose pattern no program has with the accepted rules and these. A rule that
     /// waits because of its costs is not among them, because its reason says it.
     fn never_used(&self, accepted: &[Marked]) -> Vec<Warning> {
@@ -5314,7 +5343,7 @@ impl Submission {
             _ => false,
         };
         let is_new = |name: &String| self.new.iter().any(|(_, rule)| rule.name == *name);
-        if self.new.is_empty() || matches!(self.state, Progress::Refused { .. }) {
+        if self.new.is_empty() {
             return vec![];
         }
         let removed = self.removed();

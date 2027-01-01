@@ -7,7 +7,10 @@ mod shown_names;
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
     sync::LazyLock,
+    thread,
     time::Duration,
 };
 
@@ -27,7 +30,7 @@ use model::{Destination, TargetModel, Write};
 use prover::Answer;
 use rand::{SeedableRng, rngs::StdRng};
 use rules::{
-    Action, Operand, Place, Refusals, RuleSet,
+    Action, Operand, Place, Refusals, Rule, RuleSet,
     cases::KnownCases,
     choices,
     compiler::{Compiler, Free, Register, Stage, Tree},
@@ -36,7 +39,7 @@ use rules::{
     operation::{Binary, Comparison, Operation},
     registers::{Assignment, Registers},
     test::{About, Case, Chosen, Failure, Placement, assign, test},
-    work_list::{Entry, NoList, State as Coverage, Warning, WorkList, cycles},
+    work_list::{Cycles, Entry, NoList, State as Coverage, Warning, WorkList, cycles},
 };
 use shown_names::shown_names;
 
@@ -879,7 +882,8 @@ fn finds_rewrites_that_lead_back_to_themselves() {
             &RuleSet::parse(&model, text).unwrap(),
         )
         .unwrap();
-        let cycles = cycles.into_iter();
+        assert_eq!(cycles.undecided, [], "{text}");
+        let cycles = cycles.found.into_iter();
         cycles.map(|c| (c.rules.join(" "), c.values)).collect()
     };
     let rule = |name: &str, pattern: &str, replacement: &str| {
@@ -960,6 +964,74 @@ fn finds_rewrites_that_lead_back_to_themselves() {
         &RuleSet::parse(&slow, &text).unwrap(),
     );
     assert!(matches!(answer, Err(NoList::NoAnswer(_))), "{answer:?}");
+}
+
+/// Q622: each rewrite leads to both of them, each time with other operands. So there are about a
+/// million ways of 20 rewrites, and none of them ends.
+#[test]
+fn says_which_rewrites_it_could_not_follow() {
+    let (machine, abi) = toymin();
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let grow = |name: &str, number: u32| {
+        format!(
+            "rewrite {name}\n (sub (xor $a $b) $c)\n \
+             (sub (xor (xor $a {number}) (xor $b {number})) $c)\n"
+        )
+    };
+    let found = |text: &str| {
+        let rules = RuleSet::parse(&model, text).unwrap();
+        let Cycles { found, undecided } = cycles(&KnownCases::new(&model), &rules).unwrap();
+        let found: Vec<_> = found.into_iter().map(|cycle| cycle.rules).collect();
+        (found, undecided)
+    };
+    let both = grow("one", 1) + &*grow("two", 2);
+    let (cycles, undecided) = found(&both);
+    assert_eq!(cycles, [[""; 0]; 0]);
+    let names: Vec<_> = undecided.iter().map(|warning| &*warning.rule).collect();
+    assert_eq!(names, ["one", "two"]);
+    for warning in &undecided {
+        assert!(warning.is_about_cycles(), "{warning}");
+        assert!(warning.text.starts_with("the tool gave up"), "{warning}");
+    }
+    // Alone, there is only one way, which ends at the limit of rewrites.
+    assert_eq!(found(&grow("one", 1)), (vec![], vec![]));
+    // They hide no circle of another rule.
+    let same = "rewrite same\n (rotl $a #c)\n (rotl $a #c)\n";
+    assert_eq!(
+        found(&(both.clone() + same)),
+        (vec![vec!["same".to_owned()]], undecided)
+    );
+    // With a way for everything, nobody has to follow them.
+    let sub = "select sub\n (sub $a $b)\n SUB rd=$dst ra=$a rb=$b\n\
+               select xor\n (xor $a $b)\n XOR rd=$dst ra=$a rb=$b\n\
+               select constant\n (value #c)\n LUI rd=$dst imm=0\n";
+    assert_eq!(found(&(both + sub)), (vec![], vec![]));
+}
+
+/// Q622: the limit of steps is far enough away for the rules that the LLM wrote.
+#[test]
+fn follows_all_rewrites_of_stage_4() {
+    let targets = [
+        ("rv32im", (isa_riscv::machine(), isa_riscv::abi::ilp32())),
+        ("lanai", (isa_lanai::machine(), isa_lanai::abi::abi())),
+        ("or1k", (isa_or1k::machine(), isa_or1k::abi::abi())),
+        ("arm7tdmi", (isa_arm::machine(), isa_arm::abi::aapcs32())),
+    ];
+    thread::scope(|scope| {
+        for (isa, (machine, abi)) in &targets {
+            scope.spawn(move || {
+                let file = format!("../../rules/{isa}/stage4-{isa}/{isa}.rules");
+                let file = Path::new(env!("CARGO_MANIFEST_DIR")).join(file);
+                let text = fs::read_to_string(file).unwrap();
+                let model = TargetModel::derive(machine, abi).unwrap();
+                let rules = RuleSet::parse(&model, &text).unwrap();
+                let is_rewrite = |rule: &Rule| matches!(rule.action, Action::Rewrite(_));
+                assert!(rules.rules.iter().any(is_rewrite), "{isa}");
+                let cycles = cycles(&KnownCases::new(&model), &rules).unwrap();
+                assert_eq!(cycles, Cycles::default(), "{isa}");
+            });
+        }
+    });
 }
 
 /// The error says what the question was.

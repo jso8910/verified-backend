@@ -139,6 +139,8 @@ A rewrite whose result no rule can write does not count, here and in the compile
 For a frame access, other operations count as done, because they have entries of their own. But when the list counts how many values it needs at once, it follows each value to the end, and only on ways that rules can write.
 
 - **Rewrites that lead back to each other** do not count, so an entry is open or broken if there is no other way. Its reason names them. `cycles` also finds them for operations that nothing covers yet, and [the harness](harnesses.md#the-state-of-a-run) refuses them at once. It does so only if no other rule can write the operation.
+  - **This search of `cycles` ends after 3,000 steps** for each rewrite and each choice of registers (`MAX_STEPS_FOR_CYCLES`, Q622), because some sets of rewrites lead to millions of ways. Then the harness does not refuse the rewrite, and it gets a [warning](#warnings). Circles that the search found before are still refused. The rules of stage 4 need at most 1,250 steps, and a test checks that they stay below the limit.
+  - **Circles of more than 20 rewrites are not found,** because of the next limit, and this search says nothing about them.
 - **More than 20 rewrites inside each other** do not count either. If there is no other way, the list could not decide. A required entry is then open, and its reason shows the chain of rewrites where it gave up. An optional entry is then `undecided`, with the same reason, and `vb generate` accepts the rules. The rule where it gave up also gets a warning. An example is an addition of a large constant that becomes many of small ones. So `vb generate` also refuses rules that are right but need more of them. A larger expression can need more than 20 although each of its operations is covered. The compiler then [splits it](instruction-selection.md#applying-rules).
 - **After 1,000,000 steps,** the search ends with an error instead of an answer, see [its limit](instruction-costs.md#the-cheapest-way-to-write-an-expression). The same happens at more than 200 operations inside each other, and if rewrites make one constant with more than 1,000 operations. The search runs in a thread whose stack is large enough for them. The work list does not search again, so an operation without an answer does not count as covered, although the compiler [does search again](instruction-selection.md#applying-rules) after too many steps or operations.
 
@@ -169,6 +171,7 @@ Entries of the section Frame have none of these cases, because they are about ce
   - For a `combine` rule, only other `combine` rules count, because all others apply later.
   - Not found: a constant that LLVM replaces although the operation has a rule, such as a product by 8, which becomes a shift.
 - **A rewrite that was not followed to its end**, with the chain of rewrites where the list gave up, see above.
+- **A rewrite of which nobody knows whether it ends**, because the search for circles reached its limit of steps (Q622), see above. Only the harnesses search for circles, so only they have this warning, and `vb work-list` and `vb generate` do not.
 
 If there are only rules for some operands of an optional operation, such as rotation by a constant, they have no effect. LLVM replaces the operation before it looks at them. The entry says so and names them.
 

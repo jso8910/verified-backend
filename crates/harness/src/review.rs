@@ -9,7 +9,7 @@ use rules::{
     cases::KnownCases,
     compiler::Endless,
     stack_pointer::StackPointer,
-    work_list::{Cycle, Entry, NoList, State, WorkList, cycles},
+    work_list::{Cycle, Cycles, Entry, NoList, State, Warning, WorkList, cycles},
 };
 
 use crate::{
@@ -126,25 +126,21 @@ pub fn no_list(model: &TargetModel, why: NoList) -> (Reason, String) {
 
 /// Why the new rules are refused because rewrites surely lead back to each other, also if
 /// nobody covers their entries yet. `rules` has the new ones already, and `number_of` knows
-/// the others.
+/// the others. Also a warning for each rewrite, new or not, for which nobody knows this (Q622).
+/// It is no reason against the rules.
 pub fn endless(
     cases: &Arc<KnownCases>,
     rules: &RuleSet,
     new: &[Rule],
     number_of: impl Fn(&str) -> Option<u64>,
-) -> Result<Vec<(Reason, String)>, (Reason, String)> {
-    // Without a new one, no cycle is the fault of this change.
-    let is_rewrite = |rule: &Rule| match rule.action {
-        Action::Rewrite(_) => true,
-        // They write nothing by themselves, so no rewrite leads through them.
-        Action::Select(_) | Action::Combine(_) => false,
-    };
-    if !new.iter().any(is_rewrite) {
-        return Ok(vec![]);
+) -> Result<(Vec<(Reason, String)>, Vec<Warning>), (Reason, String)> {
+    if !follows_rewrites(new) {
+        return Ok((vec![], vec![]));
     }
     let is_new = |name: &String| new.iter().any(|rule| rule.name == *name);
-    let cycles = cycles(cases, rules).map_err(|why| no_list(cases.model, why))?;
-    let cycles = cycles
+    let Cycles { found, undecided } =
+        cycles(cases, rules).map_err(|why| no_list(cases.model, why))?;
+    let cycles = found
         .into_iter()
         .filter(|cycle| cycle.rules.iter().any(is_new));
     let explain = |Cycle {
@@ -174,7 +170,17 @@ pub fn endless(
         }
         (Reason::Breaks, text)
     };
-    Ok(cycles.map(explain).collect())
+    Ok((cycles.map(explain).collect(), undecided))
+}
+
+/// Whether [`endless`] looks at the rewrites again. Without a new one, no cycle is the fault of
+/// this change.
+pub fn follows_rewrites(new: &[Rule]) -> bool {
+    new.iter().any(|rule| match rule.action {
+        Action::Rewrite(_) => true,
+        // They write nothing by themselves, so no rewrite leads through them.
+        Action::Select(_) | Action::Combine(_) => false,
+    })
 }
 
 fn ask_generator(model: &TargetModel, rules: &RuleSet, list: &mut WorkList) -> Option<Reason> {
