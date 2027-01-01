@@ -9,7 +9,12 @@ use emit::names;
 use isa_abi::Abi;
 use model::TargetModel;
 
-use crate::{codegen::fixture, rules::only_required, run, tools::Tools};
+use crate::{
+    codegen::fixture,
+    rules::only_required,
+    run,
+    tools::{Tools, undefined_values},
+};
 
 /// What the audit knows about a basic block.
 #[derive(Default)]
@@ -108,9 +113,9 @@ fn is_position(text: &str) -> bool {
     number.is_some_and(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// A proposal that waits for Q589 in docs/questions.md: the only undefined registers that
-/// machine code may have. An instruction can read a flag with some of its operators only.
-/// With another one, its use of the flag is marked as `undef`.
+/// The only undefined registers that machine code may have (Q589 in docs/decisions.md). An
+/// instruction can read a flag with some of its operators only. With another one, its use of
+/// the flag is marked as `undef`.
 #[derive(Clone)]
 pub struct UnusedFlags {
     flags: BTreeSet<String>,
@@ -380,6 +385,8 @@ pub fn check_operators(isa: &str, model: &TargetModel, tools: &Tools) {
         let stages = ["-o", "-", &print[0], &print[1], &print[2]];
         let printed = tools.llc(&[&options[..], &stages].concat(), &input);
         assert!(printed.success, "{rule}: {}", printed.errors);
+        let undefined = undefined_values(&tools.unused_flags, &printed.errors);
+        assert!(undefined.is_empty(), "{rule}: {undefined:?}");
         let problems = wrong_marks(model.abi, &printed.errors);
         assert!(problems.is_empty(), "{rule}: {}", problems.join("\n"));
 
@@ -490,7 +497,7 @@ fn wrong_marks_are_found() {
     assert_eq!(count(&[live, call, branch]), 2);
 }
 
-/// Each way in which a mark on a flag can be wrong is noticed (a proposal, Q589).
+/// Each way in which a mark on a flag can be wrong is noticed.
 #[test]
 fn only_unused_flags_may_be_undefined() {
     let (machine, abi) = (isa_lanai::machine(), isa_lanai::abi::abi());
