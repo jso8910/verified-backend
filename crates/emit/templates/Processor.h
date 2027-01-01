@@ -40,6 +40,7 @@ constexpr ArrayRef<Numbers> AddedNumbers = @ADDED@;
 /// What one instruction can compare a register with for a branch on equality.
 constexpr ArrayRef<Numbers> ComparedNumbers = @COMPARED@;
 constexpr unsigned AllocatableRegisters = @REGISTERS@;
+constexpr unsigned RegisterBits = @REGISTER_BITS@;
 /// From a register, one access or addition reaches everything in so many bytes after it.
 constexpr unsigned CommonOffset = @COMMON_OFFSET@;
 

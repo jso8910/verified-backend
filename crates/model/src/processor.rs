@@ -39,6 +39,8 @@ pub struct Processor {
     pub compared: Numbers,
     /// How many registers the allocator may use.
     pub registers: usize,
+    /// How many bits each of them has.
+    pub register_bits: u8,
 }
 
 impl Processor {
@@ -186,6 +188,10 @@ impl Processor {
         let registers = model.machine.isa.registers.iter().copied();
         let allocatable: HashSet<_> = registers.filter(|r| model.is_allocatable(*r)).collect();
         let count = allocatable.len();
+        let widths: BTreeSet<_> = allocatable.iter().map(|register| register.width).collect();
+        let [register_bits] = Vec::from_iter(widths)[..] else {
+            return Err("the allocatable registers do not all have the same width".into());
+        };
         let search = Search {
             context: &context,
             allocatable,
@@ -234,6 +240,7 @@ impl Processor {
             added: added.numbers(),
             compared: compared.numbers(),
             registers: count,
+            register_bits,
         })
     }
 }

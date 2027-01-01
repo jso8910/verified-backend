@@ -244,6 +244,14 @@ public:
     TargetPassConfig::addIRPasses();
   }
 
+  /// LLVM's TypePromotion: if a calculation with 8 or 16 bits cannot overflow, or if that
+  /// changes nothing, it uses a whole register, and needs no instructions that cut it off.
+  void addCodeGenPrepare() override {
+    if (getOptLevel() != CodeGenOptLevel::None)
+      addPass(createTypePromotionLegacyPass());
+    TargetPassConfig::addCodeGenPrepare();
+  }
+
   /// LLVM's GlobalMerge: variables that are used together get one address, and the
   /// instructions add the distances.
   bool addPreISel() override {

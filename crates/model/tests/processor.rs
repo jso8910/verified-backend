@@ -91,6 +91,7 @@ fn check(
         added: numbers(added),
         compared: numbers(compared),
         registers,
+        register_bits: 32,
     };
     assert_eq!(*processor, expected);
 }
@@ -171,6 +172,7 @@ fn lanai() {
         added: halves.clone(),
         compared: halves,
         registers: 25,
+        register_bits: 32,
     };
     assert_eq!(processor, expected);
 }
@@ -191,7 +193,7 @@ fn arm7tdmi() {
     ];
     assert_eq!(processor.loads, expected);
     assert_eq!(processor.stores, expected);
-    assert_eq!(processor.registers, 14);
+    assert_eq!((processor.registers, processor.register_bits), (14, 32));
     assert_eq!(processor.added, processor.compared);
     // 8 bits, rotated right by an even number.
     let is_rotated = |value: i32| {

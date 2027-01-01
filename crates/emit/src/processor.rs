@@ -23,6 +23,7 @@ pub fn emit(model: &TargetModel, files: &mut Files) -> Result<(), String> {
             ("ADDED", &added),
             ("COMPARED", &compared),
             ("REGISTERS", &processor.registers.to_string()),
+            ("REGISTER_BITS", &processor.register_bits.to_string()),
             ("COMMON_OFFSET", &processor.common_offset().to_string()),
         ],
     );
