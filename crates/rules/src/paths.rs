@@ -449,6 +449,24 @@ mod tests {
         assert_eq!(counts(), (3, 1));
     }
 
+    /// Otherwise, a mistake in one list would be in all later ones.
+    #[test]
+    fn a_wrong_example_is_not_kept() {
+        let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let cases = KnownCases::new(&model);
+        let solver = Solver::new(Arc::clone(&cases));
+        let condition = equal(unknowns(1)[&name(0)].clone(), constant(0x1234567, 32));
+        let condition = solver.condition(condition);
+        // As if the evaluator and Z3 disagree about the example.
+        let split = solver.split(everything(1), &condition, |_| false, "a test");
+        assert!(split.is_err());
+        assert_eq!((cases.asked(), cases.answered()), (1, 0));
+        let other = Solver::new(Arc::clone(&cases));
+        assert_eq!(ask(&other, &[], 0x1234567), Ok([Some(0x1234567), Some(0)]));
+        assert_eq!((cases.asked(), cases.answered()), (2, 1));
+    }
+
     /// Everything that a question has is in its key, and nothing else is.
     #[test]
     fn only_the_same_question_has_the_same_answer() {
