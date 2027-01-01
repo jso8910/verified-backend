@@ -173,7 +173,7 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 - [Q572](questions.md): a contradiction about the rule that replaces a refused one. Nothing waits for it.
 - [Q573 to Q577](questions.md): how an optimization writes its final rules. The building of this part waits for them, and no run does.
 
-Q402 to Q532 and Q534 to Q570 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q578.
+Q402 to Q532 and Q534 to Q570 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q581.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
