@@ -85,14 +85,20 @@ fn check_limits(isa: &str, model: &TargetModel, tools: &Tools) {
                 .flat_map(move |end| [-step, -1, 0, 1, step].map(|distance| end + distance))
         });
         let near: BTreeSet<_> = near.filter_map(|value| i32::try_from(value).ok()).collect();
-        let near: Vec<_> = near.into_iter().collect();
+        // Without a shift, the assembler wants no number.
+        let is_shift = question.ends_with(".shift");
+        let near = near.into_iter().filter(|value| !is_shift || *value != 0);
+        let near: Vec<_> = near.collect();
         // An operand can be signed or not, so a number is written in both ways.
         let texts = |value: i32| {
             own.iter().flat_map(move |statement| {
-                let opposite = -i64::from(value);
+                let opposite = i64::from(value.wrapping_neg());
                 [
                     (i64::from(value), opposite),
-                    (i64::from(value as u32), i64::from(opposite as u32)),
+                    (
+                        i64::from(value as u32),
+                        i64::from(value.wrapping_neg() as u32),
+                    ),
                 ]
                 .map(|(value, opposite)| {
                     let statement = statement.replace("{}", &value.to_string());

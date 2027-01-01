@@ -46,7 +46,7 @@ Before any rule is applied, LLVM's general passes choose between programs that d
 | `isLegalAddressingMode` | What loads and stores of 1, 2 and 4 bytes can add to a register: which numbers, and which other registers, shifted by how much. A larger type needs an instruction for each part, so the numbers of all parts must be possible. |
 | `isLegalAddImmediate` | The numbers that one instruction can add to a register, also by subtracting the opposite |
 | `isLegalICmpImmediate` | The numbers for which one instruction finds out whether a register is equal to them, so that a conditional branch can use the result. That is a flag that a branch reads, or a register that is 0 only then, if a branch can compare with a register that is always 0. |
-| `getNumberOfRegisters` | How many registers the allocator may use, and none for vectors |
+| `getNumberOfRegisters` | How many registers the allocator may use. For vectors, it is LLVM's default and not 0, because LLVM's pass VectorCombine would then leave vectors in some C programs, which [are refused](unsupported.md). |
 
 - **The prover's solver checks what an instruction does,** for all registers that the allocator may use. An instruction counts only if its description is complete and it has no other effect than a result, flags or one access. So one that also changes the address does not count.
 - **Short instructions can only name a part of the registers.** They count if their operands can name at least half of those that the allocator may use. If all were needed, an ISA such as toyshort, whose operands name 8 of 9, would have no offsets at all.

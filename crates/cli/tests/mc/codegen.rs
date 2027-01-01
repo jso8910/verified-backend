@@ -226,7 +226,9 @@ pub fn check_loop(tools: &Tools) {
     let run = tools.llc(&["-O2", "-stop-after=codegenprepare", "-o", "-"], &ir);
     run.succeeded();
     // The sum, and what else changes in each round.
-    let blocks: Vec<_> = run.output.split("\n\n").collect();
+    let lines: Vec<_> = run.output.lines().map(str::trim).collect();
+    let text = lines.join("\n");
+    let blocks: Vec<_> = text.split("\n\n").collect();
     let is_loop = |block: &&&str| block.contains("load i32") && block.contains(" = phi ");
     let found: Vec<_> = blocks.iter().filter(is_loop).collect();
     let [block] = found[..] else {

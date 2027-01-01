@@ -26,8 +26,11 @@ public:
         TLI(ST->getTargetLowering()) {}
 
   unsigned getNumberOfRegisters(unsigned ClassID) const override {
-    bool IsVector = ClassID == getRegisterClassForType(/*Vector=*/true);
-    return IsVector ? 0 : @ID@::processor::AllocatableRegisters;
+    // There are no vector registers. But with the answer 0, LLVM's VectorCombine would no
+    // longer take apart the vectors of some C programs, which are then refused.
+    if (ClassID == getRegisterClassForType(/*Vector=*/true))
+      return BaseT::getNumberOfRegisters(ClassID);
+    return @ID@::processor::AllocatableRegisters;
   }
 
   /// Chooses the loop with the fewest instructions, and only then the one with the
