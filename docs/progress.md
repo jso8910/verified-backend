@@ -162,9 +162,9 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-Open: [Q559 to Q562](questions.md), about what the generator answers LLVM on Lanai, long lists of rules in the run on ARM, and Lanai's unknown flags.
+Open: [what remains of Q562](questions.md), about `select` on Lanai.
 
-Q402 to Q532 and Q534 to Q558 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it ([section 4](#4-decisions)). The next question is Q563.
+Q402 to Q532 and Q534 to Q561 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it ([section 4](#4-decisions)). The next question is Q563.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
@@ -1312,6 +1312,7 @@ In the order in which the designer made them, since this work began:
 - 31 December 2026, recorded at 17:36, passed on by vb-advisor ("yes" to "Should I ask vb-build to do that measurement for RV32IM and ARM once tonight's RV32IM run has started, and then show you which steps are worth building?"): a measurement of what LLVM's other steps are worth. LLVM's own backends for RV32IM and ARM compile the programs with one step switched off at a time, such as shrink wrapping, tail calls and conditional instructions. Nothing is built before the designer has seen the table.
 - 31 December 2026, recorded at 18:03, passed on by vb-advisor ("yes" to "Should I tell vb-build to go with a for Q558, so every number that needs just one instruction to compare?"): Q558 a, [what LLVM asks about the processor](decisions.md#what-llvm-asks-about-the-processor). If the bytes at `-Os` get worse on an ISA with all five settings, the designer sees it before the merge.
 - 31 December 2026, recorded at 18:43, passed on by vb-advisor ("yes" to the question quoted there): [LLVM's other steps](decisions.md#llvms-other-steps). Merging globals and type promotion are built after the processor answers, tail calls come later, and the effect of GlobalISel on Clang's own code is measured now.
+- 31 December 2026, recorded at 20:43, passed on by vb-advisor ("all Qs sound good how are things going?" to "Should I tell vb-build to go with all four?"): Q559 b now and c later, and Q560 a, [what LLVM asks about the processor](decisions.md#what-llvm-asks-about-the-processor). Q561 b, [an argument for the next part of a list of rules](decisions.md#more-details-of-the-optimization-harness). Q562 1a and 2a, [Lanai's unknown flags](decisions.md#an-unknown-value-and-a-load-that-is-thrown-away). Whether Q409 means `select` too was not shown to the designer before, and stays open.
 
 ## 5. Merged pull requests
 
