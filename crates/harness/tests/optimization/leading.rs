@@ -428,6 +428,11 @@ fn a_long_list_of_rules_is_shortened() {
         two_agents(&run);
         move |agent, arguments| call(&run, agent, "list_rules", arguments).unwrap()
     };
+    let gone = |name, rule: &str| {
+        let (run, _) = begin_with(model("toymin"), name, settings());
+        two_agents(&run);
+        call(&run, "o", "list_rules", json!({ "after": rule })).unwrap_err()
+    };
     let names = |answer: &Value| -> Vec<_> {
         let rules = answer["rules"].as_array().unwrap().iter();
         rules.map(|rule| rule["id"]["name"].clone()).collect()
@@ -451,7 +456,40 @@ fn a_long_list_of_rules_is_shortened() {
             "{part}"
         );
     }
-    // The advice of the note helps.
+    // The name in the note leads to the next part, and the last part has no such note. Also
+    // if each rule is longer than an answer may be.
+    let single = listed("single-rules", 1);
+    for (agent, others) in [("o", false), ("a", true)] {
+        for list in [&short, &single] {
+            let mut seen = vec![];
+            let mut arguments = json!({});
+            if others {
+                arguments["others"] = json!(true);
+            }
+            loop {
+                let part = list(agent, arguments.clone());
+                let shown = names(&part);
+                let last = shown.last().expect("each part has a rule").clone();
+                seen.extend(shown);
+                assert_eq!(part["left_out"], names(&all).len() - seen.len());
+                let note = part["note"].as_str().unwrap();
+                let next = format!("`{}` as `after`", last.as_str().unwrap());
+                assert_eq!(note.contains(&next), part["left_out"] != 0, "{note}");
+                if part["left_out"] == 0 {
+                    break;
+                }
+                arguments["after"] = last;
+            }
+            assert_eq!(seen, names(&all));
+        }
+    }
+    // The last rule can go away in the meantime.
+    let why = gone("gone-rule", "gone");
+    assert!(
+        why.contains("`gone`") && why.contains("without `after`"),
+        "{why}"
+    );
+    // The advice about the pattern helps, too.
     let add = json!({ "pattern": "(add _ _)" });
     let (narrow, same) = (short("o", add.clone()), whole("o", add));
     assert_eq!(

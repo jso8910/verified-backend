@@ -39,6 +39,10 @@ pub const TICK: Duration = Duration::from_millis(50);
 /// it waits for the disk, and an answer can come in thousands of parts.
 const LOG_ESTIMATES: Duration = Duration::from_secs(1);
 
+/// How many messages of a process that nobody could read the log names, if the count of its
+/// tokens may be too low.
+const MAX_UNREAD: usize = 10;
+
 /// What the agents need of a run.
 ///
 /// The swarm calls `record_runner` and `wrong_program` while it holds its own lock. So nobody
@@ -593,6 +597,8 @@ impl<'a, R: Record> Swarm<'a, R> {
             last_message: Instant::now(),
             longest_silence: agent.silence,
             ended: None,
+            unread: vec![],
+            more_unread: 0,
         };
         // Why it was asked to stop, and until when it can do so by itself.
         let mut stopping: Option<(Result<End, Stop>, Instant)> = None;
@@ -607,6 +613,16 @@ impl<'a, R: Record> Swarm<'a, R> {
         // Since when the process has ended, while something still holds its output open.
         let mut ended_at: Option<Instant> = None;
         let mut closed_at: Option<Instant> = None;
+        // After the first reason, only the tokens still matter, and whether something is wrong
+        // for everybody.
+        let replace = |old: &mut Result<End, Stop>, why: Option<Result<End, Stop>>| {
+            if let Some(Err(why)) = why
+                && old.as_ref().err().is_none_or(|old| why.is_worse_than(old))
+            {
+                *old = Err(why);
+            }
+        };
+        let mut has_read_all = false;
         loop {
             if self.interrupts.count() >= 2 {
                 process.kill();
@@ -637,10 +653,14 @@ impl<'a, R: Record> Swarm<'a, R> {
                     None
                 }
                 Next::Nothing => silence.and_then(|time| watcher.is_stuck(time)).map(Ok),
-                Next::End if process.has_ended() => break,
+                Next::End if process.has_ended() => {
+                    has_read_all = true;
+                    break;
+                }
                 Next::End => {
                     let closed = closed_at.get_or_insert_with(Instant::now);
                     if closed.elapsed() >= self.settings.stop_time {
+                        has_read_all = true;
                         time_to_end = Duration::ZERO;
                         break;
                     }
@@ -652,13 +672,7 @@ impl<'a, R: Record> Swarm<'a, R> {
             let why = why.or_else(|| self.log_old_estimates().err().map(Err));
             match &mut stopping {
                 Some((old, until)) => {
-                    // After the first reason, only the tokens still matter, and whether
-                    // something is wrong for everybody.
-                    if let Some(Err(why)) = why
-                        && old.as_ref().err().is_none_or(|old| why.is_worse_than(old))
-                    {
-                        *old = Err(why);
-                    }
+                    replace(old, why);
                     // It pays for another answer although it should stop, or it is slow.
                     if watcher.has_begun || Instant::now() > *until {
                         time_to_end = Duration::ZERO;
@@ -674,10 +688,34 @@ impl<'a, R: Record> Swarm<'a, R> {
                 }
             }
         }
+        if !has_read_all && time_to_end.is_zero() {
+            // What it has printed until now counts. But it must not change the rules any more.
+            self.server.remove(name);
+            process.kill();
+            let until = Instant::now() + LAST_OUTPUT;
+            while let Some(wait) = until.checked_duration_since(Instant::now()) {
+                match process.next(wait) {
+                    Next::Line(line) => {
+                        let why = watcher.read(&line).transpose();
+                        match &mut stopping {
+                            Some((old, _)) => replace(old, why),
+                            None => stopping = why.map(|why| (why, Instant::now())),
+                        }
+                    }
+                    Next::Nothing => break,
+                    Next::End => {
+                        has_read_all = true;
+                        break;
+                    }
+                }
+            }
+        }
         let has_ended = watcher.ended.is_some();
         let how = process.end(time_to_end);
         // An answer that broke off counts too.
-        let recorded = watcher.record_tokens().and_then(|()| {
+        let recorded = watcher.record_tokens();
+        let recorded = recorded.and_then(|()| watcher.record_uncertain(has_read_all));
+        let recorded = recorded.and_then(|()| {
             self.record(RunnerEvent::Silence {
                 agent: name.into(),
                 milliseconds: watcher.longest_silence,
@@ -1016,6 +1054,11 @@ struct Watcher<'a, R: Record> {
     last_message: Instant,
     longest_silence: u64,
     ended: Option<Ended>,
+    /// Why nobody could read a message, or count its tokens. Only the first [`MAX_UNREAD`]: a
+    /// process can print such lines without an end.
+    unread: Vec<String>,
+    /// How many more there were.
+    more_unread: usize,
 }
 
 impl<R: Record> Watcher<'_, R> {
@@ -1027,16 +1070,29 @@ impl<R: Record> Watcher<'_, R> {
         result
     }
 
+    fn add_unread(&mut self, error: &str) {
+        match self.unread.len() < MAX_UNREAD {
+            true => self.unread.push(error.into()),
+            false => self.more_unread += 1,
+        }
+    }
+
     fn read_message(&mut self, line: &str) -> Result<Option<End>, Stop> {
         let message = match messages::parse(line) {
             Ok(message) => message,
-            Err(error) => return Ok(Some(End::Failed(error))),
+            Err(error) => {
+                self.add_unread(&error);
+                return Ok(Some(End::Failed(error)));
+            }
         };
         let read = messages::read(&message);
         if messages::is_logged(&message) {
             let agent = self.name.into();
             let message = line.into();
             self.swarm.record(RunnerEvent::Message { agent, message })?;
+        }
+        if let Err(Problem::Unreadable(error) | Problem::Uncounted(error)) = &read {
+            self.add_unread(error);
         }
         let message = match read {
             Ok(message) => message,
@@ -1205,6 +1261,28 @@ impl<R: Record> Watcher<'_, R> {
             dollars(budget),
             dollars(spent),
         )))
+    }
+
+    /// Says in the log why the count may be too low, if it may. Nothing is added for it: nobody
+    /// knows how much is missing.
+    fn record_uncertain(&self, has_read_all: bool) -> Result<(), Stop> {
+        let mut why = self.unread.clone();
+        if self.more_unread > 0 {
+            why.push(format!("{} more messages like these", self.more_unread));
+        }
+        if !self.counter.is_exact() {
+            why.push("an answer broke off before its exact output arrived".into());
+        }
+        // The last message has the tokens of the whole process.
+        if !has_read_all && self.ended.is_none() {
+            why.push("the output of the process did not end in time".into());
+        }
+        if why.is_empty() {
+            return Ok(());
+        }
+        let agent = self.name.into();
+        self.swarm
+            .record(RunnerEvent::CountUncertain { agent, why })
     }
 
     /// Counts what is new, and writes it into the log.
