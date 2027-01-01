@@ -389,7 +389,7 @@ It prints one table, with a row for all, integer and floating-point groups of ea
 | Errors, and messages of a panic | Fixed texts, as soon as the hidden programs are used. Only errors of building the compiler are shown, which are about the rules and the library. |
 | Counts, and programs that are left out | Not printed. |
 | The results | Only in the memory of the command, without a file. **Remains:** this memory can be in swap, which only root can read. |
-| The list of processes | **Remains:** while the command runs, the arguments of Clang have the names of the source files. So nobody lists the processes of this computer then, and no other agent works on it. |
+| The list of processes | **Remains:** while the command runs, the arguments of Clang have the names of the source files. Whoever lists the processes of this computer then sees them. |
 | Time | **Remains:** whoever watches the command sees how long all hidden programs together take with each set of rules. |
 | The time when a source file was last read | **Remains,** if the file system stores it. |
 | The printed means | **Remains:** the pairs are public, so somebody could measure all programs himself. |

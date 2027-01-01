@@ -298,8 +298,10 @@ impl Place {
                 }
             }
         }
-        // Something of the compilers is there, so this looks at the right place.
-        assert!(files.len() > 5, "{files:?}");
+        // Something of the compilers is there if one was built, so this looks at the right place.
+        let errors = fs::read_to_string(self.folder.join("stderr")).unwrap();
+        let was_built = errors.contains("builds the compiler");
+        assert!(files.len() > 5 || !was_built, "{files:?}");
         for file in files {
             let Ok(text) = fs::read(&file) else {
                 continue;
@@ -582,22 +584,28 @@ fn what_the_computer_stops_is_measured_again() {
 #[test]
 fn an_error_with_one_run_does_not_stop_the_others() {
     let place = Place::new("no-build");
-    // Each of the three was built before, for the small program.
-    let fails = |number: usize| {
-        let name = format!("stand-in/no-build-{number}");
-        place.write(&name, "an invented error of LLVM");
+    let path = |name: &str| place.folder.join("stand-in").join(name);
+    // Each compiler works for the small program. While the command waits, that of one set breaks.
+    let run = |hold: &str, waits: &str, set: &str| {
+        place.write(&format!("stand-in/{hold}"), "");
+        let mut running = place.start("start one two");
+        running.until("waiting", |_| path(waits).exists());
+        let broken = format!("killed-library-add_in_{set}");
+        place.write(&format!("stand-in/{broken}"), "");
+        fs::remove_file(path(hold)).unwrap();
+        let ended = running.end();
+        fs::remove_file(path(&broken)).unwrap();
+        ended
     };
-    fails(5);
-    let (succeeded, out, errors) = place.start("start one two").end();
+    let (succeeded, out, errors) = run("hold-measured", "measuring", "one");
     assert!(succeeded, "{errors}");
-    assert!(errors.contains("an invented error of LLVM"), "{errors}");
+    let why = "one: there is no compiler for the measurements: ";
+    assert!(errors.contains(why), "{errors}");
     assert!(!errors.contains("one: compiles and runs"), "{errors}");
     let note = format!("\none: {NOT_MEASURED}, so it has no means.\n");
     assert_eq!(out, table(&place.rows("two", 2)) + &*note);
 
-    fs::remove_file(place.folder.join("stand-in/builds")).unwrap();
-    fails(4);
-    let (succeeded, out, errors) = place.start("start one two").end();
+    let (succeeded, out, errors) = run("hold-program", "held", "start");
     let expected = format!("start: {NOT_MEASURED}, so no run can have means");
     assert_eq!((succeeded, &*out, error(&errors)), (false, "", &*expected));
 }

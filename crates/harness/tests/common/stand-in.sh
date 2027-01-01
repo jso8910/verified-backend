@@ -5,12 +5,12 @@
 # builds    a line for each build that has begun
 # hold      a build waits until this file has disappeared
 # no-build  a build fails with this text
-# no-build-NUMBER  the same, only for the build with this number. The first one has 1.
 # errors    the compiler fails for the program with this text
 # hold-program  the compiler waits for the program until this file has disappeared
 # held      exists if it has waited
 # library-errors  the same for the functions that programs can call
 # killed-library  the compiler is killed for them
+# killed-library-NAME  the same, only with the rule NAME
 # no-link   the linker fails with this text
 # hold-measured  as hold-program, but for the programs of a measurement
 # hold-measured-NAME  the same, only with the rule NAME
@@ -57,12 +57,10 @@ case $(basename "$0") in
 build.sh)
     echo "$$" >>"$place/builds"
     while [ -e "$place/hold" ]; do sleep 0.02; done
-    for file in no-build "no-build-$(wc -l <"$place/builds")"; do
-        if [ -e "$place/$file" ]; then
-            cat "$place/$file" >&2
-            exit 1
-        fi
-    done
+    if [ -e "$place/no-build" ]; then
+        cat "$place/no-build" >&2
+        exit 1
+    fi
     build=$2
     mkdir -p "$build/bin"
     ln -sf "$place/clang" "$place/ld.lld" "$build/bin"
@@ -105,6 +103,9 @@ clang)
     case $to in
     */library-*)
         if [ -e "$place/killed-library" ]; then kill -KILL $$; fi
+        for name in $names; do
+            if [ -e "$place/killed-library-$name" ]; then kill -KILL $$; fi
+        done
         internal_error internal-error-library
         if [ -e "$place/library-errors" ]; then
             cat "$place/library-errors" >&2

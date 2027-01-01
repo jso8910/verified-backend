@@ -318,7 +318,7 @@ fn a_program_is_known_by_its_suite_and_name() {
 #[test]
 fn the_list_is_right() {
     let groups = read(LIST).unwrap();
-    let count = |suite| programs(suite).unwrap().len();
+    let count = |suite| programs(LIST, suite).unwrap().len();
     assert_eq!(SUITES.map(count), [19, 55, 10]);
     assert_eq!(groups.len(), 52);
 }
