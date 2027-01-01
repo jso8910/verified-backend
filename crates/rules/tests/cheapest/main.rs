@@ -8,6 +8,7 @@ mod common;
 mod every_way;
 #[path = "../../../../tests/expressions.rs"]
 mod expressions;
+mod overwritten;
 mod sides;
 
 use std::{collections::BTreeSet, env, fs, io::Write, path::Path, rc::Rc};
@@ -35,9 +36,8 @@ const SHL: Operation = Operation::Binary(Binary::ShiftLeft);
 const MUL: Operation = Operation::Binary(Binary::Mul);
 const SRA: Operation = Operation::Binary(Binary::ShiftRightArithmetic);
 
-/// The toy ISA, whose instructions cost 1, except for these.
-fn with_costs(costs: &[(&str, u16)]) -> Machine {
-    let (mut machine, _) = common::toymin();
+/// A machine whose instructions cost 1, except for these.
+fn with_costs(mut machine: Machine, costs: &[(&str, u16)]) -> Machine {
     let costs = costs.iter().map(|(name, cost)| {
         let mut all = machine.isa.instructions.iter();
         let known = all.find(|known| known.name.eq_ignore_ascii_case(name));
@@ -51,8 +51,17 @@ fn with_costs(costs: &[(&str, u16)]) -> Machine {
 
 /// Calls the test with a model of the toy ISA with these costs, and these rules.
 fn with(costs: &[(&str, u16)], text: &str, test: impl FnOnce(&TargetModel, &RuleSet)) {
-    let machine = with_costs(costs);
-    let (_, abi) = common::toymin();
+    with_toy(common::toymin(), costs, text, test);
+}
+
+/// The same for another ISA.
+fn with_toy(
+    (machine, abi): common::Toy,
+    costs: &[(&str, u16)],
+    text: &str,
+    test: impl FnOnce(&TargetModel, &RuleSet),
+) {
+    let machine = with_costs(machine, costs);
     let model = TargetModel::derive(&machine, &abi).unwrap();
     let rules = RuleSet::parse(&model, text).unwrap_or_else(|error| panic!("{error}\n{text}"));
     test(&model, &rules);
@@ -116,6 +125,7 @@ fn write_expected(
     let rules = compiler.rules_of_file().into_iter();
     let rules: Vec<_> = rules.map(|rule| rule.text(model)).collect();
     let asked: expressions::Asked = (
+        model.machine.name.clone(),
         expressions::instruction_costs(&model.machine),
         rules.join("\n"),
         expressions::function(tree, shared),
@@ -1095,7 +1105,7 @@ fn an_operation_is_read_with_fewer_operands_further_inside() {
             &rules,
             &tree,
             shared,
-            "5 0 20 0 inner inner xor",
+            "5 0 0 20 0 inner inner xor",
         );
     }
 }

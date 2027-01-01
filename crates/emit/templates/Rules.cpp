@@ -879,7 +879,7 @@ struct Looked {
 };
 
 auto orderOf(const Cost &Sum) {
-  return std::tuple(Sum.Cycles, Sum.Registers, Sum.Bytes, Sum.Flags);
+  return std::tuple(Sum.Cycles, Sum.Overwritten, Sum.Registers, Sum.Bytes, Sum.Flags);
 }
 
 /// Everything that decides between two ways with rules. The least one is the best.
@@ -890,7 +890,7 @@ auto orderOf(const Rule &Outer, const Cost &Sum) {
 
 Cost costOf(const Rule &R) {
   const RuleCost &C = R.Numbers;
-  return {C.Cycles, C.Registers, C.Bytes, C.Flags};
+  return {C.Cycles, C.Overwritten, C.Registers, C.Bytes, C.Flags};
 }
 
 /// Whether a hidden option for tests names this rule. Then it wins if it has a way.
@@ -1117,6 +1117,7 @@ private:
     Fits &= To >= From;
   };
   Add(Sum.Cycles, Other.Cycles);
+  Add(Sum.Overwritten, Other.Overwritten);
   Add(Sum.Registers, Other.Registers);
   Add(Sum.Bytes, Other.Bytes);
   Add(Sum.Flags, Other.Flags);
@@ -1868,8 +1869,8 @@ RuleSelector::Search::search(function_ref<Found()> Find) {
     errs() << ':';
     if (Answer.Best) {
       const Cost &C = Answer.Best->Sum;
-      errs() << ' ' << C.Cycles << ' ' << C.Registers << ' ' << C.Bytes << ' '
-             << C.Flags;
+      errs() << ' ' << C.Cycles << ' ' << C.Overwritten << ' ' << C.Registers
+             << ' ' << C.Bytes << ' ' << C.Flags;
       print(*Answer.Best, errs());
     }
     errs() << '\n';

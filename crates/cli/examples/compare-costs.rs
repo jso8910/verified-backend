@@ -2,12 +2,14 @@
 //! the same rules and costs. `scripts/compare-costs.sh` runs it. Also compiles expressions
 //! that reach a limit, see [`LIMITS`].
 //!
-//!     compare-costs target CASES TARGET       writes a target for trials that knows the
-//!                                             pseudo-instructions of all rules
-//!     compare-costs run CASES TARGET BUILD OUT
+//!     compare-costs target CASES TARGETS      writes a target for trials for each ISA of
+//!                                             CASES, which knows the pseudo-instructions of
+//!                                             all its rules
+//!     compare-costs run CASES TARGETS BUILD OUT
 //!
-//! TARGET is the target's own folder, and BUILD the one of LLVM's build. Each line of CASES
-//! has the costs of the instructions, the rules, a function and the expected answer.
+//! TARGETS has a folder for each target, and BUILD is the one of LLVM's build. Each line of
+//! CASES has the ISA, the costs of the instructions, the rules, a function and the expected
+//! answer.
 use std::{
     collections::BTreeMap,
     fs,
@@ -108,7 +110,7 @@ rewrite times_257
     %6:gpr(s32) = G_ADD %4, %5
     $REGISTER = COPY %6(s32)
 ",
-        "6 0 24 0 xor_constant shl_constant shrs_constant shl_constant shrs_constant add",
+        "6 0 0 24 0 xor_constant shl_constant shrs_constant shl_constant shrs_constant add",
     ),
     (
         // These follow each other in many orders. The rule for `add` comes after them, because
@@ -128,7 +130,7 @@ rewrite add_sub
     %2:gpr(s32) = G_ADD %0, %1
     $REGISTER = COPY %2(s32)
 ",
-        "1 0 4 0 add",
+        "1 0 0 4 0 add",
     ),
     (
         // Every rewrite puts 20 more operations around the first operand.
@@ -143,7 +145,7 @@ rewrite deeper
     %2:gpr(s32) = G_SUB %0, %1
     $REGISTER = COPY %2(s32)
 ",
-        "1 0 4 0 sub",
+        "1 0 0 4 0 sub",
     ),
 ];
 
@@ -153,14 +155,14 @@ fn limits() -> Result<Vec<(Rules, String, &'static str)>> {
     let all = LIMITS.iter();
     Ok(all
         .map(|(rules, function, way)| {
-            let rules = (vec![], format!("{rules}\n{usual}"));
+            let rules = ("toymin".into(), vec![], format!("{rules}\n{usual}"));
             (rules, (*function).into(), *way)
         })
         .collect())
 }
 
-/// The costs of the instructions and the rules.
-type Rules = (expressions::InstructionCosts, String);
+/// The ISA, the costs of the instructions and the rules.
+type Rules = (String, expressions::InstructionCosts, String);
 
 /// The functions and the expected answers for the same rules.
 type Questions = (Rules, Vec<(String, expressions::Expected)>);
@@ -168,20 +170,31 @@ type Questions = (Rules, Vec<(String, expressions::Expected)>);
 fn read(file: &str) -> Result<Vec<Questions>> {
     let mut all = BTreeMap::<Rules, Vec<_>>::new();
     for line in fs::read_to_string(file)?.lines() {
-        let (costs, rules, function, expected): expressions::Asked = serde_json::from_str(line)?;
-        all.entry((costs, rules))
+        let (isa, costs, rules, function, expected): expressions::Asked =
+            serde_json::from_str(line)?;
+        all.entry((isa, costs, rules))
             .or_default()
             .push((function, expected));
     }
     Ok(all.into_iter().collect())
 }
 
+/// A target, and what is needed to use it.
+struct Built {
+    target: Target,
+    /// Its own folder.
+    directory: PathBuf,
+    triple: String,
+    /// One that LLVM allocates.
+    register: String,
+}
+
 /// The target for these rules. The costs change only the table of the rules.
-fn target(rules: &Rules, directory: &Path) -> Result<(Target, String, String)> {
-    let (costs, text) = rules;
-    let mut machine = toy_isas::toymin::machine();
-    let abi = toy_isas::toymin::abi();
+fn target(rules: &Rules, targets: &Path) -> Result<Built> {
+    let (isa, costs, text) = rules;
+    let (_, mut machine, abi) = cli::find_public(isa)?;
     let as_built = TargetModel::derive(&machine, &abi).map_err(Error::msg)?;
+    let directory = targets.join(&as_built.names.id);
     let new = |model: &TargetModel| {
         let rules = RuleSet::parse(model, text);
         let mut rules = rules.map_err(|error| Error::msg(format!("{error}")))?;
@@ -189,7 +202,7 @@ fn target(rules: &Rules, directory: &Path) -> Result<(Target, String, String)> {
             // Nothing runs, so the answer of the prover does not matter.
             rule.moves_sp = Some(StackPointer::Unknown);
         }
-        Target::new(model, NUMBER, &rules, NOTE, directory).map_err(Error::msg)
+        Target::new(model, NUMBER, &rules, NOTE, &directory).map_err(Error::msg)
     };
     let built = new(&as_built)?;
     expressions::set_costs(&mut machine, costs);
@@ -197,8 +210,12 @@ fn target(rules: &Rules, directory: &Path) -> Result<(Target, String, String)> {
     let mut registers = model.abi.registers.roles.iter();
     let register = registers.find(|role| model.is_allocatable(role.register));
     let register = names::register(register.context("no register")?);
-    let target = new(&model)?.for_compiler_of(built);
-    Ok((target, model.names.triple.clone(), register))
+    Ok(Built {
+        target: new(&model)?.for_compiler_of(built),
+        triple: model.names.triple.clone(),
+        directory,
+        register,
+    })
 }
 
 /// Functions, and a compiler with the rules for them.
@@ -214,22 +231,23 @@ impl<'a> Trial<'a> {
         name: &str,
         rules: &Rules,
         functions: impl Iterator<Item = String>,
-        [directory, llvm, out]: [&'a Path; 3],
+        [targets, llvm, out]: [&'a Path; 3],
     ) -> Result<Self> {
-        let (target, triple, register) = target(rules, directory)?;
+        let built = target(rules, targets)?;
         let out = out.join(name);
         fs::create_dir_all(&out)?;
         let library = out.join("rules.so");
-        let library = match build(&target, directory, llvm, &library).map_err(Error::msg)? {
-            Outcome::Library(library) => library.path().to_owned(),
-            Outcome::BuildAgain(why) => bail!("{why}"),
-        };
+        let library =
+            match build(&built.target, &built.directory, llvm, &library).map_err(Error::msg)? {
+                Outcome::Library(library) => library.path().to_owned(),
+                Outcome::BuildAgain(why) => bail!("{why}"),
+            };
         let input = out.join("functions.mir");
-        fs::write(&input, expressions::module(functions, &register))?;
+        fs::write(&input, expressions::module(functions, &built.register))?;
         Ok(Self {
             llvm,
             library,
-            triple,
+            triple: built.triple,
             input,
         })
     }
@@ -281,7 +299,7 @@ fn compare(index: usize, (rules, functions): &Questions, places: [&Path; 3]) -> 
                 compared.wrong.push(format!(
                     "{input}, {name}, search {search}\ncompiler: {}\nwork list: {expected}\n\
                      {function}\n{:?}\n{}",
-                    found.way, rules.0, rules.1
+                    found.way, rules.1, rules.2
                 ));
             }
         }
@@ -324,17 +342,17 @@ fn main() -> Result<()> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
     let arguments: Vec<_> = arguments.iter().map(String::as_str).collect();
     match arguments[..] {
-        ["target", cases, directory] => {
+        ["target", cases, targets] => {
             // Each one keeps the pseudo-instructions of those before it.
             let sets = read(cases)?.into_iter().map(|(rules, _)| rules);
             for rules in sets.chain(limits()?.into_iter().map(|(rules, ..)| rules)) {
-                let (target, ..) = target(&rules, Path::new(directory))?;
-                emit::write(Path::new(directory), &target.files)?;
+                let built = target(&rules, Path::new(targets))?;
+                emit::write(&built.directory, &built.target.files)?;
             }
         }
-        ["run", cases, directory, llvm, out] => {
+        ["run", cases, targets, llvm, out] => {
             let sets = read(cases)?;
-            let places = [directory, llvm, out].map(Path::new);
+            let places = [targets, llvm, out].map(Path::new);
             check_limits(places)?;
             let next = AtomicUsize::new(0);
             let work = || {

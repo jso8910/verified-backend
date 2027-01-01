@@ -45,7 +45,7 @@ A trial only leaves out candidates. Whatever it cannot run stays, for example ev
 
 ### Decisions
 
-For each pattern, the best candidate is proved first. The order is [that of the compiler](decisions.md#rules-that-change-less), `Rule::priority`: fewer cycles, then fewer additional registers, bytes and flags. If all of this is equal, the one with the fewest fixed numbers comes first. The place is `quality` in `judge.rs`.
+For each pattern, the best candidate is proved first. The order is [that of the compiler](decisions.md#rules-that-change-less), `Rule::priority`: fewer cycles, then fewer overwritten operands, additional registers, bytes and flags. If all of this is equal, the one with the fewest fixed numbers comes first. The place is `quality` in `judge.rs`.
 
 The names of found rules begin with `search.`, such as `search.add`. Agents often choose names such as `add` themselves, so the mark avoids two rules with one name (Q415).
 

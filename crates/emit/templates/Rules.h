@@ -176,6 +176,7 @@ struct RuleStep {
 /// both must have the same width.
 struct Cost {
   uint32_t Cycles = 0;
+  uint32_t Overwritten = 0;
   uint32_t Registers = 0;
   uint32_t Bytes = 0;
   uint32_t Flags = 0;
@@ -190,6 +191,7 @@ struct RuleCost {
   /// 0 for a rewrite, like the numbers below: the cost of its result is not
   /// known here.
   uint32_t Cycles;
+  uint16_t Overwritten;
   uint16_t Registers;
   uint16_t Bytes;
   uint16_t Flags;
