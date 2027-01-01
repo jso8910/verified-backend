@@ -482,6 +482,14 @@ impl<'a> Text<'a> {
                 rules.replaced.len(),
                 self.quote(*line, &rules.search)
             ));
+            if let Some(again) = &rules.searched_again {
+                self.say(&format!(
+                    "- The prover refused the rule {} then. The run has {} instead, from a search \
+                     for the same pattern",
+                    self.quote(*line, &again.old_name),
+                    self.quote(*line, &again.new_name)
+                ));
+            }
             self.say(&format!(
                 "- Rules that the compiler never used any more afterwards: {}",
                 rules.never_used.len()

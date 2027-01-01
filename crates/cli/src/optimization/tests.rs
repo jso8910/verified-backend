@@ -48,6 +48,9 @@ fn better_rules_needs_a_part_and_a_search() {
     assert_eq!((&*rules.part.run, &*rules.part.name), ("run", "again"));
     assert_eq!(rules.search, "found");
     assert_eq!(rules.part.settings.proof_limit, Duration::from_secs(7));
+    assert_eq!(rules.search_again, None);
+    let rules = BetterRules::parse("run/again", "found", &["--search-again", "add"]).unwrap();
+    assert_eq!(rules.search_again.as_deref(), Some("add"));
     assert!(BetterRules::parse("run", "found", &[]).is_err());
     assert!(BetterRules::parse("run/again", "found", &["--budget", "5"]).is_err());
 }

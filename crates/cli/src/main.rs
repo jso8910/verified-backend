@@ -28,7 +28,8 @@
 //! says what to do with them.
 //! `vb better-rules <run>/<part> <search> [--seconds <limit>]` gives a finished run the better
 //! rules of a new `vb run search`, as a later part of the run with this name. It proves all rules
-//! again first. Without an LLM.
+//! again first. Without an LLM. `--search-again <rule>` also replaces a rule that the prover
+//! refuses now. Try it on a copy of the run first: a refused rule ends the run for good.
 //! `vb breakdown <run> [--hand-written <file>] [--rules <folder>]` prints what a run did, from
 //! its log. Fails if the files of the run in this folder, or in `rules`, do not match the log.
 //! `vb generate <directory> [--rules <directory>] <isa>...` writes LLVM targets. Only

@@ -243,12 +243,13 @@ pub struct StartRule {
 }
 
 /// The one rule of a run that another version of the prover refuses, and the rule that a
-/// search without an LLM found for the same pattern. The log of the run does not change, but
-/// what it says about the old rule counts less here, see
-/// [`crate::answers::Answers::without_refused`].
+/// search without an LLM found for the same pattern. What the log of the run says about the old
+/// rule counts less then, see [`crate::answers::Answers::without_refused`]: in an optimization
+/// whose start did this, or in the run itself if a later part of it did.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchedAgain {
-    /// Whose start did this. It is not the one with this log if that started from another one.
+    /// Whose start did this, or the later part of the run. It is not the optimization with this
+    /// log if that started from another one.
     pub optimization: String,
     pub old_name: String,
     pub old: StartRule,
@@ -291,11 +292,23 @@ pub struct BetterRules {
     /// What gives all answers from here on, as in [`Event::Started`].
     pub prover: Versions,
     pub replaced: Vec<BetterRule>,
+    /// Another rule that the prover refuses now, and the one that the run has instead (Q623).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub searched_again: Option<SearchedAgain>,
     /// The warnings about rules that the compiler never uses any more, although it did before.
     pub never_used: Vec<String>,
     /// About all rules that the run has afterwards.
     #[serde(flatten)]
     pub questions: Questions,
+}
+
+impl BetterRules {
+    /// The name of each old rule, and the text of what the run has instead.
+    pub fn changes(&self) -> impl Iterator<Item = (&String, &String)> {
+        let again = self.searched_again.iter();
+        let again = again.map(|again| (&again.old_name, &again.new));
+        again.chain(self.replaced.iter().map(|one| (&one.old_name, &one.new)))
+    }
 }
 
 /// One rule that was replaced, and the better one.

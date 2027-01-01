@@ -6,7 +6,7 @@
 //! Everything that must outlast the program is in the log, and [`Work`] follows from its lines.
 //! A proof is only in the memory: after a restart, what was proved is proved again.
 mod leading;
-mod search_again;
+pub(crate) mod search_again;
 
 use std::{
     borrow::Cow,
@@ -52,7 +52,7 @@ use crate::{
     measuring::{self, Measurer, Measuring},
     origins::{LogOf, ReadLog, Source, full_name, source_of, start_origins},
     proved::{
-        Logged, Marked, NotChanged, NotProved, ProvedRule, Rules, View, preview, prove,
+        Logged, Marked, NotAgain, NotChanged, NotProved, ProvedRule, Rules, View, preview, prove,
         prove_longer, rules_after, rules_of_run, set_of,
     },
     review::{endless, missing, objections, review, selection},
@@ -988,13 +988,13 @@ impl Place {
             // Two of them can be the same rule.
             let same = same.collect::<Result<Vec<_>, String>>()?;
             let answers = answers.about(model, &self.run, &rules)?;
-            Ok((same, AnswersOfRun { log, answers }))
+            Ok((same, lines, AnswersOfRun { log, answers }))
         });
-        let (rules, of_run) = match rules {
-            Ok((rules, of_run)) => (Some(rules), Some(of_run)),
+        let (rules, lines, of_run) = match rules {
+            Ok((rules, lines, of_run)) => (Some(rules), lines, Some(of_run)),
             Err(error) => {
                 told.unsure(error);
-                (None, None)
+                (None, vec![], None)
             }
         };
         let nothing = Answers::default();
@@ -1022,7 +1022,7 @@ impl Place {
             let changed = again.map(|again| {
                 told.refused.push((name.clone(), again.clone()));
                 let mut answers = answers.without_refused(model, again);
-                answers.add_refused(model, again, None);
+                answers.add_refused(model, again, 0, None);
                 answers
             });
             let answers = changed.as_ref().unwrap_or(answers);
@@ -1094,7 +1094,12 @@ impl Place {
         let run = (&*self.runs, &*self.run);
         let marked = mark_optimizations(model, run, &self.finished, &in_proofs);
         told.problems.extend(marked);
-        told.answers = of_run;
+        // Only now: an optimization from before a refusal can have a "proved" about the old rule,
+        // as for `--search-again` at a start.
+        told.answers = of_run.map(|AnswersOfRun { log, answers }| AnswersOfRun {
+            log,
+            answers: answers.with_refusals(model, &self.run, &lines),
+        });
         told
     }
 
@@ -1352,6 +1357,23 @@ pub(crate) fn lines_of(folder: &Path, log: &[u8]) -> Result<Vec<Line>, String> {
     log::parse(log::complete(log)).map_err(explain)
 }
 
+/// [`not_again`] for the log of a finished run. Its files and those of its optimizations get the
+/// contradictions too. Returns the error.
+pub(crate) fn run_not_again(
+    model: &TargetModel,
+    log: &mut Log,
+    (runs, run): (&Path, &str),
+    finished: &Path,
+    why: NotAgain,
+) -> String {
+    let isa = &model.machine.name;
+    let found = why.contradictions().to_vec();
+    let proofs = proofs_in(&files_of(finished, isa, run), isa);
+    let (reason, problem) = not_again(model, log, Some(&proofs), why);
+    let marked = mark_optimizations(model, (runs, run), finished, &found);
+    also(reason, problem.into_iter().chain(marked))
+}
+
 /// The rules that the optimization `name` starts with, proved again, and where they are from, by
 /// their text.
 fn start_from<'m>(
@@ -1432,10 +1454,7 @@ fn start_from<'m>(
     let (rules, questions) = restored.map_err(|why| {
         let found = why.contradictions().to_vec();
         let (Some((mut log, _)), Some(from)) = (stopped, from) else {
-            let proofs = proofs_in(&files_of(base.finished, isa, run), isa);
-            let (reason, problem) = not_again(model, &mut of_run.0, Some(&proofs), why);
-            let marked = mark_optimizations(model, (runs, run), base.finished, &found);
-            return also(reason, problem.into_iter().chain(marked));
+            return run_not_again(model, &mut of_run.0, (runs, run), base.finished, why);
         };
         // `tell` changes its file.
         let (reason, problem) = not_again(model, &mut log, None, why);
@@ -1738,7 +1757,7 @@ impl<'m> Optimization<'m> {
         let mut of_run = base.place(name).answers_of_run(model, told.answers)?;
         for (other, again) in &told.refused {
             let log = format!("{}/{other}", base.run);
-            of_run.add_refused(model, again, Some(&log));
+            of_run.add_refused(model, again, 0, Some(&log));
         }
         let mut measuring = None;
         let mut notes = vec![];

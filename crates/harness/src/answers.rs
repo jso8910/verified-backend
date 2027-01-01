@@ -12,7 +12,7 @@ use search::Versions;
 
 use crate::{
     log::{Contradiction, Earlier, Event, Line, SearchedAgain, StackPointer, Verdict, word},
-    proved::{Logged, Marked, NotProved, contradiction, rules_after, rules_of_run},
+    proved::{Logged, Marked, NotProved, contradiction, refusals_in, rules_after, rules_of_run},
     tools::{Call, CheckArguments},
 };
 
@@ -87,6 +87,9 @@ pub struct Answers {
     /// [`Rule::without_names`] of each text, because reading one can need the solver. `None` if
     /// it is not a rule any more.
     rules: BTreeMap<String, Option<Rule>>,
+    /// What a later part of the run refuses, with its line. It only counts after the change with
+    /// this number: without that, the run still has the old rule.
+    refusal: Option<(u64, SearchedAgain)>,
 }
 
 #[derive(Clone)]
@@ -149,7 +152,17 @@ impl Answers {
     /// these rules, and they are still used (Q317).
     pub fn of_run(model: &TargetModel, run: &str, lines: &[Line]) -> Result<Self, String> {
         let rules = rules_of_run(model, lines)?;
-        Self::read(model, lines).about(model, run, &rules)
+        let answers = Self::read(model, lines).about(model, run, &rules)?;
+        Ok(answers.with_refusals(model, run, lines))
+    }
+
+    /// Adds what later parts of this run have refused. The run does not have these rules any
+    /// more, but a "proved" about one of them still contradicts the refusal.
+    pub fn with_refusals(mut self, model: &TargetModel, run: &str, lines: &[Line]) -> Self {
+        for (line, again) in refusals_in(lines) {
+            self.add_refused(model, again, line, Some(run));
+        }
+        self
     }
 
     /// Only the answers about these rules, each as one of this run, see [`Self::of_run`].
@@ -185,7 +198,7 @@ impl Answers {
     }
 
     /// These answers of a run, without each "proved" that does not count any more in an
-    /// optimization whose log has this (Q570): one about this rule with any names (Q613), from
+    /// optimization whose log has this (Q570), or in the run (Q623): one about this rule with any names (Q613), from
     /// before the refusal, and known to be from another version than the one that refused it.
     /// Everything else still counts, such as an answer about the stack pointer. Nobody may use
     /// this for the answers of an optimization.
@@ -205,12 +218,19 @@ impl Answers {
         answers
     }
 
-    /// The start of an optimization has refused this rule, and only its first line says so. It
-    /// counts like every other "wrong". `log` is the one with this line, if it is another one.
-    pub fn add_refused(&mut self, model: &TargetModel, again: &SearchedAgain, log: Option<&str>) {
+    /// The start of an optimization or a later part of a run has refused this rule, and only
+    /// this line says so. It counts like every other "wrong". `log` is the one with this line,
+    /// if it is another one.
+    pub fn add_refused(
+        &mut self,
+        model: &TargetModel,
+        again: &SearchedAgain,
+        line: u64,
+        log: Option<&str>,
+    ) {
         let verdict = Said::Rule(Verdict::Wrong);
         let logged = Earlier {
-            line: 0,
+            line,
             prover: Some(again.prover.clone()),
         };
         self.add_logged(model, again.old.text.clone(), verdict, logged, log);
@@ -259,11 +279,19 @@ impl Answers {
         }
         if let Event::BetterRules(better) = event {
             self.prover = Some(better.prover.clone());
+            let again = better.searched_again.clone();
+            self.refusal = again.map(|again| (number, again));
+        }
+        if let Event::Changed(change) = event
+            && let Some((line, again)) = self.refusal.take_if(|(line, _)| *line == change.call())
+        {
+            *self = self.without_refused(model, &again);
+            self.add_refused(model, &again, line, None);
         }
         if let Event::Optimizes(start) = event {
             self.prover = Some(start.prover.clone());
             if let Some(again) = &start.searched_again {
-                self.add_refused(model, again, None);
+                self.add_refused(model, again, number, None);
             }
         }
         let Some(questions) = event.questions() else {

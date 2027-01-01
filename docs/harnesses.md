@@ -719,7 +719,7 @@ The client, its version and the usage of the account are checked first. Once age
 
 ##### Better rules for a finished run
 
-**What it does.** `vb better-rules RUN/PART SEARCH` gives a finished run of the selection harness the better rules of a new search without an LLM ([decided](decisions.md#rules-that-change-less), Q607 and Q608). `SEARCH` is another finished run, made with `vb run search`. Afterwards the rules are a later part of `RUN`, and their origin is `search:RUN/PART`. The command starts no search and calls no LLM. `--seconds` is the limit of each proof. Without it, the last one in the log of `RUN` counts.
+**What it does.** `vb better-rules RUN/PART SEARCH` gives a finished run of the selection harness the better rules of a new search without an LLM ([decided](decisions.md#rules-that-change-less), Q607 and Q608). `SEARCH` is another finished run, made with `vb run search`. Afterwards the rules are a later part of `RUN`, and their origin is `search:RUN/PART`. The command calls no LLM. **Try it on a copy of the run first:** if the prover refuses a rule, for example because `--search-again` is missing, the log of the run says so for good. `--seconds` is the limit of each proof. Without it, the last one in the log of `RUN` counts.
 
 **A rule is replaced only if all of this holds:**
 
@@ -731,18 +731,22 @@ If the tool does not know a cost, or only has an estimate, the old rule stays, a
 
 **Before anything is written,** the command
 
-1. reads the logs of `RUN` and of all its optimizations. A contradiction about an old or a new rule stops it. What these logs and that of `SEARCH` say about the rules counts as an answer too.
-2. proves every rule again with today's prover: the new ones and those that stay. If one of them is not proved, the log and the files stay as they are. Until the designer decides Q623 and Q624, this also holds if a rule is wrong, and the log of `RUN` does not say so. The error names the rule.
+1. reads the logs of `RUN` and of all its optimizations. A contradiction about an old or a new rule stops it.
+2. proves every rule again with today's prover: the new ones and those that stay. If only a proof is missing, because of a lack of time or an error, nothing changes.
 3. makes the work list. If a required entry has no rule, or something is worse than before, the error says what.
 4. checks that it may replace the files of `RUN`.
+
+**If a rule is wrong, no rule is written, and nobody can start from `RUN` any more** ([decided](decisions.md#stored-proofs), Q317 and Q624). Its log gets the contradiction, and so do the files that have the rule. This holds for a rule that stays and for a new one, and also if only the log of `RUN` or of one of its optimizations calls the new rule wrong, because `SEARCH` has proved it. The log of `SEARCH` does not get the contradiction.
+
+**`--search-again RULE`** also replaces a rule of `RUN` that today's prover refuses (Q623), with the same conditions as [at the start of an optimization](#starting-an-optimization) and the same code. It searches for the pattern of this rule itself, with the limits of the search of `RUN`, and does not look into `SEARCH`. The line `better_rules` then also has what the first line of an optimization would have. Afterwards, the old "proved" about this rule does not count any more in `RUN`, and no later start needs the option. The refusal counts like every other "wrong": if an agent submits the rule and the prover proves it, this is a contradiction.
 
 **Then the log gets two lines,** and no old one changes: `better_rules`, and `changed` with the new rules. `better_rules` has the old and the new rules with both costs as the reason, the name of the search and a hash of its log, the version of the prover, and all answers. It also names the rules that the compiler never uses any more, although it did before. They stay, and the output lists them. After that, the run ends as always: all rules are proved once more, and the files are written.
 
 **If the program is killed,** the same command goes on. Without the line `changed`, nothing has happened, and it starts again. With it, the run has the new rules, and only its end is missing. If everything is there, the command writes nothing.
 
-**Later starts** take the rules from the log, so they get the new ones. An optimization that started before keeps its rules, also with `--continue`, `--from` and `vb final-rules`. A contradiction about a replaced rule still stops a start (until the designer decides Q625), because earlier optimizations used it. An optimization cannot have the name of such a part.
+**Later starts** take the rules from the log, so they get the new ones. An optimization that started before keeps its rules, also with `--continue`, `--from` and `vb final-rules`. A contradiction about a replaced rule still stops a start (Q625), because earlier optimizations used it. Only the rule of `--search-again` does not count. An optimization cannot have the name of such a part.
 
-**Known gap:** the files of `RUN` have only the rules that it has now. So if a replaced rule is contradicted later, the logs say it, but there is no line in the files to mark.
+**Known gaps:** As for `--search-again` at a start, an old "proved" about the refused rule in the log of an earlier optimization is not compared with the refusal. And the files of `RUN` have only the rules that it has now. So if a replaced rule is contradicted later, the logs say it, but there is no line in the files to mark.
 
 `crates/harness/src/run/better_rules.rs` does this. `Better` in `crates/harness/src/proved.rs` proves the rules and writes both lines, and [`vb breakdown`](#the-breakdown-of-a-run) counts the new rules separately.
 

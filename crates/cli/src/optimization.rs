@@ -109,7 +109,10 @@ pub fn usage() -> String {
          {PROOFS_AT_ONCE}\n       \
          vb {BETTER_RULES} <finished run>/<name for its new part> <finished run with a search>\n           \
          [--seconds <limit for each way to prove a rule, usually the last one of the run>]\n           \
-         {PROOFS_AT_ONCE}",
+         [--search-again <the rule of the run that the prover refuses now>]\n           \
+         {PROOFS_AT_ONCE}\n           \
+         Try it on a copy of the run first: if the prover refuses a rule, for example because\n           \
+         --search-again is missing, the log of the run says so for good.",
         efforts = runner::Effort::NAMES.join("|"),
     )
 }
@@ -438,8 +441,11 @@ pub struct FinalRules {
 impl FinalRules {
     /// `place` is `RUN/NAME`.
     pub fn parse(place: &str, arguments: &[&str]) -> Result<Self, String> {
+        Self::from_values(place, super::run::named(arguments, &[])?)
+    }
+
+    fn from_values(place: &str, mut values: BTreeMap<&str, &str>) -> Result<Self, String> {
         let (run, name) = parts(place)?;
-        let mut values = super::run::named(arguments, &[])?;
         let limit = values.remove("--seconds");
         let limit = limit.map(|limit| seconds("--seconds", limit)).transpose()?;
         let mut settings = harness::Settings::new(limit.unwrap_or_default());
@@ -508,14 +514,20 @@ pub struct BetterRules {
     /// The run, and the name of its new part.
     part: FinalRules,
     search: String,
+    /// A rule of the run that the prover refuses now.
+    search_again: Option<String>,
 }
 
 impl BetterRules {
     /// `place` is `RUN/PART`.
     pub fn parse(place: &str, search: &str, arguments: &[&str]) -> Result<Self, String> {
-        let part = FinalRules::parse(place, arguments)?;
-        let search = search.into();
-        Ok(Self { part, search })
+        let mut values = super::run::named(arguments, &[])?;
+        let search_again = values.remove("--search-again").map(str::to_owned);
+        Ok(Self {
+            part: FinalRules::from_values(place, values)?,
+            search: search.into(),
+            search_again,
+        })
     }
 
     /// As [`FinalRules::read_log`], from the log of the run.
@@ -531,14 +543,18 @@ impl BetterRules {
         model: &TargetModel,
         (logs, finished): (&Path, &Path),
     ) -> Result<String, String> {
-        let Self { part, search } = self;
+        let Self {
+            part,
+            search,
+            search_again,
+        } = self;
         let names = (&*part.run, &*part.name);
         let versions = versions(model).map_err(|error| error.to_string())?;
         let taken = Run::take_better_rules(
             model,
             logs,
             names,
-            &search,
+            (&search, search_again.as_deref()),
             finished,
             part.settings,
             &versions,
@@ -563,6 +579,12 @@ fn text_of(taken: &TakenRules, (run, part): (&str, &str), search: &str) -> Strin
                 }
                 false => format!("The run {run} has the better rules of the search {search} now:"),
             });
+            if let Some(again) = &better.searched_again {
+                lines.push(format!(
+                    "- `{}` instead of `{}`, which the prover refuses now: {}",
+                    again.new_name, again.old_name, again.reason
+                ));
+            }
             for one in &better.replaced {
                 let (old, new, costs) = (&one.old_name, &one.new_name, &one.costs);
                 lines.push(format!("- `{new}` instead of `{old}`. {costs}"));

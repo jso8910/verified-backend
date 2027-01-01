@@ -190,7 +190,7 @@ fn continuing_takes_the_rule_from_the_log() {
 }
 
 /// The agent `a` begins.
-fn begin(run: &Optimization) {
+pub fn begin(run: &Optimization) {
     run.begin("o", None).unwrap();
     run.change_areas(areas()).unwrap();
     run.begin("a", Some("sums")).unwrap();
@@ -205,7 +205,7 @@ fn submit_again(run: &Optimization, rule: &str) -> Result<Value, String> {
 
 /// The same for the rule that the start has replaced.
 #[track_caller]
-fn is_refused(run: &Optimization) {
+pub fn is_refused(run: &Optimization) {
     let answer = submit_again(run, WRONG_ADD).unwrap();
     assert_eq!(answer["state"], "refused", "{answer}");
     let problem = &answer["results"][0]["problem"];
@@ -227,7 +227,7 @@ fn add_proved(log: &Path, prover: &Versions) {
     add_answer(log, prover, WRONG_ADD, "proved");
 }
 
-fn add_answer(log: &Path, prover: &Versions, rule: &str, answer: &str) {
+pub fn add_answer(log: &Path, prover: &Versions, rule: &str, answer: &str) {
     let text = fs::read_to_string(log).unwrap();
     let proof = json!({
         "rule": "add", "text": rule, "answer": answer, "milliseconds": 1, "tested": "",

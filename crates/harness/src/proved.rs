@@ -40,8 +40,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     answers::{Answers, New},
     log::{
-        BetterRule, BetterRules, Contradiction, Event, FactTimes, Line, Log, MovesSp, Proof,
-        Questions, Solver, StackPointer, Verdict,
+        BetterRules, Contradiction, Event, FactTimes, Line, Log, MovesSp, Proof, Questions,
+        SearchedAgain, Solver, StackPointer, Verdict,
     },
     review::{no_list, waiting},
     run::Settings,
@@ -673,23 +673,43 @@ pub fn rules_after(model: &TargetModel, lines: &[Line]) -> Result<Vec<Logged>, S
 
 /// The rules after the log of a run, and those that a later part of it has replaced with better
 /// ones. An answer about one of these still contradicts others as before (Q625): only the cost
-/// of the rule was the reason, and earlier parts have used it.
+/// of the rule was the reason, and earlier parts have used it. Not one that the prover has
+/// refused (Q623): see [`Answers::with_refusals`].
 pub fn rules_of_run(model: &TargetModel, lines: &[Line]) -> Result<Vec<Logged>, String> {
     let mut all = rules_after(model, lines)?;
     for (index, line) in lines.iter().enumerate() {
         let Event::Changed(change) = &line.event else {
             continue;
         };
-        let mut before = lines[..index].iter();
-        let is_better =
-            |line: &Line| line.number == change.call && matches!(line.event, Event::BetterRules(_));
-        if before.any(is_better) {
-            let mut before = rules_after(model, &lines[..index])?;
-            before.retain(|rule| change.removed.contains(&rule.name));
-            all.extend(before);
-        }
+        let Some(better) = better_rules_of(&lines[..index], change) else {
+            continue;
+        };
+        let refused = better.searched_again.as_ref().map(|again| &again.old_name);
+        let mut before = rules_after(model, &lines[..index])?;
+        before.retain(|rule| change.removed.contains(&rule.name) && Some(&rule.name) != refused);
+        all.extend(before);
     }
     Ok(all)
+}
+
+/// The later part of a run that made this change. `before` has the lines before it.
+fn better_rules_of<'l>(before: &'l [Line], change: &Change) -> Option<&'l BetterRules> {
+    let line = before.iter().find(|line| line.number == change.call)?;
+    match &line.event {
+        Event::BetterRules(better) => Some(better),
+        _ => None,
+    }
+}
+
+/// What later parts of a run have refused and replaced, each with its line.
+pub fn refusals_in(lines: &[Line]) -> impl Iterator<Item = (u64, &SearchedAgain)> {
+    lines.iter().enumerate().filter_map(|(index, line)| {
+        let Event::Changed(change) = &line.event else {
+            return None;
+        };
+        let better = better_rules_of(&lines[..index], change)?;
+        Some((change.call, better.searched_again.as_ref()?))
+    })
 }
 
 fn is_optimization(lines: &[Line]) -> bool {
@@ -732,7 +752,7 @@ impl<'m> Better<'m> {
             // The search proves without steps.
             steps: BTreeMap::new(),
         };
-        for BetterRule { old_name, new, .. } in &event.replaced {
+        for (old_name, new) in event.changes() {
             change.removed.push(old_name.clone());
             if !change.added.contains(new) {
                 change.added.push(new.clone());

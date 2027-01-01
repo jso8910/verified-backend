@@ -11,7 +11,7 @@ use rules::RuleSet;
 use super::{
     from::say_wrong,
     saved::{found, save},
-    search_again::{log_of, log_of_run},
+    search_again::{add_answer, begin, is_refused as hears_that_it_is_wrong, log_of, log_of_run},
     *,
 };
 
@@ -91,11 +91,20 @@ fn searched(folder: &Path, name: &str, rules: &[&str]) {
 const FOUND: [&str; 4] = [ADD, SUB, OR_CONSTANT, XOR_FIVE];
 
 fn take(folder: &Path, part: &str, search: &str) -> Result<TakenRules, String> {
+    take_with(folder, part, (search, None), settings())
+}
+
+fn take_with(
+    folder: &Path,
+    part: &str,
+    search: (&str, Option<&str>),
+    settings: Settings,
+) -> Result<TakenRules, String> {
     let _starting = one_start();
     let model = model("toymin");
     let (names, files) = ((RUN, part), folder.join("rules"));
     let versions = versions(model);
-    Run::take_better_rules(model, folder, names, search, &files, settings(), &versions)
+    Run::take_better_rules(model, folder, names, search, &files, settings, &versions)
 }
 
 fn lines(log: &Path) -> Vec<Line> {
@@ -121,6 +130,26 @@ fn files(folder: &Path, name: &str) -> Vec<(String, String)> {
     rules
         .map(|(text, rule)| (text.trim_end().to_owned(), origin(&rule.name)))
         .collect()
+}
+
+/// No rule is written, but the log of the run says for good that this rule is wrong.
+#[track_caller]
+fn ends_the_run(folder: &Path, error: &str, rule: &str) {
+    assert!(error.contains("SERIOUS MISTAKE"), "{error}");
+    let all = lines(&log_of_run(folder));
+    assert!(
+        !all.iter()
+            .any(|line| matches!(line.event, Event::BetterRules(_)))
+    );
+    let Event::Contradicted(why) = &all.last().unwrap().event else {
+        panic!("{:?}", all.last());
+    };
+    assert!(why.iter().any(|why| why.rule == rule), "{why:?}");
+    // Nobody can use it any more.
+    let start = try_start(model("toymin"), folder, (RUN, "later"), options()).map(drop);
+    assert!(start.unwrap_err().contains("SERIOUS MISTAKE"));
+    let again = take(folder, PART, SEARCH).unwrap_err();
+    assert!(again.contains("SERIOUS MISTAKE"), "{again}");
 }
 
 /// The run refuses them, and neither its log nor its files change.
@@ -275,8 +304,9 @@ fn nothing_better_writes_nothing() {
     assert!(fs::read(log_of_run(&folder)).unwrap() == before);
 }
 
+/// Q624.
 #[test]
-fn a_rule_that_is_not_proved_changes_nothing() {
+fn a_wrong_new_rule_ends_the_run() {
     let folder = slow("wrong");
     searched(&folder, SEARCH, &FOUND);
     // As if another version of the prover had made the mistake.
@@ -286,17 +316,122 @@ fn a_rule_that_is_not_proved_changes_nothing() {
     let text = text.replace(add.trim_matches('"'), wrong.trim_matches('"'));
     let text = text.replace(&search::Versions::current().tool, "another");
     fs::write(&log, text).unwrap();
-    is_refused(&folder, SEARCH, "the rules of the run run stay as they are");
+    let old = files(&folder, RUN);
+    let error = take(&folder, PART, SEARCH).unwrap_err();
+    ends_the_run(&folder, &error, &renamed(WRONG_ADD, "add.2"));
+    // No rule of the run is wrong, so its files stay.
+    assert_eq!(files(&folder, RUN), old);
 }
 
-/// Q623: another rule of the run is refused by the prover of today.
+/// Q624: also if only the log of an optimization says so, and the prover of today does not.
 #[test]
-fn a_refused_rule_that_stays_changes_nothing() {
-    let folder = slow("refused");
+fn a_new_rule_that_a_log_calls_wrong_ends_the_run() {
+    let folder = slow("wrong-before");
     searched(&folder, SEARCH, &FOUND);
-    let and = "select and\n  (and $a $b)\n  AND rd=$dst ra=$a rb=$b";
-    proved_by_another_prover(&folder, &[(and, &and.replace("  AND", "  OR"))]);
-    is_refused(&folder, SEARCH, "the rules of the run run stay as they are");
+    drop(start(model("toymin"), &folder));
+    let now = search::Versions::current();
+    add_answer(&log_of(&folder, NAME), &now, ADD, "wrong");
+    let error = take(&folder, PART, SEARCH).unwrap_err();
+    ends_the_run(&folder, &error, &renamed(ADD, "add.2"));
+}
+
+/// A lack of time is no contradiction.
+#[test]
+fn a_missing_proof_changes_nothing() {
+    let folder = slow("late");
+    searched(&folder, SEARCH, &FOUND);
+    let log = log_of_run(&folder);
+    let (before, old) = (fs::read(&log).unwrap(), files(&folder, RUN));
+    let late = Settings::new(Duration::ZERO);
+    let error = take_with(&folder, PART, (SEARCH, None), late).unwrap_err();
+    assert!(error.contains("but not again"), "{error}");
+    assert!(!error.contains("SERIOUS MISTAKE"), "{error}");
+    assert!(fs::read(&log).unwrap() == before, "the log has changed");
+    assert_eq!(files(&folder, RUN), old);
+    // With more time, it works.
+    assert!(take(&folder, PART, SEARCH).unwrap().better.is_some());
+}
+
+/// Q623. The run has a wrong rule, which another version of the prover has proved, and a slow
+/// one.
+fn with_a_refused_rule(name: &str) -> PathBuf {
+    let folder = small_base(&format!("better-{name}"));
+    proved_by_another_prover(&folder, &[(ADD, WRONG_ADD), (SUB, SLOW_SUB)]);
+    searched(&folder, SEARCH, &[SUB]);
+    folder
+}
+
+#[test]
+fn a_refused_rule_is_replaced_too() {
+    let folder = with_a_refused_rule("again");
+    let log = log_of_run(&folder);
+    let before = fs::read_to_string(&log).unwrap();
+    let take = |rule| take_with(&folder, PART, (SEARCH, rule), settings());
+    let error = take(Some("nothing")).unwrap_err();
+    assert!(error.contains("has no rule named `nothing`"), "{error}");
+    let better = take(Some("add")).unwrap().better.unwrap();
+    let again = better.searched_again.unwrap();
+    assert_eq!((&*again.old_name, &*again.old.text), ("add", WRONG_ADD));
+    assert_eq!(
+        (&*again.optimization, again.old_prover.tool.as_str()),
+        (PART, "another")
+    );
+    assert_eq!(better.replaced.len(), 1, "{:?}", better.replaced);
+    let after = fs::read_to_string(&log).unwrap();
+    assert!(after.starts_with(&before));
+    let rules = files(&folder, RUN);
+    for text in [again.new.clone(), renamed(SUB, "sub.2")] {
+        let rule = (text, format!("search:{RUN}/{PART}"));
+        assert!(rules.contains(&rule), "{rule:?}");
+    }
+    assert!(
+        !rules
+            .iter()
+            .any(|(text, _)| text == WRONG_ADD || text == SLOW_SUB)
+    );
+
+    // The same again, and not another one.
+    assert!(take(Some("add")).unwrap().was_there);
+    assert!(take(None).unwrap().was_there);
+    let error = take(Some("sub")).unwrap_err();
+    assert!(error.contains("did not search again for `sub`"), "{error}");
+    assert!(fs::read_to_string(&log).unwrap() == after);
+
+    // No start needs the option any more, and the old "proved" does not count.
+    let run = try_start(model("toymin"), &folder, (RUN, NAME), options()).unwrap();
+    begin(&run);
+    hears_that_it_is_wrong(&run);
+    drop(run);
+    let run = try_resume(model("toymin"), &folder, (RUN, NAME), options()).unwrap();
+    hears_that_it_is_wrong(&run);
+    drop(run);
+
+    // Without the line with the change, the run still has the old rule.
+    let second = after[before.len()..].split_inclusive('\n').next().unwrap();
+    fs::write(&log, format!("{before}{second}")).unwrap();
+    fs::remove_dir_all(folder.join(RUN).join(NAME)).unwrap();
+    let error = try_start(model("toymin"), &folder, (RUN, NAME), options()).map(drop);
+    assert!(error.unwrap_err().contains("SERIOUS MISTAKE"));
+}
+
+/// The option changes nothing for a right rule.
+#[test]
+fn only_a_refused_rule_is_searched_again() {
+    let folder = slow("not-refused");
+    searched(&folder, SEARCH, &FOUND);
+    let before = fs::read(log_of_run(&folder)).unwrap();
+    let search = (SEARCH, Some("and"));
+    let error = take_with(&folder, PART, search, settings()).unwrap_err();
+    assert!(error.contains("the rule `and` is proved again"), "{error}");
+    assert!(fs::read(log_of_run(&folder)).unwrap() == before);
+}
+
+/// Without the option, a refused rule ends the run, as whenever its rules are proved again (Q317).
+#[test]
+fn a_refused_rule_that_stays_ends_the_run() {
+    let folder = with_a_refused_rule("refused");
+    let error = take(&folder, PART, SEARCH).unwrap_err();
+    ends_the_run(&folder, &error, WRONG_ADD);
 }
 
 /// Q625: this also holds for an old rule that is replaced, and before and after that.

@@ -18,8 +18,11 @@ use source_hash::Hash;
 use super::{Run, is_never_used, warnings_of};
 use crate::{
     answers::Answers,
-    log::{BetterRule, BetterRules, Event, Line, Questions},
-    optimization::{Against, Place, bytes_in, folder_in, lines_of, optimizations_of, read_run},
+    log::{BetterRule, BetterRules, Event, Line, Questions, SearchedAgain, complete},
+    optimization::{
+        Against, Place, bytes_in, folder_in, lines_in, lines_of, optimizations_of, read_run,
+        run_not_again, search_again::search_again,
+    },
     origins::full_name,
     proved::{Better, Logged, Marked, NotAgain, rules_after, rules_of_run},
     review::{missing, objections, review},
@@ -45,14 +48,18 @@ impl<'m> Run<'m> {
     /// Replaces rules of the finished run `run` with better ones of the finished run `search`,
     /// as its part `part`. `finished` is the folder that [`Self::finish`] gets.
     ///
-    /// If anything is against it, the error says so, and the log and the files stay as they are.
-    /// Only contradictions that are in the log of an optimization already go where they belong,
-    /// as at every start. This can be repeated whenever the program was killed.
+    /// `refused` is the name of a rule of the run that the prover refuses now. It is replaced too,
+    /// by what [`search_again`] finds.
+    ///
+    /// If anything is against it, the error says so, and the run keeps its rules. If a rule of the
+    /// run or a new one is wrong, by the prover or any log of the run, the log of the run and the
+    /// files get the contradiction for good, as when a run continues (Q317 and Q624). If only a
+    /// proof is missing, nothing changes. This can be repeated whenever the program was killed.
     pub fn take_better_rules(
         model: &'m TargetModel<'m>,
         runs: &Path,
         (run, part): (&str, &str),
-        search: &str,
+        (search, refused): (&str, Option<&str>),
         finished: &Path,
         settings: Settings,
         versions: &Versions,
@@ -62,7 +69,8 @@ impl<'m> Run<'m> {
         if folder_in(runs, run, part)?.exists() {
             return Err(format!("the run {run} has an optimization {part} already"));
         }
-        let bytes = bytes_in(&folder)?;
+        // Whoever opens the log removes an incomplete last line.
+        let bytes = complete(&bytes_in(&folder)?).to_vec();
         let lines = lines_of(&folder, &bytes)?;
         let place = Place {
             runs: runs.into(),
@@ -74,6 +82,14 @@ impl<'m> Run<'m> {
             if better.search != search {
                 let other = &better.search;
                 return Err(format!("{run}/{part} has the rules of the search {other}"));
+            }
+            let again = better.searched_again.as_ref();
+            if let Some(refused) = refused
+                && again.is_none_or(|again| again.old_name != refused)
+            {
+                return Err(format!(
+                    "{run}/{part} has its rules already, and did not search again for `{refused}`"
+                ));
             }
             if !is_finished {
                 let again = Self::resume(model, runs, run, finished, settings)?;
@@ -98,8 +114,19 @@ impl<'m> Run<'m> {
         let cases = KnownCases::new(model);
         let old = rules_after(model, &of_run)?;
         let new = rules_after(model, &found)?;
+        let mut answers = Answers::read(model, &of_run);
+        let searched_again = match refused {
+            Some(name) => {
+                let (names, lines) = ((run, part), (&of_run[..], &old[..]));
+                search_again(model, names, lines, name, &answers, &settings)?
+            }
+            None => None,
+        };
+        let searched_again = searched_again.map(|replacement| replacement.again);
+        let old = with_found(old, searched_again.as_ref());
         let (replaced, not_compared) = choose(&cases, &old, &new)?;
-        if replaced.is_empty() {
+        // With the option, everything is proved even so: that says what is the matter.
+        if replaced.is_empty() && refused.is_none() {
             return Ok(TakenRules {
                 better: None,
                 was_there: false,
@@ -108,7 +135,8 @@ impl<'m> Run<'m> {
             });
         }
         let is_chosen = |rule: &&Logged| replaced.iter().any(|one| one.taken_from == rule.name);
-        let chosen: Vec<_> = new.iter().filter(is_chosen).cloned().collect();
+        let mut chosen: Vec<_> = new.iter().filter(is_chosen).cloned().collect();
+        chosen.extend(old.found.iter().cloned());
         let mut all = rules_of_run(model, &of_run)?;
         all.extend(chosen.iter().cloned());
         // This can write into the log of the run, so it must not be open here.
@@ -128,18 +156,34 @@ impl<'m> Run<'m> {
             question_seconds: model.question_limit.as_secs_f64(),
             prover: ::search::Versions::current(),
             replaced: replaced.into_iter().map(|one| one.rule).collect(),
+            searched_again,
             never_used: vec![],
             questions: Questions::default(),
         };
-        let mut answers = Answers::read(model, &lines);
-        for (name, lines) in logs_of_others(runs, run)? {
+        // Every log of the run counts, and that of the search.
+        let mut others = logs_of_others(runs, run)?;
+        others.push((search.into(), found));
+        let mut wrong = vec![];
+        for (name, lines) in others {
             let read = answers.read_another(model, &lines);
-            answers.extend(read.about(model, &name, &chosen)?);
+            let read = read.about(model, &name, &chosen)?;
+            wrong.extend(answers.contradictions(model, &read));
+            answers.extend(read);
         }
-        let read = answers.read_another(model, &found);
-        answers.extend(read.about(model, search, &chosen)?);
-        let proved = Better::prove(&cases, &lines, &better, &mut answers, &settings);
-        let (proved, questions) = proved.map_err(|why| refused(run, why))?;
+        let proved = match wrong.is_empty() {
+            true => Better::prove(&cases, &lines, &better, &mut answers, &settings),
+            false => Err(NotAgain::Wrong(wrong)),
+        };
+        let (proved, questions) = proved.map_err(|why| {
+            let why = run_not_again(model, &mut log, (runs, run), finished, why);
+            format!("the run {run} gets no new rules, because {why}")
+        })?;
+        if let Some(name) = refused.filter(|_| better.searched_again.is_none()) {
+            return Err(format!(
+                "the rule `{name}` is proved again, so nothing has to be searched. Use the command \
+                 without --search-again"
+            ));
+        }
         better.questions = questions;
         better.never_used = check_list(&cases, &old, &better, &proved, &settings)?;
         let mut history = History::default();
@@ -157,11 +201,12 @@ impl<'m> Run<'m> {
         let mut state = State::new(&cases, log, rules, answers)?;
         state.proofs = Some(proofs_in(&files, isa));
         let lines = lines.into_iter().chain(new_lines).collect();
-        let later: Self = Shared::with(cases, run, folder, settings, state, lines);
+        let later: Self = Shared::with(cases, run, folder.clone(), settings, state, lines);
         later.finish(finished, versions)?;
         // It has the lock of the log.
         drop(later);
         // An optimization can have found a contradiction since, and could not write it here.
+        let all = rules_of_run(model, &lines_in(&folder)?)?;
         let problems = nothing_against(model, &place, &all)?;
         Ok(TakenRules {
             better: Some(better),
@@ -247,24 +292,44 @@ fn nothing_against(
     Ok(told.problems)
 }
 
-/// Q623 (b) and Q624 (a), until the designer decides them: the log of the run stays as it is,
-/// also if the prover says that an old or a new rule is wrong.
-fn refused(run: &str, why: NotAgain) -> String {
-    let reason = match why {
-        NotAgain::Unproved(reason) => reason,
-        NotAgain::Wrong(all) => {
-            let reasons: Vec<_> = all.into_iter().map(|why| why.reason).collect();
-            format!("{}. The log does not say this yet", reasons.join("\n"))
-        }
-    };
-    format!("the rules of the run {run} stay as they are, because {reason}")
+/// The rules of the run before the better ones.
+struct OldRules {
+    /// In their order, without the refused one.
+    rules: Vec<Logged>,
+    /// What the search has found instead of that one.
+    found: Option<Logged>,
+    /// That one. Only its name and its text count: no new rule may have them.
+    refused: Option<Logged>,
+}
+
+impl OldRules {
+    fn all(&self) -> impl Iterator<Item = &Logged> {
+        self.rules.iter().chain(&self.found)
+    }
+}
+
+fn with_found(mut rules: Vec<Logged>, again: Option<&SearchedAgain>) -> OldRules {
+    let index = again.and_then(|again| rules.iter().position(|rule| rule.name == again.old_name));
+    let refused = index.map(|index| rules.remove(index));
+    let found = again.zip(refused.as_ref()).map(|(again, refused)| Logged {
+        name: again.new_name.clone(),
+        text: again.new.clone(),
+        // The search proves without steps.
+        steps: None,
+        ..refused.clone()
+    });
+    OldRules {
+        rules,
+        found,
+        refused,
+    }
 }
 
 /// An error if the work list is not complete with the new rules, or worse than before. Returns
 /// the warnings about rules that are never used any more.
 fn check_list(
     cases: &Arc<KnownCases>,
-    old: &[Logged],
+    old: &OldRules,
     better: &BetterRules,
     proved: &Better,
     settings: &Settings,
@@ -279,8 +344,9 @@ fn check_list(
             missing.join("; ")
         ));
     }
-    // Those that stay have their marks already.
-    let before = old.iter().map(|rule| {
+    // Those that stay have their marks already. What only the refused rule could do does not count:
+    // it was wrong.
+    let before = old.all().map(|rule| {
         let mut known = marked.iter();
         if let Some(known) = known.find(|marked| marked.text() == rule.text) {
             return Ok(known.clone());
@@ -303,7 +369,11 @@ fn check_list(
     };
     let (earlier, now) = (unused(&before), unused(&after));
     let is_old = |name: &str| earlier.iter().any(|warning| warning.rule.name == name);
-    let is_new = |name: &str| better.replaced.iter().any(|one| one.new_name == name);
+    let again = better.searched_again.as_ref();
+    let is_new = |name: &str| {
+        again.is_some_and(|again| again.new_name == name)
+            || better.replaced.iter().any(|one| one.new_name == name)
+    };
     let new = now.into_iter().filter(|warning| {
         let name = &*warning.rule.name;
         !is_old(name) || is_new(name)
@@ -341,8 +411,11 @@ impl Candidate<'_> {
     }
 }
 
-fn candidates<'l>(model: &TargetModel, all: &'l [Logged]) -> Result<Vec<Candidate<'l>>, String> {
-    let all = all.iter().map(|logged| {
+fn candidates<'l>(
+    model: &TargetModel,
+    all: impl IntoIterator<Item = &'l Logged>,
+) -> Result<Vec<Candidate<'l>>, String> {
+    let all = all.into_iter().map(|logged| {
         let rule = one_rule(model, logged)?;
         let same = rule.without_names();
         Ok(Candidate { logged, rule, same })
@@ -357,15 +430,19 @@ fn candidates<'l>(model: &TargetModel, all: &'l [Logged]) -> Result<Vec<Candidat
 /// compared.
 fn choose(
     cases: &Arc<KnownCases>,
-    old: &[Logged],
+    old: &OldRules,
     new: &[Logged],
 ) -> Result<(Vec<Chosen>, Vec<String>), String> {
     let model = cases.model;
-    let known = candidates(model, old)?;
+    let known = candidates(model, old.all())?;
+    let refused = candidates(model, &old.refused)?;
     let mut found = candidates(model, new)?;
-    found.retain(|new| !known.iter().any(|old| old.same == new.same));
+    found.retain(|new| !known.iter().chain(&refused).any(|old| old.same == new.same));
+    let is_taken = |name: &str| old.all().chain(&old.refused).any(|rule| rule.name == name);
     let (mut chosen, mut not_compared) = (Vec::<Chosen>::new(), vec![]);
-    for old_rule in &known {
+    // The one that was just found is the best for its pattern.
+    let is_old = |rule: &&Candidate| old.rules.iter().any(|old| old.name == rule.logged.name);
+    for old_rule in known.iter().filter(is_old) {
         // The search has the best ones first.
         for new_rule in found.iter().filter(|new| new.is_for_the_same(old_rule)) {
             let mut compare = |own: &Candidate, other: &Candidate| {
@@ -404,7 +481,7 @@ fn choose(
                 Some(one) => (one.rule.new_name.clone(), one.rule.new.clone()),
                 None => with_unused_name(model, new_rule.rule.clone(), |name| {
                     let mut others = chosen.iter().map(|one| &one.rule.new_name);
-                    old.iter().any(|rule| rule.name == name) || others.any(|other| other == name)
+                    is_taken(name) || others.any(|other| other == name)
                 })?,
             };
             chosen.push(Chosen {

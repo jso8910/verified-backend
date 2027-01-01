@@ -1,6 +1,6 @@
 //! Q569: if the prover has changed since a run, and refuses one of its rules now, the start of
-//! an optimization can search for another rule with the same pattern. Whoever starts it must
-//! name the rule. This only chooses a text: nothing here counts as proved, and
+//! an optimization can search for another rule with the same pattern, and so can a later part of
+//! the run (Q623). Whoever starts it must name the rule. This only chooses a text: nothing here counts as proved, and
 //! [`super::start_from`] proves the new rule like all others.
 use std::time::Duration;
 
@@ -20,11 +20,11 @@ use crate::{
 /// both must change together.
 const INSTRUCTIONS: usize = 2;
 
-/// What the start has instead of one rule of the run.
-pub(super) struct Replacement {
+/// What the start, or a later part of the run, has instead of one rule of the run.
+pub(crate) struct Replacement {
     /// The place of the old rule.
     index: usize,
-    again: SearchedAgain,
+    pub again: SearchedAgain,
 }
 
 impl Replacement {
@@ -48,7 +48,7 @@ impl Replacement {
 /// `None` if this must not happen: only a rule that is wrong now counts, and only if the log
 /// says that other versions of the prover have proved it. The caller then proves the old rule
 /// again like all others, and that says what is the matter.
-pub(super) fn search_again(
+pub(crate) fn search_again(
     model: &TargetModel,
     (run, name): (&str, &str),
     (lines, rules): (&[Line], &[Logged]),
