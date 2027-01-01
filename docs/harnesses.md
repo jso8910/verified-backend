@@ -546,6 +546,35 @@ Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-o
 - **A question that is longer alone is refused,** and the answer says that the agent can split its submission. The reason in the log is `limit`, or the limit `shown_characters` for `ask_orchestrator`.
 - **`overview` has the same limit** for its submissions, questions and reports together, and `read_notes` for the notes. Both say how many are left out. Only `overview` with the number of a submission shows everything about it.
 
+##### The limit of a check
+
+**State: built for one run. The designer has not answered Q579 yet,** so all of this is open.
+
+**What it does.** Some questions of a check are about all rules together: the work list, rewrites that lead back to each other, and the costs. Each question to the solver has a limit, but nobody knows how many there are. Three rewrites of multiplications on Lanai needed more than an hour, and nothing could end them. So together they have a limit in each check, 10 minutes if `--check-seconds` says nothing else. After it:
+
+- **The submission is refused** with the reason `no_answer`, and the agent hears what can help (`check too long` in `prompts/optimization/answers.md`). Nothing is accepted. If it waits because of its costs, it keeps waiting, as always without an answer.
+- **The last check of `accept`** has the same limit. Then `accept` gives an error, and the submission stays as it is.
+- **The same rules again** are refused at once while the old calculation still goes on.
+
+**How it works.** `crates/harness/src/calculations.rs` runs these questions in a thread of their own. The time starts when the calculations do. So the random tests, the question about the stack pointer, and waiting for a place or another agent do not count. The first two have limits of their own, and the answers of the solver about single rules stay in the log. If the rules or areas change during a check, the next one has the whole time again.
+
+**Nobody can end a thread,** so a calculation goes on after the limit. Its result is thrown away: under one lock, it either was in time or is given up. It only adds answers of the solver to those that all checks share, and each of them is right by itself. It ends with the program:
+
+- **At the end, `vb` exits at once** if one still goes on. Before that, the log is closed, and the report or the error is written.
+- **If four go on at the same time, the run stops,** and a person can go on with `--continue`. This number is a guess.
+
+**`--continue` can have another limit,** and also takes logs from before there was one. The line of the runner at each start has all settings, so also the limit that holds from then on.
+
+**Known gaps:**
+
+- The work list at the start and at `--continue` has no limit, and neither has one rule in `list_rules`.
+- A given-up calculation needs a processor and memory until the program ends.
+- One agent can stop the whole run with four slow submissions, also with the same rules under other names, because those count as another change.
+- Ctrl-C waits for a check that is going on, at most for its limit. After `--continue`, this also holds for the second Ctrl-C while the queue checks a submission.
+- A submission that was proved already is refused too if other rules change and its new check takes too long.
+
+**How to test.** `cargo test -p harness --lib -- too_long calculations` holds a calculation as long as it needs. `cargo test -p cli --bin vb never_end` does it with the scripted client and rules whose check really does not end: a log without a limit, Ctrl-C, four calculations at once, and the final report.
+
 ##### Waiting because of costs
 
 **State: partly built.** A submission can have `combine` rules. Before the proof, the tool compares what both sides cost, and the submission waits if a rule is not worthwhile. Not built: switching off accepted rules. The compiler of a measurement applies `combine` rules, so such a submission can be accepted, and the instructions for agents offer them (`BUILT` in `crates/server/src/prompt/optimization.rs`).
@@ -577,7 +606,7 @@ Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-o
 
 **What it does:**
 
-1. It reads the options. Every number that the designer has not decided is a required option. `--unfinished`, `--note-characters`, `--question-characters`, `--open-questions` and `--proofs-at-once` have the decided values if they are not given.
+1. It reads the options. Every number that the designer has not decided is a required option. `--unfinished`, `--note-characters`, `--question-characters`, `--open-questions` and `--proofs-at-once` have the decided values if they are not given. `--check-seconds` is [the limit of a check](#the-limit-of-a-check).
 2. It reads the visible half of the benchmark, `tests/visible-half.txt`. Each line is the name of a group, as in `tests/benchmark.txt`, and `#` starts a comment. **Without this file, the command stops.** It checks that exactly one group of each pair is there. If not, the error says only how many pairs are wrong, because the missing names are the hidden ones. For a wrong line, it has only the number of the line. **It cannot see that the file has the hidden half instead of the visible one,** because that also has one group of each pair. Only the command that writes the file can exclude this (Q402).
 3. It takes the programs in these groups that are neither too short nor too long, and all of `tests/c`. It leaves out those that cannot work on this ISA, prints why, and writes it into the first line of the log.
 4. It proves all rules of `RUN` again, and builds a compiler with them. It refuses to start if a required entry is open, or if a program fails at `-O2` or `-Os`. The error names all of them.

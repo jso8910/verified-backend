@@ -89,6 +89,14 @@ not every rule is proved
 
 the tool crashed while it worked on this submission. Please report this problem
 
+### check too long
+
+the check took too long, so the tool stopped it. This says nothing about whether the rules are right, and nothing was accepted. Submit fewer rules at once, or rules with fewer different conditions on constants. Rewrites whose result can be rewritten again, many times in a row, can be a reason too
+
+### accept too long
+
+the last check took too long, so the tool stopped it, and nothing was accepted. This says nothing about whether the rules are right. The submission stays as it is, and you can call `accept` again later. If that does not help, submit fewer of its rules at once
+
 ### shorter text
 
 Say it in fewer words

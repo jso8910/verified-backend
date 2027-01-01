@@ -259,9 +259,12 @@ fn dispatch_public(scope: &Scope<'_>, arguments: &[&str], question_limit: Durati
                 .map_err(|error| anyhow!("{error}\n{}", usage()))?;
             let visible = || optimization::visible_programs(Path::new(optimization::VISIBLE));
             with_model_within(isa, question_limit, |model, number| {
-                let report = options.run(model, number, visible).map_err(Error::msg)?;
-                write!(std::io::stdout(), "{report}")?;
-                Ok(())
+                optimization::with_calculations(model, |model, calculations| {
+                    let model = (model, calculations);
+                    let report = options.run(model, number, visible).map_err(Error::msg)?;
+                    write!(std::io::stdout(), "{report}")?;
+                    Ok(())
+                })
             })
         }
         [compare::COMMAND, isa, options @ ..] => {

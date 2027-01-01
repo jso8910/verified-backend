@@ -392,7 +392,7 @@ impl Interrupts {
                     if self.count() >= 2 && !self.agents_work.load(Ordering::SeqCst) {
                         eprintln!("{}", self.reason_at_second());
                         // Destructors would wait for the proof.
-                        signal_hook::low_level::exit(INTERRUPTED);
+                        end_program(INTERRUPTED);
                     }
                     thread::sleep(swarm::TICK);
                 }
@@ -430,6 +430,12 @@ impl Interrupts {
         }
         *count
     }
+}
+
+/// Ends this program without any destructors, also those of the libraries. For a thread that
+/// nobody can end, such as one with a question to the solver. Everything must be written before.
+pub fn end_program(code: i32) -> ! {
+    signal_hook::low_level::exit(code)
 }
 
 /// The weighted tokens of all agents until now.
