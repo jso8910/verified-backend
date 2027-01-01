@@ -273,24 +273,25 @@ fn dispatch_public(scope: &Scope<'_>, arguments: &[&str], question_limit: Durati
             })
         }
         ["breakdown", run, options @ ..] => {
-            let hand_written = match options {
-                [] => None,
-                ["--hand-written", file] => Some(*file),
+            let (hand_written, rules) = match options {
+                [] => (None, None),
+                ["--hand-written", file] => (Some(*file), None),
+                ["--rules", folder] => (None, Some(*folder)),
+                ["--hand-written", file, "--rules", folder]
+                | ["--rules", folder, "--hand-written", file] => (Some(*file), Some(*folder)),
                 _ => bail!("{}", usage()),
             };
-            let (text, is_contradicted) = breakdown(scope, run, hand_written)?;
+            let finished = Path::new(rules.unwrap_or(run::RULES));
+            let (text, problem) = breakdown(scope, run, hand_written, finished)?;
             write!(std::io::stdout(), "{text}")?;
             writeln!(
                 std::io::stderr(),
                 "It quotes agents. Look through it before it goes into git."
             )?;
-            if is_contradicted {
-                bail!(
-                    "the result of this run does not count: two answers about a rule contradict \
-                     each other"
-                );
+            match problem {
+                Some(problem) => bail!(problem),
+                None => Ok(()),
             }
-            Ok(())
         }
         ["mcp", "selection", isa, run, "--seconds", limit] => {
             let limit = seconds(limit)?;

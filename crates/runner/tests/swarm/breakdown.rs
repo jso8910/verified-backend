@@ -1,7 +1,7 @@
 //! The breakdown of runs with the scripted client. Its numbers are compared with what the
 //! runner itself reported, or with what the script did.
 use harness::log::{Contradiction, complete, parse};
-use runner::breakdown::{Options, breakdown};
+use runner::breakdown::{Options, Origins, breakdown, origins};
 
 use super::*;
 
@@ -20,6 +20,7 @@ fn with(
         name: RUN,
         hand_written,
         may_show,
+        origins: &Origins::Same,
     };
     let is_cut = whole.len() < log.len();
     breakdown(model("toymin"), &parse(whole)?, is_cut, &options)
@@ -911,4 +912,122 @@ fn a_breakdown_reads_the_log_of_an_optimization() {
     ]
     .concat();
     assert!(of(&twice).unwrap_err().contains("a second time"));
+}
+
+/// Q220: `vb generate` does not read the log, so only this finds a wrong origin.
+#[test]
+fn the_files_of_a_run_must_have_the_origins_of_its_log() {
+    let test = Test::new("breakdown_origins", 2);
+    saved::save(&test.folder, &searched(&["sub", "and"]));
+    let model = model("toymin");
+    let run = harness::Run::start(model, &test.folder, RUN, test.harness.clone()).unwrap();
+    run.search(LIMIT).unwrap();
+    run.assign("a", &["`add`".into()]).unwrap();
+    let rule = json!({ "rules": "select add\n  (add $a $b)\n  ADD rd=$dst ra=$a rb=$b" });
+    run.call_json("a", "submit_rule", &rule).unwrap();
+    let all = test.folder.join("rules");
+    run.finish(&all, &versions(model)).unwrap();
+    drop(run);
+
+    let files = harness::files_of(&all, "toymin", RUN);
+    let read = |name: &str| fs::read_to_string(files.join(name)).unwrap();
+    let (rules, proofs) = (read("toymin.rules"), read("toymin.proofs"));
+    let log = test.log();
+    let compare = |log: &str, name: &str, rules: &str, proofs: &str| {
+        let lines = parse(complete(log.as_bytes())).unwrap();
+        origins(model, name, &lines, Some((rules, proofs))).unwrap()
+    };
+    let mismatch = |rules: &str, proofs: &str, parts: &[&str]| {
+        let Origins::Mismatch(found) = compare(&log, RUN, rules, proofs) else {
+            panic!("no mismatch: {parts:?}")
+        };
+        assert_eq!(found.len(), parts.len(), "{found:?}");
+        has(&found.join("\n"), parts);
+    };
+    assert_eq!(compare(&log, RUN, &rules, &proofs), Origins::Same);
+
+    let (by_search, by_llm) = (format!(" search:{RUN}\n"), format!(" llm:{RUN}\n"));
+    assert_eq!(proofs.matches(&by_search).count(), 2, "{proofs}");
+    assert_eq!(proofs.matches(&by_llm).count(), 1, "{proofs}");
+    let swapped = proofs.replace(&by_search, " ?\n");
+    let swapped = swapped
+        .replace(&by_llm, &by_search)
+        .replace(" ?\n", &by_llm);
+    let says =
+        |file: &str, log: &str| format!("says `{file}:{RUN}`, and the log says `{log}:{RUN}`: ");
+    mismatch(
+        &rules,
+        &swapped,
+        &[
+            &(says("search", "llm") + "`add`"),
+            &(says("llm", "search") + "`sub`, `and`"),
+        ],
+    );
+    // Only one, and one that is not from a run.
+    let one = proofs.replacen(&by_search, &by_llm, 1);
+    mismatch(&rules, &one, &[&says("llm", "search")]);
+    let by_hand = proofs.replacen(&by_llm, " hand-written\n", 1);
+    mismatch(&rules, &by_hand, &["says `hand-written`, and the log says"]);
+
+    // Another run with the same rules.
+    let other = proofs.replace(&format!(":{RUN}\n"), ":other\n");
+    mismatch(&rules, &other, &["says `llm:other`", "says `search:other`"]);
+
+    let without = |text: &str| {
+        let parts = text.trim_end().split("\n\n");
+        let parts: Vec<_> = parts.filter(|part| !part.contains("select add")).collect();
+        parts.join("\n\n") + "\n"
+    };
+    let fewer = without(&rules);
+    assert_ne!(fewer, rules);
+    let lines = proofs.split_inclusive('\n');
+    let fewer_proofs: String = lines.filter(|line| !line.starts_with("add ")).collect();
+    let lacks = "the rule file lacks these rules of the log: `add`";
+    mismatch(&fewer, &fewer_proofs, &[lacks]);
+    mismatch(
+        &fewer,
+        &proofs,
+        &[lacks, "only the file with the proofs has"],
+    );
+    mismatch(
+        &rules,
+        &fewer_proofs,
+        &["does not have exactly these rules: `add`"],
+    );
+
+    let more = format!("{rules}\nselect more\n  (add $a $b)\n  ADD rd=$dst ra=$a rb=$b\n");
+    mismatch(
+        &more,
+        &proofs,
+        &["the log does not have these rules at its end: `more`"],
+    );
+    let changed = rules.replacen("ADD rd=$dst ra=$a rb=$b", "ADD rd=$dst ra=$b rb=$a", 1);
+    assert_ne!(changed, rules);
+    mismatch(
+        &changed,
+        &proofs,
+        &["the log has other rules with these names: `add`"],
+    );
+    mismatch("select", &proofs, &["the rule file cannot be read"]);
+    mismatch(
+        &rules,
+        proofs.trim_end(),
+        &["the file with the proofs cannot be read"],
+    );
+
+    // An incomplete line at the end changes nothing.
+    let cut = format!("{log}{{\"number\":");
+    assert_eq!(compare(&cut, RUN, &rules, &proofs), Origins::Same);
+
+    // Open: Q567.
+    let end = log.trim_end().rfind('\n').unwrap() + 1;
+    assert!(log[end..].contains("finished"), "{}", &log[end..]);
+    let is_open = |found| assert!(matches!(found, Origins::NotDecided(_)), "{found:?}");
+    is_open(compare(&log[..end], RUN, &rules, &proofs));
+    is_open(compare(&log[..end + 9], RUN, &rules, &proofs));
+    let later = proofs.replacen("prover ", "prover 0", 1);
+    let later = later.replacen(&later[7..72], &later[7..71], 1);
+    is_open(compare(&log, RUN, &rules, &later));
+    let lines = parse(log.as_bytes()).unwrap();
+    is_open(origins(model, RUN, &lines, None).unwrap());
 }

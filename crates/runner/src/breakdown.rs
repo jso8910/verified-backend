@@ -16,7 +16,7 @@ use harness::{
         CompilerNote, Event, Line, MovesSp, OptimizationEvent, Questions, Reason, RunnerEvent,
         SearchChecked, Searched, word,
     },
-    rules_after,
+    origin_mismatches, rules_after,
     tools::{self, Call, ProblemKind, ReportProblemArguments},
     work_list,
 };
@@ -37,6 +37,65 @@ pub struct Options<'a> {
     /// Whether a text from the log may be in the breakdown. Agents write what they like, so
     /// it could be about something that nobody may see before the last run.
     pub may_show: &'a dyn Fn(&str) -> bool,
+    /// What [`origins`] said about the files of the run.
+    pub origins: &'a Origins,
+}
+
+/// Whether the files of a run say the same as its log about where its rules come from.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Origins {
+    /// Also for an optimization, which writes no such files yet.
+    Same,
+    /// The differences. The result of the run does not count (Q220).
+    Mismatch(Vec<String>),
+    /// Nobody has decided yet what this case means (Q567). It is an error until then.
+    NotDecided(&'static str),
+}
+
+/// Compares the origins in the files of a run with its log. `files` are the rule file and the
+/// file with the proofs, or `None` if one of them is not there.
+pub fn origins(
+    model: &TargetModel,
+    run: &str,
+    lines: &[Line],
+    files: Option<(&str, &str)>,
+) -> Result<Origins, String> {
+    let events = || lines.iter().map(|line| &line.event);
+    if matches!(events().next(), Some(Event::Optimizes(_))) {
+        return Ok(Origins::Same);
+    }
+    // All open cases of Q567 are in this function.
+    if !events().any(|event| matches!(event, Event::Finished)) {
+        return Ok(Origins::NotDecided("the run is not finished"));
+    }
+    let Some((rules, proofs)) = files else {
+        return Ok(Origins::NotDecided(
+            "the rule file of the run or its file with the proofs is not there",
+        ));
+    };
+    let found = origin_mismatches(model, run, lines, rules, proofs)?;
+    if !found.is_empty() {
+        return Ok(Origins::Mismatch(found));
+    }
+    let isa = &model.machine.name;
+    let written = events().rev().find_map(|event| match event {
+        Event::Writing { files } => Some(files),
+        _ => None,
+    });
+    let is_as_written = written.is_some_and(|written| {
+        let is = |end: &str, text| {
+            written
+                .get(&format!("{isa}.{end}"))
+                .is_some_and(|t| t == text)
+        };
+        is("rules", rules) && is("proofs", proofs)
+    });
+    Ok(match is_as_written {
+        true => Origins::Same,
+        false => Origins::NotDecided(
+            "the files of the run are not those that it wrote, although the origins are the same",
+        ),
+    })
 }
 
 /// The ISA of a run, from the first line of its log.

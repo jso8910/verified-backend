@@ -1,5 +1,10 @@
 //! `vb breakdown`, and what it may not show before the last run.
-use std::{fs, path::PathBuf, process::Command, time::Duration};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+    time::Duration,
+};
 
 use cli::{benchmark, targets, unseen::WARNING_NAMES};
 use harness::{
@@ -7,6 +12,7 @@ use harness::{
     log::{Contradiction, RunnerEvent, RunnerSettings},
 };
 use model::TargetModel;
+use proofs::{Origin, ProofFile, Versions};
 use rules::test::About;
 use serde_json::json;
 
@@ -19,6 +25,10 @@ fn toymin() -> TargetModel<'static> {
 
 /// Writes the log of a run with these reports of an agent, and returns the folder with it.
 fn run_with(name: &str, reports: &[String]) -> PathBuf {
+    run_until(name, reports, true)
+}
+
+fn run_until(name: &str, reports: &[String], is_finished: bool) -> PathBuf {
     let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("breakdown-{name}"));
     let _ = fs::remove_dir_all(&folder);
     let model = toymin();
@@ -28,6 +38,9 @@ fn run_with(name: &str, reports: &[String]) -> PathBuf {
         let report = json!({ "kind": "general", "text": text });
         run.call_json("agent", "report_problem", &report).unwrap();
     }
+    if is_finished {
+        finish(&run, &folder);
+    }
     folder
 }
 
@@ -35,9 +48,17 @@ fn run_with(name: &str, reports: &[String]) -> PathBuf {
 fn breakdown(folder: &PathBuf, arguments: &[&str]) -> (String, bool) {
     let mut command = Command::new(env!("CARGO_BIN_EXE_vb"));
     command.arg("breakdown").args(arguments);
-    let output = command.env("VB_RUNS", folder).output().unwrap();
+    // Its files are in `rules` there.
+    command.current_dir(folder).env("VB_RUNS", folder);
+    let output = command.output().unwrap();
     let text = String::from_utf8(output.stdout).unwrap();
     (text, output.status.success())
+}
+
+/// Ends the run, which writes its files.
+fn finish(run: &Run, folder: &Path) {
+    let versions = Versions::new(run.model(), "toy-isas").unwrap();
+    run.finish(&folder.join("rules"), &versions).unwrap();
 }
 
 /// How somebody can write a name: other capitals, a separator at any place, and right after
@@ -131,7 +152,7 @@ fn a_program_is_named_in_no_part_of_a_breakdown() {
         assert!(groups.iter().any(is_listed), "{name}");
         // Names of rules have no `-`, and are often longer than the program's name.
         let rule = format!("{}_loop", name.replace('-', "_").to_uppercase());
-        let folder = run_with(&format!("everywhere-{name}"), &[]);
+        let folder = run_until(&format!("everywhere-{name}"), &[], false);
         let log = folder.join("run/log.jsonl");
         write_everywhere(&folder, name, &rule);
         let (text, is_done) = breakdown(&folder, &["run"]);
@@ -262,6 +283,7 @@ fn write_everywhere(folder: &std::path::Path, name: &str, rule: &str) {
     ] {
         run.record_runner(event).unwrap();
     }
+    finish(&run, folder);
 }
 
 #[test]
@@ -275,6 +297,8 @@ fn wrong_arguments_give_no_breakdown() {
         &["run", "--hand-written"],
         &["run", "--hand-written", "missing.rules"],
         &["run", "more"],
+        &["run", "--rules"],
+        &["run", "--rules", "rules", "--rules", "rules"],
         &[],
     ] {
         let (text, is_done) = breakdown(&folder, arguments);
@@ -386,4 +410,61 @@ fn a_run_with_a_contradiction_is_printed_with_an_error() {
     }
     let titles = |text: &str| text.matches("\n## ").count();
     assert_eq!(titles(&text), titles(&before));
+}
+
+/// What the command prints with the files in this folder, and its error.
+fn with_files(folder: &Path, rules: &Path) -> (String, String) {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_vb"));
+    command.args(["breakdown", "run", "--rules"]).arg(rules);
+    let output = command.env("VB_RUNS", folder).output().unwrap();
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.success(), !error.contains("Error"), "{error}");
+    (String::from_utf8(output.stdout).unwrap(), error)
+}
+
+const DOES_NOT_COUNT: &str = "the result of this run does not count: its files do not match";
+const NOT_DECIDED: &str = "is not decided yet (Q567)";
+
+/// Q220. `swarm/breakdown.rs` of the runner has the kinds of differences.
+#[test]
+fn a_run_whose_files_do_not_match_its_log_does_not_count() {
+    for (name, rule, is_shown) in [
+        ("origin-plain", "plain", true),
+        ("origin-crc", "crc32", false),
+    ] {
+        let folder = run_until(name, &[], false);
+        let model = toymin();
+        let rules = folder.join("rules");
+        let settings = Settings::new(Duration::from_secs(60));
+        let run = Run::resume(&model, &folder, "run", &rules, settings).unwrap();
+        run.assign("agent", &["`add`".into()]).unwrap();
+        let text = format!("select {rule}\n  (add $a $b)\n  ADD rd=$dst ra=$a rb=$b");
+        run.call_json("agent", "submit_rule", &json!({ "rules": text }))
+            .unwrap();
+        finish(&run, &folder);
+        drop(run);
+        let (text, error) = with_files(&folder, &rules);
+        assert!(!error.contains("Error"), "{error}");
+        assert!(!text.contains("does not count"), "{text}");
+
+        let path = rules.join("toymin/run/toymin.proofs");
+        let written = fs::read_to_string(&path).unwrap();
+        let mut file = ProofFile::read(&written).unwrap();
+        file.entries[0].origin = Origin::HandWritten;
+        fs::write(&path, file.to_string()).unwrap();
+        let (text, error) = with_files(&folder, &rules);
+        assert!(error.contains(DOES_NOT_COUNT), "{error}");
+        assert!(text.contains("**The result of this run does not count,**"));
+        assert_eq!(text.contains("says `hand-written`"), is_shown, "{text}");
+        assert_eq!(text.contains("- (withheld)"), !is_shown, "{text}");
+        assert_eq!(format!("{text}{error}").contains(rule), is_shown);
+        // Everything else is still there.
+        assert!(text.contains("\n## "), "{text}");
+
+        // Open: Q567.
+        fs::remove_file(&path).unwrap();
+        let (text, error) = with_files(&folder, &rules);
+        assert!(error.contains(NOT_DECIDED), "{error}");
+        assert!(text.contains("is not there"), "{text}");
+    }
 }

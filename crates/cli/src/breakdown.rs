@@ -6,15 +6,19 @@
 //! - The runner puts no results of programs in it.
 //! - A text from the log that names an unseen ISA, or any program of the benchmark, is
 //!   withheld. Nobody may know which programs are hidden, so all count.
-use std::{env, path::Path};
+use std::{
+    env,
+    io::{self, ErrorKind},
+    path::Path,
+};
 
 use anyhow::{Error, Result, bail};
 use harness::{
-    default_folder,
+    default_folder, files_of,
     log::{complete, parse},
-    log_of,
+    log_of, proofs_in,
 };
-use runner::breakdown::{self, Options};
+use runner::breakdown::{self, Options, Origins};
 
 use crate::{
     benchmark::names_program,
@@ -22,15 +26,25 @@ use crate::{
     with_model,
 };
 
+/// The folder for the files of all finished runs. In git, so the commands that use it belong
+/// in the main folder of the repository.
+pub const RULES: &str = "rules";
+
 pub fn usage() -> &'static str {
-    "       vb breakdown <run> [--hand-written <file>]"
+    "       vb breakdown <run> [--hand-written <file>] [--rules <folder of the rules of all runs>]"
 }
 
-/// Reads the log of the run in the default folder. Also says whether two answers contradicted
-/// each other in this run, so that its result does not count.
-pub fn breakdown(scope: &Scope, name: &str, hand_written: Option<&str>) -> Result<(String, bool)> {
+/// Reads the log of the run in the default folder, and its files in the folder for all
+/// finished runs. Also says why the result of the run does not count, or why nobody knows
+/// whether it does.
+pub fn breakdown(
+    scope: &Scope,
+    name: &str,
+    hand_written: Option<&str>,
+    finished: &Path,
+) -> Result<(String, Option<String>)> {
     let folder = default_folder().map_err(Error::msg)?;
-    read(scope, &folder, name, hand_written)
+    read(scope, &folder, name, hand_written, finished)
 }
 
 pub fn breakdown_in(
@@ -39,7 +53,7 @@ pub fn breakdown_in(
     name: &str,
     hand_written: Option<&str>,
 ) -> Result<String> {
-    read(scope, folder, name, hand_written).map(|(text, _)| text)
+    read(scope, folder, name, hand_written, Path::new(RULES)).map(|(text, _)| text)
 }
 
 fn read(
@@ -47,7 +61,8 @@ fn read(
     folder: &Path,
     name: &str,
     hand_written: Option<&str>,
-) -> Result<(String, bool)> {
+    finished: &Path,
+) -> Result<(String, Option<String>)> {
     // The name is in the breakdown.
     if !may_show(name)? {
         bail!("the name of the run is about something that a breakdown may not show");
@@ -59,17 +74,25 @@ fn read(
     let whole = complete(log.as_bytes());
     let lines = parse(whole).map_err(showable)?;
     let isa = breakdown::isa(&lines).map_err(showable)?;
-    let options = Options {
-        name,
-        hand_written: hand_written.as_deref(),
-        // The list of programs is part of the tool, and was read above.
-        may_show: &|text| may_show(text).unwrap_or(false),
-    };
+    let proofs = proofs_in(&files_of(finished, isa, name), isa);
+    let rules = read_if_there(scope, &proofs.with_extension("rules"))?;
+    let proofs = read_if_there(scope, &proofs)?;
+    let files = rules.as_deref().zip(proofs.as_deref());
     let text = with_model(isa, |model, _| {
-        breakdown::breakdown(model, &lines, whole.len() < log.len(), &options).map_err(Error::msg)
+        let origins = breakdown::origins(model, name, &lines, files).map_err(Error::msg)?;
+        let options = Options {
+            name,
+            hand_written: hand_written.as_deref(),
+            // The list of programs is part of the tool, and was read above.
+            may_show: &|text| may_show(text).unwrap_or(false),
+            origins: &origins,
+        };
+        let is_cut = whole.len() < log.len();
+        let text = breakdown::breakdown(model, &lines, is_cut, &options).map_err(Error::msg)?;
+        Ok((text, origins))
     });
     // Also the error for an unknown ISA, which quotes the log.
-    let text = text.map_err(|error| match is_protected(&error) {
+    let (text, origins) = text.map_err(|error| match is_protected(&error) {
         true => error,
         false => showable(error.to_string()),
     })?;
@@ -78,7 +101,33 @@ fn read(
     if !may_show(&text)? {
         bail!("the breakdown would have something that it may not show");
     }
-    Ok((text, breakdown::is_contradicted(&lines)))
+    Ok((text, problem(breakdown::is_contradicted(&lines), &origins)))
+}
+
+/// Without names of rules. The breakdown has the details.
+fn problem(is_contradicted: bool, origins: &Origins) -> Option<String> {
+    let does_not_count = "the result of this run does not count";
+    match origins {
+        _ if is_contradicted => Some(format!(
+            "{does_not_count}: two answers about a rule contradict each other"
+        )),
+        Origins::Mismatch(_) => Some(format!("{does_not_count}: its files do not match its log")),
+        Origins::NotDecided(why) => Some(format!(
+            "whether the result of this run counts is not decided yet (Q567): {why}"
+        )),
+        Origins::Same => None,
+    }
+}
+
+/// `None` if there is no such file.
+fn read_if_there(scope: &Scope, file: &Path) -> Result<Option<String>> {
+    match scope.read(file) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) => match error.downcast_ref::<io::Error>().map(io::Error::kind) {
+            Some(ErrorKind::NotFound) => Ok(None),
+            _ => Err(error),
+        },
+    }
 }
 
 /// An error about a log can quote it, so it follows the same rules.
