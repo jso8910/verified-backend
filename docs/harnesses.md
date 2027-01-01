@@ -160,6 +160,8 @@ A rule is named by its name and a number, which is the line of the call that add
 
 **The end:** `Run::finish` proves all rules again, several at once, and writes `rules/ISA/RUN/ISA.rules`. If required entries are missing, `INCOMPLETE.txt` beside it lists them. [The file with the proofs](#the-file-with-the-proofs) is there too.
 
+**The files of the finished runs are in git,** in `rules/`: those of stage 4 on four ISAs, with an LLM (`stage4-ISA`) and with only the search (`stage4-search-ISA`). Their proofs are from the version of the prover that their first line names, so a newer `vb generate` wants them proved again. Today's prover refuses one rule of `stage4-lanai`, `value_sli.2` ([why](decisions.md#starting-and-continuing-an-optimization), Q569).
+
 ##### The file with the proofs
 
 `ISA.proofs` beside the rules is [a file with stored proofs](prover.md#stored-proofs), as `vb prove` writes it. So `vb generate` accepts the folder of a finished run without an option. If required entries are missing, it names them and stops.
@@ -1448,7 +1450,7 @@ On 31 December 2026, 18:17 to 19:07, as [the designer ordered](progress.md#the-f
 
 The comparison with Clang has 34 programs in 21 groups. The benchmark is [only partly representative](decisions.md#test-programs), and good for small loops. The agents saw the results of these programs, so only the hidden half can show how much of the gain is general.
 
-- **No proved rule gave a wrong program:** not in the run, and not in GCC's complete tests with the final rules afterwards. All 5,677 programs that compile give the right result, in the simulator and in QEMU. One program that needs 128-bit floating point (`pr44942` at `-O0`) fails with another message than the one in our list. An older compiler with hand-written rules has the same message, so the list is out of date.
+- **No proved rule gave a wrong program:** not in the run, and not in GCC's complete tests with the final rules afterwards. All 5,677 programs that compile give the right result, in the simulator and in QEMU. One program that needs 128-bit floating point (`pr44942` at `-O0`) fails with another message than the one in our list. An older compiler with hand-written rules has the same message, so the list is out of date. In the file of these tests, `bswap_classic` was in another place than in the log. This changes nothing, because no other rule is for `bswap`.
 - **Accepted:** 21 submissions with 271 new rules, of which one replaced an old rule. The most useful ones were `select` with a zero (0.9% fewer cycles) and rotations with bit fields (0.7%). The largest gain of one program was 27% fewer cycles, in SHA-256.
 - **Not accepted:** 5 submissions were refused and 7 had no gain. The solver did not finish the proofs for division by a constant in 60 seconds. They would have helped little: LLVM already replaces such divisions with multiplications before our rules see them (checked afterwards with the compiler).
 - **Cost:** 6.6 million weighted tokens of 12 million, so about 66 cents, with 43 agents in 48 minutes.
