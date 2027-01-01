@@ -172,9 +172,9 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-Q626 is open: may a rule change a flag that a function must restore? No ISA of today has such a flag, and nothing waits for it.
+No question is open.
 
-Q402 to Q532, Q534 to Q577 and Q579 to Q625 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q627.
+Q402 to Q532, Q534 to Q577 and Q579 to Q626 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q627.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
@@ -1416,6 +1416,7 @@ In the order in which the designer made them, since this work began:
   - Q621 b: [constants that are calculated again](decisions.md#undefined-values). Before answering, the designer heard what "moving" means: the load goes to the use, so it can end up inside a loop.
   - Q622 a: [the search for circles](decisions.md#choosing-by-the-cost-of-whole-expressions). The designer heard that 3,000 steps missed 2 circles in the measurement and 10,000 none.
   - Q623 a, Q624 b, Q625 a: [the rules of the new search on Lanai and ARM](decisions.md#rules-that-change-less)
+- 1 January 2027, recorded at 16:02, passed on by vb-advisor ("yes all good." to "Should I tell vb-build to go with a, so a rule can't change a flag that a function has to restore?"): Q626 a, [flags that a function must restore](decisions.md#details-of-proofs)
 
 ## 5. Merged pull requests
 
