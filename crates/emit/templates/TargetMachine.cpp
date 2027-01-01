@@ -1,6 +1,7 @@
 #include "TargetMachine.h"
 #include "ABI.h"
 #include "MachineFunctionInfo.h"
+#include "Processor.h"
 #include "Rules.h"
 #include "TargetInfo/TargetInfo.h"
 #include "TargetTransformInfo.h"
@@ -241,6 +242,25 @@ public:
   void addIRPasses() override {
     addPass(createAtomicExpandLegacyPass());
     TargetPassConfig::addIRPasses();
+  }
+
+  /// LLVM's TypePromotion: if a calculation with 8 or 16 bits cannot overflow, or if that
+  /// changes nothing, it uses a whole register, and needs no instructions that cut it off.
+  void addCodeGenPrepare() override {
+    if (getOptLevel() != CodeGenOptLevel::None)
+      addPass(createTypePromotionLegacyPass());
+    TargetPassConfig::addCodeGenPrepare();
+  }
+
+  /// LLVM's GlobalMerge: variables that are used together get one address, and the
+  /// instructions add the distances. It merges when LLVM initializes the passes, which is
+  /// before all passes here run, wherever it is added.
+  bool addPreISel() override {
+    if (getOptLevel() != CodeGenOptLevel::None && @ID@::processor::CommonOffset > 0)
+      addPass(createGlobalMergePass(TM, @ID@::processor::CommonOffset,
+                                    /*OnlyOptimizeForSize=*/false,
+                                    /*MergeExternalByDefault=*/true));
+    return false;
   }
 
   std::unique_ptr<CSEConfigBase> getCSEConfig() const override {

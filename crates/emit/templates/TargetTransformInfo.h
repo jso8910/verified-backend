@@ -33,6 +33,13 @@ public:
     return @ID@::processor::AllocatableRegisters;
   }
 
+  /// TypePromotion calculates with numbers up to this size.
+  TypeSize getRegisterBitWidth(TargetTransformInfo::RegisterKind Kind) const override {
+    if (Kind != TargetTransformInfo::RGK_Scalar)
+      return BaseT::getRegisterBitWidth(Kind);
+    return TypeSize::getFixed(@ID@::processor::RegisterBits);
+  }
+
   /// Chooses the loop with the fewest instructions, and only then the one with the
   /// fewest registers. RISC-V's backend has the same order.
   bool isLSRCostLess(const TargetTransformInfo::LSRCost &A,

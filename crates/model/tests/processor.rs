@@ -53,6 +53,50 @@ fn numbers(ranges: &[(i32, i32, u32)]) -> Numbers {
     )
 }
 
+/// The largest offset for everything, which GlobalMerge uses. Only loads and stores of bytes
+/// have less than the others on toyshort, and only those of halfwords on ARM, where additions
+/// reach 256 too, but not 257.
+#[test]
+fn common_offsets() {
+    let of = |processor: Processor| processor.common_offset();
+    let toys = ["toymin", "toyflags", "toymixed", "toyshort"];
+    assert_eq!(toys.map(|name| of(toy(name))), [0x7fff, 0x7fff, 2047, 31]);
+    let riscv = derive((isa_riscv::machine(), isa_riscv::abi::ilp32()));
+    assert_eq!(of(riscv.clone()), 2047);
+    assert_eq!(
+        of(derive((isa_or1k::machine(), isa_or1k::abi::abi()))),
+        0x7fff
+    );
+    assert_eq!(
+        of(derive((isa_lanai::machine(), isa_lanai::abi::abi()))),
+        511
+    );
+    assert_eq!(
+        of(derive((isa_arm::machine(), isa_arm::abi::aapcs32()))),
+        255
+    );
+
+    let changed = |change: fn(&mut Processor)| {
+        let mut processor = riscv.clone();
+        change(&mut processor);
+        processor.common_offset()
+    };
+    // Each access and the addition count.
+    assert_eq!(changed(|p| p.loads[0].offsets = numbers(&[(0, 99, 1)])), 99);
+    assert_eq!(
+        changed(|p| p.stores[2].offsets = numbers(&[(0, 96, 4)])),
+        99
+    );
+    assert_eq!(changed(|p| p.added = numbers(&[(-5, 50, 1)])), 50);
+    // No offset at all, an offset that is never 0, and one that leaves out halfwords.
+    assert_eq!(changed(|p| p.loads[0].offsets = numbers(&[(0, 0, 1)])), 0);
+    assert_eq!(changed(|p| p.added = numbers(&[(1, 50, 1)])), 0);
+    assert_eq!(changed(|p| p.loads[1].offsets = numbers(&[(0, 96, 4)])), 1);
+    // Ranges that only together have all numbers.
+    let parts = |p: &mut Processor| p.added = numbers(&[(0, 9, 1), (8, 20, 4), (10, 15, 1)]);
+    assert_eq!(changed(parts), 16);
+}
+
 /// Checks an ISA whose loads and stores add only constants.
 fn check(
     processor: &Processor,
@@ -74,6 +118,7 @@ fn check(
         added: numbers(added),
         compared: numbers(compared),
         registers,
+        register_bits: 32,
     };
     assert_eq!(*processor, expected);
 }
@@ -155,6 +200,7 @@ fn lanai() {
         added: halves.clone(),
         compared: halves,
         registers: 25,
+        register_bits: 32,
     };
     assert_eq!(processor, expected);
 }
@@ -175,7 +221,7 @@ fn arm7tdmi() {
     ];
     assert_eq!(processor.loads, expected);
     assert_eq!(processor.stores, expected);
-    assert_eq!(processor.registers, 14);
+    assert_eq!((processor.registers, processor.register_bits), (14, 32));
     assert_eq!(processor.added, processor.compared);
     // 8 bits, rotated right by an even number.
     let is_rotated = |value: i32| {

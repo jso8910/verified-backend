@@ -42,6 +42,22 @@ pub struct Processor {
     pub compared: Numbers,
     /// How many registers the allocator may use.
     pub registers: usize,
+    /// How many bits each of them has.
+    pub register_bits: u8,
+}
+
+impl Processor {
+    /// The largest number N so that one instruction can go from a register to everything in
+    /// the N bytes after it: each load and store can add every multiple of its size up to N,
+    /// and an addition every number up to N. LLVM's pass GlobalMerge puts variables together
+    /// up to this size. 0 if the ISA has no such number.
+    pub fn common_offset(&self) -> i32 {
+        let accesses = [&self.loads, &self.stores].into_iter().flat_map(|sizes| {
+            let sizes = [1, 2, 4].into_iter().zip(sizes);
+            sizes.map(|(bytes, addresses)| addresses.offsets.reach(bytes))
+        });
+        accesses.fold(self.added.reach(1), i32::min)
+    }
 }
 
 /// How the instructions with one kind of access calculate their address.
@@ -80,6 +96,25 @@ impl Range {
 impl Numbers {
     pub fn contains(&self, value: i32) -> bool {
         self.0.iter().any(|range| range.contains(value))
+    }
+
+    /// The largest number N so that these numbers have every multiple of `step` from 0 to N.
+    /// 0 if they do not even have 0. `step` is a power of two.
+    fn reach(&self, step: u32) -> i32 {
+        let mut next = 0i32;
+        // Each round goes to the end of a range that has all multiples, or one further.
+        while let Some(range) = self.0.iter().find(|range| range.contains(next)) {
+            let last = match step.is_multiple_of(range.step) {
+                true => range.last - (range.last - next) % step as i32,
+                false => next,
+            };
+            match last.checked_add(step as i32) {
+                Some(after) => next = after,
+                None => return i32::MAX,
+            }
+        }
+        // The next multiple is missing, but those between are none.
+        (next - 1).max(0)
     }
 }
 
@@ -156,6 +191,10 @@ impl Processor {
         let registers = model.machine.isa.registers.iter().copied();
         let allocatable: HashSet<_> = registers.filter(|r| model.is_allocatable(*r)).collect();
         let count = allocatable.len();
+        let widths: BTreeSet<_> = allocatable.iter().map(|register| register.width).collect();
+        let [register_bits] = Vec::from_iter(widths)[..] else {
+            return Err("the allocatable registers do not all have the same width".into());
+        };
         let search = Search {
             context: &context,
             allocatable,
@@ -204,6 +243,7 @@ impl Processor {
             added: added.numbers(),
             compared: compared.numbers(),
             registers: count,
+            register_bits,
         })
     }
 }

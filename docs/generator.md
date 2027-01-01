@@ -46,6 +46,7 @@ Before any rule is applied, LLVM's general passes choose between programs that d
 | `isLegalAddressingMode` | What loads and stores of 1, 2 and 4 bytes can add to a register: which numbers, and which other registers, shifted by how much. A larger type needs an instruction for each part, so the numbers of all parts must be possible. |
 | `isLegalAddImmediate` | The numbers that one instruction can add to a register, also by subtracting the opposite |
 | `isLegalICmpImmediate` | The numbers for which one instruction finds out whether a register is equal to them, so that a conditional branch can use the result. That is a flag that a branch reads, or a register that is 0 only then, if a branch can compare with a register that is always 0. |
+| `getRegisterBitWidth` | The width of a register that the allocator may use |
 | `getNumberOfRegisters` | How many registers the allocator may use. For vectors, it is LLVM's default and not 0, because LLVM's pass VectorCombine would then leave vectors in some C programs, which [are refused](unsupported.md). |
 
 - **The prover's solver checks what an instruction does,** for all registers that the allocator may use. An instruction counts only if its description is complete and it has no other effect than a result, flags or one access. So one that also changes the address does not count.
@@ -57,6 +58,14 @@ Before any rule is applied, LLVM's general passes choose between programs that d
 - **All other wrong answers make slower code, and not wrong code.** So no proof depends on them.
 
 Two choices for loops are the same for every ISA: `isLSRCostLess` prefers fewer instructions, and only then fewer registers. And LLVM's pass LoopTermFold is on. It removes the counter of a loop that also counts something else, such as an address, and compares that with its last value.
+
+Two more passes of LLVM are on from `-O1`, in `TargetMachine.cpp`:
+
+- **GlobalMerge puts variables together that a function uses together.** Then the function needs only one address, and its instructions add the distances. All of them must fit: `common_offset` in `processor.rs` finds the largest size so that each load, store and addition reaches everything in it. That is 2047 bytes on RV32IM, 32767 on OpenRISC, 511 on Lanai, 255 on ARM and 31 on toyshort. An ISA without such offsets merges nothing.
+  - Variables of other files are merged too, and keep their names. Not merged are constants, and variables that another file or a library can replace, or that are marked as `used`. Variables with a section of their own stay in it.
+  - With `-fdata-sections`, the linker can no longer remove a merged variable that nothing uses, because it is now in one section with the others. And merged variables are then in `.data..L_MergedGlobals` and `.bss..L_MergedGlobals.1`. So a linker script that places a variable by the name `.data.NAME` or `.bss.NAME` does not find it, and there is no error. Variables with `__attribute__((section))` keep their section. LLVM's RISC-V backend does the same.
+  - LLVM's switch for measurements is `-enable-global-merge=false`.
+- **TypePromotion calculates with whole registers instead of 8 or 16 bits,** if no overflow can change the result. That saves the instructions that cut a number off. LLVM's switch for measurements is `-disable-type-promotion`.
 
 ### A compiler for trials
 
@@ -90,6 +99,8 @@ All of the generator and its templates. They are tested, not proved. An error wh
 | `cargo test -p emit` | The contents of the tables and descriptions, and errors for what cannot be generated |
 | `cargo test -p model --test processor` | The answers about the processor for all ISAs, against ranges written by hand. `scripts/e2e.sh ISA mc` compares them with what the assembler accepts, just inside and just outside of each limit. |
 | `scripts/e2e.sh ISA mc`, `loops_without_counter` | That a small loop in C has no counter of its own |
+| `scripts/e2e.sh ISA mc`, `merged_variables` | Which variables are merged and which are not, just inside and just outside of the largest size, and programs with them in two files |
+| `scripts/e2e.sh ISA mc`, `promoted_calculations` | That LLVM promotes some functions, and programs with numbers that overflow, have a sign or count |
 | `scripts/e2e.sh ISA mc`, `plain_addresses` | That types which need accesses at many offsets compile, also if LLVM hears that there are no offsets |
 | `cargo test -p cli` | That generating twice changes no file, and how rule files are treated |
 | `scripts/compare-trial.sh OUT` | A compiler for trials gives byte for byte the same assembly as the final one, for sets of rules in another order, with fewer and with more rules, also with a new pseudo-instruction. It refuses wrong libraries. |
