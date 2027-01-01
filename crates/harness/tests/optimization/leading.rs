@@ -11,8 +11,7 @@ use serde_json::{Value, json};
 use super::{
     ADD_SUB, DOUBLE, NAME, RUN, SUB_ADD, Target, XOR_XOR,
     accepting::{accept_and_work, together},
-    base,
-    base::only_start,
+    base::{base, only_start, small_base},
     call, happened, lines, log,
     measuring::{OTHERS, RUNS, Test, finish},
     model, news, note, options, resume, round_ends, settings, show, submit, work,
@@ -34,7 +33,14 @@ pub fn begin_with(
     name: &str,
     settings: Settings,
 ) -> (Optimization<'static>, PathBuf) {
-    let folder = base(name);
+    begin_in(model, small_base(name), settings)
+}
+
+fn begin_in(
+    model: Target,
+    folder: PathBuf,
+    settings: Settings,
+) -> (Optimization<'static>, PathBuf) {
     let run = {
         let _only = only_start();
         let finished = folder.join("rules");
@@ -503,7 +509,7 @@ fn a_long_list_of_rules_is_shortened() {
 #[test]
 fn leading_continues_wherever_it_was_killed() {
     let model = model("toymin");
-    let (run, folder) = begin(model, "killed-leader");
+    let (run, folder) = begin_in(model, base("killed-leader"), settings());
     two_agents(&run);
     let change = json!({ "areas": [{ "name": "shifts", "list": ["(shl _ _)"] }] });
     call(&run, "o", "change_areas", change).unwrap();

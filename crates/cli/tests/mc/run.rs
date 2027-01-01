@@ -861,8 +861,8 @@ pub fn check_without_frame_pointer(isa: &str, model: &TargetModel, tools: &Tools
     run_all(isa, model, tools, "C-without-frame-pointer", &tests);
 }
 
-/// The test of a program in `tests/c`.
-fn own_test(
+/// The test of a program of ours.
+pub fn own_test(
     name: String,
     object: Result<PathBuf, String>,
     expected: &Result<Vec<u8>, String>,

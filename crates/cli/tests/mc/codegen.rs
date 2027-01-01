@@ -210,6 +210,75 @@ fn check_operations(compile: &impl Fn(&[&str], &Path) -> Run, tools: &Tools) {
     assert_clear_error(&run, "G_FCONSTANT");
 }
 
+/// A loop over two arrays counts two addresses at most, and has no counter of its own.
+/// Without the answers about the processor and LoopTermFold, it would have one.
+pub fn check_loop(tools: &Tools) {
+    let source = "int dot(const int *a, const int *b, int n) {\n\
+                  int s = 0;\n\
+                  for (int i = 0; i < n; i++) s += a[i] * b[i];\n\
+                  return s;\n\
+                  }\n";
+    let ir = tools.path("loop.ll");
+    let options = ["-O2", "-S", "-emit-llvm", "-o", ir.to_str().unwrap()];
+    tools
+        .clang(&options, &tools.write("loop.c", source))
+        .succeeded();
+    let run = tools.llc(&["-O2", "-stop-after=codegenprepare", "-o", "-"], &ir);
+    run.succeeded();
+    // The sum, and what else changes in each round.
+    let lines: Vec<_> = run.output.lines().map(str::trim).collect();
+    let text = lines.join("\n");
+    let blocks: Vec<_> = text.split("\n\n").collect();
+    let is_loop = |block: &&&str| block.contains("load i32") && block.contains(" = phi ");
+    let found: Vec<_> = blocks.iter().filter(is_loop).collect();
+    let [block] = found[..] else {
+        panic!("not one loop: {}", run.output);
+    };
+    let count = block.matches(" = phi ").count();
+    assert!((2..=3).contains(&count), "{block}");
+}
+
+/// LLVM relies on it that a register alone is a legal address, also for a type with parts
+/// that no offset reaches. Otherwise these programs stop CodeGenPrepare and
+/// LoopStrengthReduce.
+pub fn check_plain_addresses(tools: &Tools) {
+    let choice = "define void @choice(i1 %c, ptr %p, ptr %q, ptr %to) {
+  %from = select i1 %c, ptr %p, ptr %q
+  %value = load TYPE, ptr %from, align 4
+  store TYPE %value, ptr %to, align 4
+  ret void
+}
+";
+    let copies = "define void @copies(ptr %p, ptr %q, i32 %n) {
+entry:
+  br label %loop
+loop:
+  %i = phi i32 [0, %entry], [%next, %loop]
+  %from = getelementptr TYPE, ptr %p, i32 %i
+  %to = getelementptr TYPE, ptr %q, i32 %i
+  %value = load TYPE, ptr %from, align 4
+  store TYPE %value, ptr %to, align 4
+  %next = add nuw nsw i32 %i, 1
+  %is_last = icmp eq i32 %next, %n
+  br i1 %is_last, label %end, label %loop
+end:
+  ret void
+}
+";
+    let architecture = tools.triple().split('-').next().unwrap();
+    let no_offsets = format!("-{architecture}-test-no-offsets");
+    for (name, source) in [("choice", choice), ("copies", copies)] {
+        // The last words of the vector are 4092 bytes away.
+        for (kind, r#type) in [("vector", "<1024 x i32>"), ("long", "i64")] {
+            let source = source.replace("TYPE", r#type);
+            let file = tools.write(&format!("{name}-{kind}.ll"), &source);
+            tools.llc(&["-O2", "-o", "-"], &file).succeeded();
+            let options = ["-O2", "-o", "-", no_offsets.as_str()];
+            tools.llc(&options, &file).succeeded();
+        }
+    }
+}
+
 /// Checks that nothing unsupported is ignored without a message.
 pub fn check_unsupported(model: &TargetModel, tools: &Tools) {
     let variable = tools.write(
@@ -343,7 +412,7 @@ pub fn check_unsupported(model: &TargetModel, tools: &Tools) {
     }
     let run = compile(&["-g", "-w"], &plain);
     assert!(run.success && run.errors.is_empty(), "{}", run.errors);
-    let unused = tools.write("unused.c", "int f(void) { int x; return 1; }");
+    let unused = tools.write("unused-variable.c", "int f(void) { int x; return 1; }");
     let run = compile(&["-g", "-Werror", "-Wall"], &unused);
     assert_clear_error(&run, "unused variable 'x'");
     // Clang does not warn for LLVM IR, so the backend does.

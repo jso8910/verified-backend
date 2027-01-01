@@ -623,7 +623,7 @@ Chosen by Claude, and open to change.
 
 ### What LLVM asks about the processor
 
-LLVM asks each backend questions about its processor, for example which addresses a load can use. Its general passes choose by the answers, above all for loops, before any rule is applied. The generated compilers give LLVM's default answers, and some are wrong for them.
+LLVM asks each backend questions about its processor, for example which addresses a load can use. Its general passes choose by the answers, above all for loops, before any rule is applied. LLVM's default answers are wrong for some ISAs. **State: built,** as far as the points below do not say otherwise. [Answers about the processor](generator.md#answers-about-the-processor) describes it.
 
 - **The generator works these answers out from the ISA description** (31 December 2026, passed on by vb-advisor: "let's do 2 right now"). Nothing is written by hand for one ISA, and no LLM is needed. The first four are the addresses of loads and stores, the constants of additions and of comparisons, and the number of registers. A plan for the order of instructions (scheduling) follows later.
 - **The answers come from the ISA description and the ABI,** not from the rules of a compiler (Q556, 31 December 2026, passed on by vb-advisor). So they are the same for every set of rules. If a rule is missing for an address that LLVM chooses, the program needs one more instruction.
@@ -631,8 +631,8 @@ LLVM asks each backend questions about its processor, for example which addresse
 - **An instruction counts if its operands can name at least half of the registers that programs may use** (chosen by Claude on 31 December 2026). This matters only for toyshort, whose short instructions cannot name all registers. Otherwise it would have no legal offset at all.
 - **For loops, fewer instructions count first and then fewer registers,** for all ISAs (Q555, same day). Both orders are measured on all four real ISAs. If this one is slower on average than LLVM's default on any of them, the designer hears about it before the merge.
   - **This stays so for all ISAs** (Q560, option a, same day). The designer knows that programs for OpenRISC have 0.4% more bytes at `-Os` than before, and that Lanai needs 0.1% more cycles than with LLVM's order if all its loads count.
-- **An instruction does not count if its description reads a flag for any of its operators** (Q559, option b, same day). The check of the rules does not see that only some of these operators read it. So it accepts such a load or store only after another instruction of the same rule that sets the flag, which costs one more instruction. Of the eight ISAs, only Lanai's answers change. Later, the check learns that the operator decides whether a flag is read (option c), as a strict piece of its own. Then this exception goes away. Not built, both.
-- **LLVM's pass LoopTermFold is switched on for all ISAs** if the benchmark gets faster on average with it, and on none of the four real ISAs slower (Q557, same day). It removes the counter of a loop and compares with the address of the end instead.
+- **An instruction does not count if its description reads a flag for any of its operators** (Q559, option b, same day). The check of the rules does not see that only some of these operators read it. So it accepts such a load or store only after another instruction of the same rule that sets the flag, which costs one more instruction. Of the eight ISAs, only Lanai's answers change. Later, the check learns that the operator decides whether a flag is read (option c), as a strict piece of its own. Then this exception goes away. The exception is built, the better check is not.
+- **LLVM's pass LoopTermFold is switched on for all ISAs** if the benchmark gets faster on average with it, and on none of the four real ISAs slower (Q557, same day). It removes the counter of a loop and compares with the address of the end instead. Built: with it, the benchmark at `-O2` needs fewer cycles on average on each of the four.
 - **It is not in the version of the first real runs.** It is merged after them.
 - The answers and the pass only choose between equivalent programs, so no proof depends on them. But they change the code of every program.
 
@@ -640,7 +640,7 @@ LLVM asks each backend questions about its processor, for example which addresse
 
 Decided on 31 December 2026 (passed on by vb-advisor: "yes" to "Should I tell vb-build to build the first two steps after the current work on LLVM's questions, leave tail calls for later, and measure now how much of our gap comes from LLVM's newer way of picking instructions?"). Before, the steps of LLVM's own backends for RV32IM and ARM were switched off one at a time, to see what each is worth.
 
-- **Merging globals and type promotion are built,** after the answers about the processor. Both are passes of LLVM. The numbers that they need are worked out from the ISA description. Not on main yet.
+- **Merging globals and type promotion are built,** after the answers about the processor. Both are passes of LLVM. The numbers that they need are worked out from the ISA description. Built.
 - **The settings for merging globals** (Q564, option a for all six, 31 December 2026, passed on by vb-advisor):
   - They are merged from `-O1` on, as in LLVM's RISC-V backend.
   - Variables that other files can use are merged too. Constants are not.
@@ -805,7 +805,7 @@ A `rewrite` costs as much as the best instructions for its result, so it needs n
   - **After a limit, the tool gives the cheapest cost of the searches with 1, 2 and 4 rewrites, and calls it an estimate** (Q522.2, option a, on the same day). It cannot repeat the compiler's unfinished first search, because it looks at all constants at once and so counts other steps. A search that reaches a limit in the tool does not count. The compiler can be cheaper than that, and in rare cases dearer. The number only decides whether a rule is worth a proof or gets a warning.
   - Small details, chosen by Claude on 31 December 2026: at the limit of 20 rewrites inside each other, there is no further search, because that search is complete below the limit. The same holds for the largest size of a constant (Q503), which only the tool has. If two ways cost the same, the one that was found first wins. If the tool finds no way for some constants in these searches, the whole expression has no answer, as before.
 - **The warning "it is never used" gets a limit of its own,** 2,000 steps for one rule (Q423.2, 31 December 2026). If it is reached, there is no warning. No entry and no accepted rule changes.
-  - **A faster check comes first, and its steps do not count** (Q565, option a, 31 December 2026, passed on by vb-advisor): up to 10 examples for each better rule, each with at most 2,000 steps. Which rules get a warning stays the same. Near the limit, the text can name one better rule where it named several. Not on main yet.
+  - **A faster check comes first, and its steps do not count** (Q565, option a, 31 December 2026, passed on by vb-advisor): up to 10 examples for each better rule, each with at most 2,000 steps. Which rules get a warning stays the same. Near the limit, the text can name one better rule where it named several.
 - [What was measured](harnesses.md#costs) for these limits.
 
 ### Registers that nobody reads

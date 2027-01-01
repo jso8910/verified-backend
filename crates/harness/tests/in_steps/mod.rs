@@ -72,6 +72,19 @@ fn add_needed(run: &Run) {
     add(run, "a", &[&needed.join("\n")]);
 }
 
+/// What this returns with the first limit that is long enough. Each one is twice as long as the
+/// one before. So a busy computer makes a test slower, and changes no result.
+fn soon<T>(first: Duration, act: impl Fn(Duration) -> Result<T, String>) -> T {
+    let mut limit = first;
+    loop {
+        match act(limit) {
+            Ok(result) => return result,
+            Err(error) => assert!(limit < LIMIT, "{error}"),
+        }
+        limit = LIMIT.min(limit * 2);
+    }
+}
+
 /// The steps that a finished run has stored for each rule, and how it is proved.
 fn stored(model: Target, folder: &Path) -> Vec<(String, Way, Option<String>)> {
     let name = &model.machine.name;
@@ -135,9 +148,9 @@ fn remainders_are_proved_in_steps() {
     let run = start_in_steps(model, &folder, LIMIT);
     add_needed(&run);
     drop(run);
-    // Only this rule gets a short limit. The others need their time on a busy computer.
-    let short = alone(Duration::from_secs(1));
-    let run = Run::resume(model, &folder, RUN, &folder.join("rules"), short).unwrap();
+    // A short limit, because this rule is never proved. The others are, also on a busy computer.
+    let resume = |limit| Run::resume(model, &folder, RUN, &folder.join("rules"), alone(limit));
+    let run = soon(Duration::from_secs(1), resume);
     let used = REMS_PROOF.lines().filter(|line| line.contains("use "));
     let without = used.fold(rems_proof, |proof, line| proof.replace(line, ""));
     let answer = problem(&run, &rems, &without);
@@ -196,9 +209,16 @@ fn an_optimization_starts_with_the_steps_of_its_run() {
     let last = "use division (sub 0 $a) (sub 0 $b)";
     assert!(steps.contains(last), "{steps}");
     *steps = steps.replace(last, "use division $b $a");
-    fs::write(&log, serde_json::to_string(&first).unwrap() + "\n").unwrap();
-    let error = resume(Duration::from_secs(2)).err().unwrap();
-    assert!(error.contains("rems"), "{error}");
+    let wrong = serde_json::to_string(&first).unwrap() + "\n";
+    // The same limit is enough for the right steps, so it is not the reason. If the computer gets
+    // busier in between, the error can be about another rule, and a longer limit decides.
+    soon(Duration::from_secs(2), |limit| {
+        fs::write(&log, &text).unwrap();
+        drop(resume(limit)?);
+        fs::write(&log, &wrong).unwrap();
+        let error = resume(limit).err().expect("the steps are wrong");
+        error.contains("rems").then_some(()).ok_or(error)
+    });
 }
 
 #[test]

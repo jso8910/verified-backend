@@ -47,6 +47,7 @@ pub fn emit(model: &TargetModel, files: &mut Files) -> Result<(), String> {
         template!("TargetLowering.cpp"),
         template!("TargetLowering.h"),
         template!("TargetMachine.h"),
+        template!("TargetTransformInfo.h"),
         template!("Unsupported.cpp"),
         template!("Unsupported.h"),
     ] {

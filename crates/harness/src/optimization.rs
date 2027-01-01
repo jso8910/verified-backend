@@ -145,9 +145,10 @@ pub struct Work<'m> {
     /// The proofs of this program, by submission. This does not follow from the log.
     proofs: BTreeMap<u64, Proofs<'m>>,
     lead: leading::Lead,
-    /// The rules of the submissions that wait because of their costs, with the answers about the
-    /// stack pointer. So nobody asks for these again whenever the accepted rules change. This
-    /// does not follow from the log.
+    /// The rules of the submissions that passed the questions about the stack pointer, with the
+    /// answers. So nobody asks for these again, neither for the proofs nor whenever the accepted
+    /// rules change, and the work list and the proved rules have the same marks. "No answer in
+    /// time" is an answer too. This does not follow from the log.
     marked: BTreeMap<u64, Vec<Marked<'m>>>,
     /// The submissions that a thread works on. This does not follow from the log.
     busy: BTreeMap<u64, Stage>,
@@ -731,28 +732,21 @@ fn check_origins(
     run: &str,
     rules: &[StartRule],
 ) -> Result<(), String> {
-    let mut logs: BTreeMap<Option<&str>, Vec<Line>> = BTreeMap::new();
+    // Each log is only read once: both it and `rules` can have thousands of rules.
+    let mut logs: BTreeMap<Option<&str>, BTreeSet<(u64, String)>> = BTreeMap::new();
     for rule in rules {
         let origin = rule.optimization.as_deref();
-        let lines = match logs.entry(origin) {
-            Entry::Occupied(lines) => lines.into_mut(),
+        let added = match logs.entry(origin) {
+            Entry::Occupied(added) => added.into_mut(),
             Entry::Vacant(place) => {
                 let folder = match origin {
                     Some(name) => folder_in(runs, run, name)?,
                     None => folder_of(runs, run)?,
                 };
-                place.insert(lines_in(&folder)?)
+                place.insert(added_rules(model, &lines_in(&folder)?))
             }
         };
-        let changes = lines.iter().filter_map(|line| match &line.event {
-            Event::Changed(change) if change.call() == rule.line => Some(change.added()),
-            _ => None,
-        });
-        let is_there = |text: &String| {
-            let split = RuleSet::split(model, text);
-            split.is_ok_and(|rules| rules.iter().any(|(text, _)| *text == rule.text))
-        };
-        if !changes.flatten().any(is_there) {
+        if !added.contains(&(rule.line, rule.text.clone())) {
             let origin = origin.map_or(format!("the run {run}"), |name| {
                 format!("the optimization {name}")
             });
@@ -765,6 +759,21 @@ fn check_origins(
         }
     }
     Ok(())
+}
+
+/// The text of each rule that a change in a log added, with the line of its call. A text that
+/// nobody can read has no rules.
+fn added_rules(model: &TargetModel, lines: &[Line]) -> BTreeSet<(u64, String)> {
+    let changes = lines.iter().filter_map(|line| match &line.event {
+        Event::Changed(change) => Some(change),
+        _ => None,
+    });
+    let added = changes.flat_map(|change| {
+        let rules = change.added().iter();
+        let rules = rules.flat_map(|text| RuleSet::split(model, text).unwrap_or_default());
+        rules.map(|(text, _)| (change.call(), text))
+    });
+    added.collect()
 }
 
 /// An optimization, and where the logs and the files of its run are.
@@ -787,6 +796,15 @@ struct Told {
     is_unsure: bool,
     /// What was not possible, for whoever started this.
     problems: Vec<String>,
+    /// None if they could not be read.
+    answers: Option<AnswersOfRun>,
+}
+
+/// See [`Place::answers_of_run`].
+struct AnswersOfRun {
+    /// The whole log that they are from.
+    log: Vec<u8>,
+    answers: Answers,
 }
 
 impl Told {
@@ -806,10 +824,13 @@ impl Place {
     fn tell(&self, model: &TargetModel, names: &[String], new: &[Contradiction]) -> Told {
         let mut told = Told::default();
         let folder = folder_of(&self.runs, &self.run);
-        let of_run = folder.and_then(|folder| lines_in(&folder));
+        let of_run = folder.and_then(|folder| {
+            let log = bytes_in(&folder)?;
+            Ok((lines_of(&folder, &log)?, log))
+        });
         let mut in_proofs = match &of_run {
             // Before that, it has no such file.
-            Ok(lines)
+            Ok((lines, _))
                 if lines
                     .iter()
                     .any(|line| matches!(line.event, Event::Writing { .. })) =>
@@ -819,19 +840,29 @@ impl Place {
             _ => vec![],
         };
         told.of_run.clone_from(&in_proofs);
-        let rules = of_run.and_then(|lines| {
-            let rules = rules_after(model, &lines)?.into_iter();
-            let rules = rules.map(|rule| Ok((without_name(model, &rule.text)?, rule.text)));
-            let rules = rules.collect::<Result<BTreeMap<_, _>, String>>()?;
-            Ok((rules, Answers::of_run(model, &self.run, &lines)?))
+        let rules = of_run.and_then(|(lines, log)| {
+            let rules = rules_after(model, &lines)?;
+            let answers = Answers::read(model, &lines);
+            let same = rules.iter().map(|rule| {
+                let same = match answers.rule(&rule.text) {
+                    Some(read) => vec![hash_without_name(model, read.clone())?],
+                    None => without_name(model, &rule.text)?,
+                };
+                Ok((same, rule.text.clone()))
+            });
+            let same = same.collect::<Result<BTreeMap<_, _>, String>>()?;
+            let answers = answers.about(model, &self.run, &rules)?;
+            Ok((same, AnswersOfRun { log, answers }))
         });
-        let (rules, answers) = match rules {
-            Ok((rules, answers)) => (Some(rules), answers),
+        let (rules, of_run) = match rules {
+            Ok((rules, of_run)) => (Some(rules), Some(of_run)),
             Err(error) => {
                 told.unsure(error);
-                (None, Answers::default())
+                (None, None)
             }
         };
+        let nothing = Answers::default();
+        let answers = of_run.as_ref().map_or(&nothing, |of_run| &of_run.answers);
 
         let mut origins = BTreeMap::<_, Vec<_>>::new();
         for name in names {
@@ -848,7 +879,7 @@ impl Place {
             let known = all.len();
             add_new(
                 &mut all,
-                &answers.contradictions(model, &Answers::read(model, &lines)),
+                &answers.contradictions(model, &answers.read_another(model, &lines)),
             );
             if all.len() > known {
                 let own = origins.entry(name.clone()).or_default();
@@ -919,13 +950,23 @@ impl Place {
                 self.run
             );
         }
+        told.answers = of_run;
         told
     }
 
-    /// What new answers of this optimization are also compared with.
-    fn answers_of_run(&self, model: &TargetModel) -> Result<Answers, String> {
-        let lines = lines_in(&folder_of(&self.runs, &self.run)?)?;
-        Answers::of_run(model, &self.run, &lines)
+    /// What new answers of this optimization are also compared with. `known` are those that
+    /// [`Self::tell`] has read, and count only if the log is still the same.
+    fn answers_of_run(
+        &self,
+        model: &TargetModel,
+        known: Option<AnswersOfRun>,
+    ) -> Result<Answers, String> {
+        let folder = folder_of(&self.runs, &self.run)?;
+        let log = bytes_in(&folder)?;
+        match known {
+            Some(known) if known.log == log => Ok(known.answers),
+            _ => Answers::of_run(model, &self.run, &lines_of(&folder, &log)?),
+        }
     }
 
     /// All optimizations of the run, also those that cannot be read: whoever reads them then
@@ -955,12 +996,13 @@ impl Place {
 /// The same for each rule that differs only in its name. The steps of its proof do not count:
 /// a contradiction is about the rule.
 fn without_name(model: &TargetModel, text: &str) -> Result<Vec<String>, String> {
-    let mut rules = RuleSet::parse(model, text)?.rules;
-    rules.iter_mut().for_each(|rule| rule.name = "same".into());
-    let hashes = rules
-        .iter()
-        .map(|rule| proofs::rule_hash(model, rule, None));
-    hashes.collect()
+    let rules = RuleSet::parse(model, text)?.rules.into_iter();
+    rules.map(|rule| hash_without_name(model, rule)).collect()
+}
+
+fn hash_without_name(model: &TargetModel, mut rule: Rule) -> Result<String, String> {
+    rule.name = "same".into();
+    proofs::rule_hash(model, &rule, None)
 }
 
 /// Adds those that are not there yet.
@@ -1005,10 +1047,19 @@ fn append_new(folder: Result<PathBuf, String>, who: &str, all: &[Contradiction])
 
 /// The lines of a log. Nobody has to stop for this.
 pub fn lines_in(folder: &Path) -> Result<Vec<Line>, String> {
+    lines_of(folder, &bytes_in(folder)?)
+}
+
+/// The whole log in this folder.
+fn bytes_in(folder: &Path) -> Result<Vec<u8>, String> {
     let file = folder.join(log::FILE);
-    let explain = |error: String| format!("{}: {error}", file.display());
-    let bytes = fs::read(&file).map_err(|error| explain(error.to_string()))?;
-    log::parse(log::complete(&bytes)).map_err(explain)
+    fs::read(&file).map_err(|error| format!("{}: {error}", file.display()))
+}
+
+/// The lines of this log, which is from this folder.
+fn lines_of(folder: &Path, log: &[u8]) -> Result<Vec<Line>, String> {
+    let explain = |error| format!("{}: {error}", folder.join(log::FILE).display());
+    log::parse(log::complete(log)).map_err(explain)
 }
 
 /// The rules that an optimization starts with, proved again.
@@ -1070,7 +1121,7 @@ fn start_from<'m>(
         milliseconds: 0,
         event: Event::Optimizes(Box::new(first.clone())),
     };
-    let mut answers = Answers::read(model, lines);
+    let mut answers = others.read_another(model, lines);
     if from.is_some() {
         answers.extend(others.clone());
     }
@@ -1232,6 +1283,18 @@ impl<'m> Optimization<'m> {
         finished: &Path,
         is_continued: bool,
     ) -> Result<Vec<String>, String> {
+        let told = Self::tell_first(model, runs, (run, name), finished, is_continued)?;
+        Ok(told.problems)
+    }
+
+    /// The same, with everything that [`Place::tell`] has found.
+    fn tell_first(
+        model: &TargetModel,
+        runs: &Path,
+        (run, name): (&str, &str),
+        finished: &Path,
+        is_continued: bool,
+    ) -> Result<Told, String> {
         let place = Place {
             runs: runs.into(),
             finished: finished.into(),
@@ -1266,7 +1329,7 @@ impl<'m> Optimization<'m> {
             None if told.is_unsure && !is_continued => {
                 format!("nobody knows whether the prover contradicts itself about a rule of {run}")
             }
-            None => return Ok(told.problems),
+            None => return Ok(told),
         };
         Err(also(why, told.problems))
     }
@@ -1325,8 +1388,8 @@ impl<'m> Optimization<'m> {
     ) -> Result<Self, String> {
         let folder = folder_in(base.runs, base.run, name)?;
         // Opening a log makes the folder, so this must know that there is a run.
-        Self::tell_run(model, base.runs, (base.run, name), base.finished, false)?;
-        let of_run = base.place(name).answers_of_run(model)?;
+        let told = Self::tell_first(model, base.runs, (base.run, name), base.finished, false)?;
+        let of_run = base.place(name).answers_of_run(model, told.answers)?;
         let mut measuring = None;
         let mut notes = vec![];
         let begin = || {
@@ -1369,12 +1432,12 @@ impl<'m> Optimization<'m> {
             finished,
         };
         let place = base.place(name);
-        Self::tell_run(model, runs, (run, name), finished, true)?;
+        let told = Self::tell_first(model, runs, (run, name), finished, true)?;
         let may_continue = |lines: &[Line]| {
             let start = may_continue(lines, isa, (run, name), &options)?;
             check_origins(model, runs, run, &start.rules)?;
             readable(model, lines)?;
-            place.answers_of_run(model)
+            place.answers_of_run(model, told.answers)
         };
         let tell = |new: &[Contradiction]| place.tell(model, &[name.into()], new).problems;
         let (mut opened, unanswered) = Self::open_again_if(
@@ -2803,11 +2866,11 @@ impl<'m> Optimization<'m> {
                 Err(why) => own.has_no_room(call, &to, self.harness.options(), why),
             };
             match (&to, &marked) {
-                (Progress::Waiting { .. }, Some(marked)) => {
-                    state.own.marked.insert(call, marked.clone());
-                }
-                _ => {
+                (Progress::Refused { .. }, _) | (_, None) => {
                     state.own.marked.remove(&call);
+                }
+                (_, Some(marked)) => {
+                    state.own.marked.insert(call, marked.clone());
                 }
             }
             if spent.comparisons > 0 {
@@ -3121,26 +3184,35 @@ impl<'m> Optimization<'m> {
     }
 
     fn prove_submission(&self, call: u64, questions: &mut Questions) -> Result<(), String> {
-        let (submission, proofs) = {
+        let (submission, proofs, marked) = {
             let mut state = self.locked()?;
             if state.own.going_on(call).is_none() {
                 return Ok(());
             }
             let proofs = state.own.proofs.get(&call).cloned();
+            // None after a restart.
+            let marked = state.own.marked.get(&call).cloned();
             if matches!(state.own.submissions[&call].state, Progress::Checked { .. }) {
                 self.moved(&mut state, call, Progress::Proving, questions)?;
             }
-            (state.own.submissions[&call].clone(), proofs)
+            (state.own.submissions[&call].clone(), proofs, marked)
         };
         let new = &submission.new;
         let is_proved_again = matches!(submission.state, Progress::Proved { .. });
+        let ask = || {
+            let marked = self.mark_all(new, &self.steps_of(&submission), questions)?;
+            if let Ok(marked) = &marked {
+                self.locked()?.own.marked.insert(call, marked.clone());
+            }
+            Ok::<_, String>(marked)
+        };
         let (to, proofs) = match proofs {
             // The areas changed during the proofs, so there was another check.
             Some(proofs) => {
                 let rules = proofs.shown.clone();
                 (Progress::Proved { rules }, Some(proofs))
             }
-            None => match self.mark_all(new, &self.steps_of(&submission), questions)? {
+            None => match marked.map_or_else(ask, |marked| Ok(Ok(marked)))? {
                 Err(problems) => (
                     self.not_proved(new, "stack pointer", problems, questions),
                     None,
@@ -3184,8 +3256,13 @@ impl<'m> Optimization<'m> {
             return Ok(());
         }
         let is_proved = proofs.is_some();
-        if let Some(proofs) = proofs {
-            state.own.proofs.insert(call, proofs);
+        match proofs {
+            Some(proofs) => {
+                state.own.proofs.insert(call, proofs);
+            }
+            None => {
+                state.own.marked.remove(&call);
+            }
         }
         let now = (state.own.generation, state.rules.version());
         if is_proved && !is_proved_again && submission.checked_for != Some(now) {
@@ -5013,6 +5090,194 @@ mod tests {
         *run.hook.lock().unwrap() = Some((step, Box::new(act)));
     }
 
+    /// Here, the result of a rule with several instructions can be in `sp`.
+    fn arm() -> &'static TargetModel<'static> {
+        let machine = Box::leak(Box::new(isa_arm::machine()));
+        let abi = Box::leak(Box::new(isa_arm::abi::aapcs32()));
+        Box::leak(Box::new(TargetModel::derive(machine, abi).unwrap()))
+    }
+
+    const SAME: &str = "select same\n  (eq $a $b)\n  CMP_R rn=$a rm=$b\n  \
+                        MOV_I rd=$zero imm=0\n  MOV_I_COND rd=$zero -> $dst imm=1 cond=eq";
+
+    /// The work list and the proof must have the same answer, also if there was none in time.
+    /// Only after a restart nobody knows it any more.
+    #[test]
+    fn the_stack_pointer_is_asked_about_once() {
+        let model = arm();
+        for (name, is_late, is_restarted, count) in [
+            ("optimization-asked-once", false, false, 1),
+            ("optimization-asked-late", true, false, 1),
+            ("optimization-asked-again", false, true, 2),
+        ] {
+            let folder = folder(name);
+            let run = start_on(model, &folder, name, vec![], Settings::new(LIMIT));
+            run.change_areas(vec![area(&["(eq _ _)"])]).unwrap();
+            // The call also does the checks.
+            let arguments = json!({ "rules": SAME, "note": "idea" });
+            run.call_json("a", "submit_change", &arguments).unwrap();
+            let (call, rule) = {
+                let marked = &mut run.locked().unwrap().own.marked;
+                let (call, rules) = marked.iter_mut().next().unwrap();
+                let [rule] = &mut rules[..] else {
+                    panic!("there is one rule");
+                };
+                if is_late {
+                    *rule = Marked::new(run.model, rule.text(), Duration::ZERO).unwrap();
+                }
+                assert_eq!(rule.is_late(), is_late);
+                let found = (*call, rule.rule().clone());
+                if is_restarted {
+                    marked.clear();
+                }
+                found
+            };
+            while run.work().unwrap() {}
+            let own = &run.locked().unwrap().own;
+            assert_eq!(own.shown(call), SubmissionState::Proved, "{name}");
+            let proved = own.proofs[&call].rules[0].marked();
+            assert_eq!(proved.rule(), &rule, "{name}");
+            assert_eq!(own.marked[&call][0].rule(), &rule, "{name}");
+            let lines = lines_in(&folder).unwrap();
+            let questions = lines.iter().filter_map(|line| line.event.questions());
+            let asked: usize = questions.map(|all| all.stack_pointer.len()).sum();
+            assert_eq!(asked, count, "{name}");
+        }
+    }
+
+    /// A log with these events, in the folder of this run or optimization.
+    fn write_log(folder: &Path, events: Vec<Event>) {
+        fs::create_dir_all(folder).unwrap();
+        let lines = events.into_iter().enumerate().map(|(number, event)| {
+            let line = Line {
+                number: number as u64,
+                milliseconds: 0,
+                event,
+            };
+            serde_json::to_string(&line).unwrap() + "\n"
+        });
+        fs::write(folder.join(log::FILE), lines.collect::<String>()).unwrap();
+    }
+
+    /// The change that the call in this line asked for.
+    fn change(call: u64, added: &[&str]) -> Event {
+        let change = json!({ "call": call, "removed": [], "added": added });
+        Event::Changed(serde_json::from_value(change).unwrap())
+    }
+
+    #[test]
+    fn the_first_rule_that_is_from_nowhere_is_refused() {
+        let model = model("toymin");
+        let runs = folder("optimization-origins");
+        let both = [ADD, SUB].join("\n\n");
+        // Nobody can read the last change, and nobody needs it.
+        write_log(
+            &runs.join("run"),
+            vec![change(1, &[&both]), change(7, &[LONG]), change(8, &["?"])],
+        );
+        write_log(&runs.join("run/first"), vec![change(4, &[ADD])]);
+        fs::create_dir_all(runs.join("run/damaged")).unwrap();
+        fs::write(runs.join("run/damaged").join(log::FILE), "damaged\n").unwrap();
+        let rule = |text: &str, line, optimization: Option<&str>| StartRule {
+            text: text.into(),
+            line,
+            optimization: optimization.map(Into::into),
+        };
+        let right = [
+            rule(SUB, 1, None),
+            rule(ADD, 4, Some("first")),
+            rule(LONG, 7, None),
+            rule(ADD, 1, None),
+        ];
+        let check = |others: &[StartRule]| {
+            let rules = [&right[..], others].concat();
+            check_origins(model, &runs, "run", &rules)
+        };
+        assert_eq!(check(&[]), Ok(()));
+        let damaged = rule(ADD, 4, Some("damaged"));
+        for (wrong, place) in [
+            // The rule is in another line, in another log, or nowhere.
+            (rule(ADD, 7, None), "line 8 of the run run,"),
+            (rule(ADD, 4, None), "line 5 of the run run,"),
+            (
+                rule(SUB, 4, Some("first")),
+                "line 5 of the optimization first,",
+            ),
+            (rule("?", 8, None), "line 9 of the run run,"),
+        ] {
+            let error = check(&[wrong.clone(), damaged.clone()]).unwrap_err();
+            let start = format!("this rule is not in {place} where it should be from");
+            assert!(error.starts_with(&start), "{error}");
+            assert!(error.ends_with(&wrong.text), "{error}");
+            let error = check(&[damaged.clone(), wrong]).unwrap_err();
+            assert!(error.contains("damaged"), "{error}");
+            assert!(error.contains(": line 1: "), "{error}");
+        }
+    }
+
+    /// The answers that [`Place::tell`] has read are those of the log, and do not count once the
+    /// log is another one.
+    #[test]
+    fn the_answers_of_the_run_are_those_of_its_log_now() {
+        let model = model("toymin");
+        let runs = folder("optimization-answers-of-run");
+        let place = Place {
+            runs: runs.clone(),
+            finished: runs.join("rules"),
+            run: "run".into(),
+            name: "new".into(),
+        };
+        let asked = |answer: &str| {
+            // So that each answer makes a line of the same length.
+            let milliseconds = if answer == "wrong" { 10 } else { 1 };
+            let proof = json!({
+                "rule": "add", "text": ADD, "answer": answer, "milliseconds": milliseconds,
+                "tested": "",
+            });
+            Event::ProvedAgain(serde_json::from_value(json!({ "proofs": [proof] })).unwrap())
+        };
+        let of_run = |answer: &str| vec![change(0, &[ADD]), asked(answer)];
+        write_log(&runs.join("run"), of_run("proved"));
+        write_log(&runs.join("run/other"), vec![asked("proved")]);
+        let new = |answer: &str| {
+            let folder = runs.join("compared");
+            write_log(&folder, vec![asked(answer)]);
+            Answers::read(model, &lines_in(&folder).unwrap())
+        };
+        let names = ["other".to_owned()];
+        for is_changed in [false, true] {
+            let told = place.tell(model, &names, &[]);
+            assert!(told.problems.is_empty(), "{:?}", told.problems);
+            assert!(told.answers.is_some());
+            if is_changed {
+                let log = runs.join("run").join(log::FILE);
+                let old = fs::read(&log).unwrap();
+                write_log(&runs.join("run"), of_run("wrong"));
+                // Only its bytes say that it is another one.
+                assert_eq!(fs::read(&log).unwrap().len(), old.len());
+            }
+            let fresh = place.answers_of_run(model, None).unwrap();
+            let known = place.answers_of_run(model, told.answers).unwrap();
+            for (answer, count) in [
+                ("proved", usize::from(is_changed)),
+                ("wrong", usize::from(!is_changed)),
+            ] {
+                let all = [&known, &fresh].map(|all| all.contradictions(model, &new(answer)));
+                assert_eq!(all[0].len(), count);
+                assert_eq!(format!("{:?}", all[0]), format!("{:?}", all[1]));
+            }
+        }
+        // Now the other log contradicts the one of the run, which hears of it.
+        let told = place.tell(model, &names, &[]);
+        assert_eq!((told.found.len(), told.of_run.len()), (1, 1));
+        assert!(lines_in(&runs.join("run")).unwrap().len() == 3);
+        // Nothing is known about a log that nobody can read.
+        fs::write(runs.join("run").join(log::FILE), "damaged\n").unwrap();
+        let told = place.tell(model, &names, &[]);
+        assert!(told.is_unsure && told.answers.is_none());
+        assert!(place.answers_of_run(model, None).is_err());
+    }
+
     #[test]
     fn changed_areas_count_during_the_checks_and_the_proofs() {
         let (run, _) = start("optimization-changed-areas");
@@ -5040,51 +5305,55 @@ mod tests {
         assert_eq!(state(&run), SubmissionState::Proved);
     }
 
-    /// Without any time, the answer about the stack pointer names the fact. So both times that
-    /// the question is asked, before and during the proof, it gets the steps, and only their
-    /// author hears about them.
+    /// Without any time, the answer about the stack pointer names the fact. So each time that
+    /// the question is asked, before the proof and after a restart during it, it gets the steps,
+    /// and only their author hears about them.
     #[test]
     fn the_questions_about_the_stack_pointer_use_the_steps() {
         let settings = Settings {
             stack_pointer_limit: Duration::ZERO,
             ..Settings::new(LIMIT)
         };
-        // Here, the result of a rule with several instructions can be in `sp`.
-        let machine = Box::leak(Box::new(isa_arm::machine()));
-        let abi = Box::leak(Box::new(isa_arm::abi::aapcs32()));
-        let model = Box::leak(Box::new(TargetModel::derive(machine, abi).unwrap()));
-        let folder = folder("optimization-sp-steps");
-        let run = start_on(model, &folder, "optimization-sp-steps", vec![], settings);
-        run.change_areas(vec![area(&["(eq _ _)"])]).unwrap();
-        let rule = "select same\n  (eq $a $b)\n  CMP_R rn=$a rm=$b\n  \
-                    MOV_I rd=$zero imm=0\n  MOV_I_COND rd=$zero -> $dst imm=1 cond=eq";
-        let proofs = "proof same\n  fact secret $x\n    (eq $x $x)\n  use secret $a\n";
-        let arguments = json!({ "rules": rule, "note": "idea", "proofs": proofs });
-        run.call_json("a", "submit_change", &arguments).unwrap();
-        while run.work().unwrap() {}
-        let shown = |agent: &str, tool: &str, arguments: Value| {
-            json!(run.call_json(agent, tool, &arguments).unwrap())
-        };
-        let mine = shown("a", "work_list", json!({ "submission": 1 }));
-        assert_eq!(mine["state"], "proved", "{mine}");
-        let text = fs::read_to_string(folder.join("log.jsonl")).unwrap();
-        let mut asked = 0;
-        for line in text.lines() {
-            let line: Line = serde_json::from_str(line).unwrap();
-            if let Event::Optimization(Happened::Moved { questions, .. }) = line.event {
-                for question in questions.stack_pointer {
-                    let open = question.solver.open.unwrap();
-                    assert!(open.contains("the fact `secret`"), "{open}");
-                    asked += 1;
+        let model = arm();
+        for (name, is_restarted) in [
+            ("optimization-sp-steps", false),
+            ("optimization-sp-steps-again", true),
+        ] {
+            let folder = folder(name);
+            let run = start_on(model, &folder, name, vec![], settings.clone());
+            run.change_areas(vec![area(&["(eq _ _)"])]).unwrap();
+            let proofs = "proof same\n  fact secret $x\n    (eq $x $x)\n  use secret $a\n";
+            let arguments = json!({ "rules": SAME, "note": "idea", "proofs": proofs });
+            run.call_json("a", "submit_change", &arguments).unwrap();
+            // The call has done the checks.
+            if is_restarted {
+                run.locked().unwrap().own.marked.clear();
+            }
+            while run.work().unwrap() {}
+            let shown = |agent: &str, tool: &str, arguments: Value| {
+                json!(run.call_json(agent, tool, &arguments).unwrap())
+            };
+            let mine = shown("a", "work_list", json!({ "submission": 1 }));
+            assert_eq!(mine["state"], "proved", "{mine}");
+            let text = fs::read_to_string(folder.join("log.jsonl")).unwrap();
+            let mut asked = 0;
+            for line in text.lines() {
+                let line: Line = serde_json::from_str(line).unwrap();
+                if let Event::Optimization(Happened::Moved { questions, .. }) = line.event {
+                    for question in questions.stack_pointer {
+                        let open = question.solver.open.unwrap();
+                        assert!(open.contains("the fact `secret`"), "{open}");
+                        asked += 1;
+                    }
                 }
             }
+            assert_eq!(asked, if is_restarted { 2 } else { 1 });
+            let answer = mine["results"][0]["stack_pointer"].as_str().unwrap();
+            assert!(answer.contains("secret"), "{mine}");
+            let other = shown("o", "overview", json!({ "agent": "a", "submission": 1 }));
+            assert_eq!(other["results"][0]["stack_pointer"], HIDDEN_STEPS);
+            assert!(!other.to_string().contains("secret"), "{other}");
         }
-        assert_eq!(asked, 2);
-        let answer = mine["results"][0]["stack_pointer"].as_str().unwrap();
-        assert!(answer.contains("secret"), "{mine}");
-        let other = shown("o", "overview", json!({ "agent": "a", "submission": 1 }));
-        assert_eq!(other["results"][0]["stack_pointer"], HIDDEN_STEPS);
-        assert!(!other.to_string().contains("secret"), "{other}");
     }
 
     /// The orchestrator can allow more submissions at once than one agent may have in the
@@ -5440,6 +5709,11 @@ mod tests {
 
     /// The change makes every program better.
     fn measured(run: &Optimization, number: u64, version: u64) {
+        measured_as(run, number, version, [2, 1]);
+    }
+
+    /// With these cycles before and after the change.
+    fn measured_as(run: &Optimization, number: u64, version: u64, cycles: [u64; 2]) {
         let numbers = |cycles| ProgramResult::Numbers {
             cycles,
             instructions: 1,
@@ -5455,7 +5729,7 @@ mod tests {
             programs: vec![ComparedProgram {
                 name: "program".into(),
                 group: Some(0),
-                levels: [[2, 1].map(numbers), [2, 1].map(numbers)],
+                levels: [cycles.map(numbers), cycles.map(numbers)],
             }],
             groups: vec![ComparedGroup {
                 name: "group".into(),
@@ -5682,6 +5956,32 @@ mod tests {
         submit("(add $a $a)", true);
         let far = "(shl $a 30)";
         submit(&format!("(add (add {far} {far}) {far})"), false);
+    }
+
+    /// Q512, also if nothing goes away: here the solver cannot say for which constants the new
+    /// rule applies, so nobody would know the cost of the accepted one any more. The work list
+    /// has no entry for so large patterns, so that it has no question for the solver.
+    #[test]
+    fn a_new_rule_can_hide_the_costs_of_an_accepted_one() {
+        let and = "select and\n  (and $a $b)\n  AND rd=$dst ra=$a rb=$b";
+        let xor = "select xor\n  (xor $a $b)\n  XOR rd=$dst ra=$a rb=$b";
+        let zero = "select zero\n  (and (xor $a $a) #c)\n  XOR rd=$t ra=$a rb=$a\n  \
+                    MOV rd=$dst ra=$t";
+        let combine = "combine same\n  (xor (and (xor $a $a) #c) $b)\n  $b";
+        let rules = [and, xor, zero, combine].map(|text| StartRule {
+            text: text.into(),
+            line: 0,
+            optimization: None,
+        });
+        let name = "optimization-new-rule-hides";
+        let folder = folder(name);
+        let mut run = start_in(&folder, name, rules.into());
+        run.model = model_within("toymin", Duration::ZERO);
+        let new = "select new\n  (and (xor $a $a) #c)\n  if c * 3 == 9\n  \
+                   XOR rd=$dst ra=$a rb=$a";
+        submit_as_first(&run, new, json!([]));
+        let why = why_it_waits_now(&run, 1);
+        assert!(why.contains("`same` is an accepted rule"), "{why}");
     }
 
     /// `LONG` is worthwhile now, but has a question for the orchestrator, and there is no room.
@@ -5914,6 +6214,21 @@ mod tests {
         // `sub` is accepted, so only the old review misses it.
         let why = accept(&run).unwrap().why.unwrap();
         assert!(why.contains("`shl`") && !why.contains("`sub`"), "{why}");
+    }
+
+    /// The same with a new result for the same rules. No program notices the change any more, so
+    /// its costs decide, and `accept` has not looked at them yet.
+    #[test]
+    fn a_new_result_that_nobody_notices_needs_a_look_at_the_costs() {
+        let (run, folder) = start_complete("optimization-accept-unnoticed");
+        at(&run, Step::Described, |run| {
+            measured_as(run, 1, 0, [2, 2]);
+        });
+        let answer = accept_first(&run);
+        assert_eq!(answer["is_accepted"], false, "{answer}");
+        let why = answer["why"].to_string();
+        assert!(why.contains("costs of `rewrite` rules"), "{why}");
+        assert!(!log_of(&folder).contains("\"changed\":{\""));
     }
 
     /// The same between the moment when a thread takes a submission to measure it and the

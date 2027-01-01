@@ -517,7 +517,7 @@ Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-o
 **A submission** goes through these steps. The first one happens during the call, and an agent gets no number if it fails:
 
 1. Read the rules and the note. The submission keeps a copy of the note, and of the rules that it replaces or removes.
-2. Look at the [areas](#areas). A rule of another area that a `combine` rule could need is only refused after the comparison in step 3. Then check the new rules with random inputs, ask about [the stack pointer](#the-question-about-the-stack-pointer), and check the whole set of rules. Only required entries must stay covered, so an agent can leave an optional one open.
+2. Look at the [areas](#areas). A rule of another area that a `combine` rule could need is only refused after the comparison in step 3. Then check the new rules with random inputs, ask about [the stack pointer](#the-question-about-the-stack-pointer), and check the whole set of rules. The question comes only once: step 5 uses the same answer, also if it was "no answer in time". Only after a restart, it is asked again. Only required entries must stay covered, so an agent can leave an optional one open.
 3. Compare the costs of its `combine` rules, [as below](#waiting-because-of-costs). If one is not cheaper, or nobody knows, the submission waits without a proof.
 4. If the areas do not decide it, ask the orchestrator. It is only asked about a submission that passed steps 2 and 3, and each part gets its own answer.
 5. Prove the rules. This happens in the threads of the caller, and never while the state is locked, so agents go on in the meantime.

@@ -11,6 +11,7 @@ mod idioms;
 mod machine_code;
 pub mod names;
 pub mod operands;
+mod processor;
 mod relocations;
 mod rules;
 mod template;
@@ -96,6 +97,7 @@ fn emit_with(
     codegen::emit(model, &mut files)?;
     idioms::emit(model, &mut files)?;
     machine_code::emit(model, machine_number, &mut files)?;
+    processor::emit(model, &mut files)?;
     let directories = files
         .keys()
         .filter_map(|p| p.strip_suffix("/CMakeLists.txt"));
