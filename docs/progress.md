@@ -173,9 +173,9 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-[Q640](questions.md#q640-does-q637-also-hold-for-vb-better-rules) is open: whether Q637 also holds for `vb better-rules`. [Q641](questions.md#q641-a-correction-to-q637-because-one-reason-in-it-was-wrong) is open too: Q637 needs one more condition, because one reason in it was wrong. [The one measurement of the nine runs on the hidden half](decisions.md#test-programs) waits for the designer's own message after the ninth run.
+No question is open. [The one measurement of the nine runs on the hidden half](decisions.md#test-programs) waits for the designer's own message after the ninth run.
 
-Q402 to Q532, Q534 to Q577 and Q579 to Q639 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q642.
+Q402 to Q532, Q534 to Q577 and Q579 to Q641 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q642.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
@@ -1428,6 +1428,9 @@ In the order in which the designer made them, since this work began:
 - 1 January 2027, recorded at 17:48, passed on by vb-advisor ("Qs look good" to "Should I tell vb-build to go with a for Q637, Q638 and all three parts of Q639?"):
   - Q637 a: [a rule with several instructions can count as a replacement](decisions.md#runs-of-the-optimization-harness)
   - Q638 a and Q639 1a, 2a, 3a: [how the nine runs are measured on the hidden half](decisions.md#test-programs). This starts nothing: the measurement, and a second one, need the designer's own message in the coordinator's chat.
+- 1 January 2027, recorded at 17:59, passed on by vb-advisor ("yes good." to "Should I tell vb-build to go with a for both Q640 and Q641?"):
+  - Q641 a, a correction to Q637, and Q640 a: [when a rule counts as a replacement, also in `vb better-rules`](decisions.md#runs-of-the-optimization-harness)
+  - Two measurements without an LLM. vb-advisor measures with a script of its own how much the combining rules and peephole steps of LLVM's own RISC-V backend are worth, also random parts of the rules. Only with the visible programs, and only means. A helper of the coordinator compares our code with LLVM's in the slowest spots, later, when the 5-hour limit has room. Nothing gets built from this. The designer's words: "let's run experiments, comparing different versions of the riscv backend", "I also agree with the other experiments you mentioned", and "can't we just create a simple script to do it and let it run in the background?"
 
 ## 5. Merged pull requests
 
