@@ -1677,6 +1677,19 @@ So this one choice is worth about 4% of the cycles, and the whole run brought 0.
 
 **The stop:** one submission stood in a search for rewrites that lead back to each other from 7:08 on, and everything waited. The coordinator stopped the run at 10:00 and continued it with [a limit for checks](decisions.md#more-details-of-the-optimization-harness) (Q579). The agent gave up before the limit was reached, so no result depends on it.
 
+### Three models compared on RV32IM
+
+Since 1 January 2027, 15:04, as [the designer ordered](progress.md#the-nine-runs-that-compare-three-models): three runs each with Haiku 5.5, Sonnet 5.6 and Opus 5.6, one after the other, each once. All start from the 650 rules of [stage 4](#three-real-isas), with the same version of the tool (`6b259f6`) and the same settings. **Not finished yet,** so nothing is compared here so far.
+
+Changes against the start, as means over the groups of the visible half:
+
+| Run | Cycles `-O2` | Bytes `-Os` | Cycles `-Os` | Bytes `-O2` | Accepted | Rules at the end | Weighted tokens | Cost | Minutes |
+|---|---|---|---|---|---|---|---|---|---|
+| Haiku 1 | -1.71% | -1.44% | -1.69% | -1.31% | 11 of 21 | 763 | 2.68 million | $0.27 | 18 |
+
+- **No proved rule gave a wrong program so far.** After each run, GCC's complete tests run with its final rules, in the simulator and in QEMU. One known program, `pr44942` at `-O0`, still has [another message than our list](#the-first-real-run-rv32im).
+- **Haiku 1:** two submissions brought nearly everything, `select` with a zero in one arm and rotations by a constant. The orchestrator ended the run after two of three rounds, with 78% of the budget left.
+
 ## Experiment: areas or a message board
 
 Which one finds better rules is a question of its own, and worth a section if this project becomes a paper or an article. It is not clear in advance: a board spreads good ideas, but all agents may follow the first one, and separate agents may find more different ones.
