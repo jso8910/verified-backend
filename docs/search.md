@@ -224,6 +224,18 @@ Measured on 30 December 2026 in a release build, with 60 seconds for each proof.
 
 ARM is not measured yet, so its row in the table above is from before too. Besides Lanai's `sext8`, the new rules are for one instruction. Nearly all are for one constant, such as `mul` by 1024 as a shift by 10. The RV32IM and toy rules did not change, except for one constant that the solver chooses for toymixed's `fshl`. The new version alone gave both of these constants, in two runs on different computers.
 
+**What the new rules for one constant cost on Lanai** ([Q477](decisions.md#the-search-inside-a-run)). Measured on 1 January 2027 on a server where 22 to 119 threads were running, with the 766 rules of `rules/lanai/stage4-lanai`, and with the 113 new ones for one constant added. All in one job, three times each and in alternating order. Times are medians of processor time in seconds, with the smallest and largest. Tool and LLVM were release builds.
+
+| | 766 rules | 879 rules |
+|---|---|---|
+| `vb generate`, without proofs | 14.3 (13.3 to 16.1) | 12.3 (11.8 to 18.3) |
+| `vb work-list` | 25.5 (21.7 to 27.5) | 26.9 (24.5 to 27.3) |
+| Building Lanai's part of `llc` and Clang again | 191.6 (190.5 to 192.0) | 178.7 (175.4 to 184.4) |
+| Lanai's library for code generation | 1,979,280 bytes | 2,029,384 bytes (2.5% more) |
+
+- **The times show no difference** that is larger than between two equal calls. Proving the 113 rules again took 70 seconds in one call, and all are right.
+- **On Lanai, 111 of the 113 rules have no effect.** The work list says it: LLVM never makes `clmul` (22), and for `mul`, `mulhu`, `mulhs` and `divu` (89) no rule covers any registers. Only those for `geu` and `gtu` can be used. So this does not show what such rules cost where they are used, as they can be on OpenRISC.
+
 OpenRISC's undecided ones are all for `mul` by a constant, such as `MULI` with `c - 1` and then `ADD`. They take nearly all of its time. The one of toymin is for a symbol, and its reason is that two relocations with the same operator do different things.
 
 ### Hand-written rules that it does not find
