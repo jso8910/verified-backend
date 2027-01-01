@@ -65,7 +65,8 @@ fn an_operator_that_reads_a_flag_needs_a_setter() {
         lanai(),
         &load("(add (add $a $b) 1)", &[SET, &from_sum("\"addc\"")]),
     );
-    fails(lanai(), &load(add, &[SET, &from_sum("\"addc\"")]), "wrong");
+    let one_too_far = load(add, &[SET, &from_sum("\"addc\"")]);
+    fails(lanai(), &one_too_far, "misaligned");
 }
 
 /// The condition allows only `add`, or only numbers of operators that read nothing. But the
@@ -86,10 +87,11 @@ const CONDITIONS: [&str; 14] = [
     "ugt", "ule", "ult", "uge", "ne", "eq", "vc", "vs", "pl", "mi", "ge", "lt", "gt", "le",
 ];
 
+/// The sum if the condition is true, and otherwise `$a`.
 fn add_if(condition: &str) -> String {
-    format!(
-        "select add\n (add $a $b)\n ADD_R_COND rs1=$a rs2=$b rd=$a -> $dst cond=\"{condition}\""
-    )
+    let sum = "ADD_R rs1=$a rs2=$b rd=$t";
+    let choice = format!("SEL rs1=$t rs2=$a rd=$dst cond=\"{condition}\"");
+    format!("select add\n (add $a $b)\n {sum}\n {choice}")
 }
 
 #[test]

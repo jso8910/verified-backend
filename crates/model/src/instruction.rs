@@ -859,9 +859,10 @@ mod tests {
                 assert_eq!(names, expected, "{form}");
             }
             let found = found.iter().filter(|(form, _)| form.contains("_RRM"));
-            let forms = model.syntax.forms.iter();
-            let forms = forms.filter(|form| form.form.name.contains("_RRM"));
-            let forms = forms.filter(|form| !form.form.name.contains("_RRM_SH"));
+            // All others, such as those that shift or use the base alone, never read a flag.
+            let forms = model.syntax.forms.iter().zip(&model.instructions);
+            let forms = forms.filter(|(form, _)| form.form.name.contains("_RRM"));
+            let forms = forms.filter(|(_, facts)| facts.can_read_flag());
             assert_eq!(found.count(), forms.count());
         }
     }
