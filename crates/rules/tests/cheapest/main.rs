@@ -1037,12 +1037,12 @@ fn two_operations_are_in_different_registers() {
         (
             first,
             second,
-            "16 0 32 0 both twice both sub xor average xor",
+            "16 0 0 32 0 both twice both sub xor average xor",
         ),
         (
             second,
             first,
-            "16 0 32 0 both sub xor average both twice xor",
+            "16 0 0 32 0 both sub xor average both twice xor",
         ),
     ] {
         let spread = format!(
