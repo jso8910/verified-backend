@@ -641,7 +641,7 @@ Decided on 31 December 2026 (passed on by vb-advisor: "yes" to "Should I tell vb
   - Variables that other files can use are merged too. Constants are not.
   - Merged variables are only as large as every load, store and addition reaches: 2047 bytes on RV32IM, 32767 on OpenRISC, 511 on Lanai and 255 on ARM.
   - If the loads and stores of an ISA have no such offsets, nothing is merged.
-  - With `-fdata-sections`, they are merged anyway. The linker can then leave out merged variables only together.
+  - With `-fdata-sections`, nothing is merged (option b, changed by the designer on 31 December 2026, passed on by vb-advisor; before: merged anyway). Otherwise a linker script that places a variable by the name `.data.NAME` would no longer find a merged one, without an error. And the linker could leave out merged variables only together. Built.
 - **Tail calls come later.** Until then, `musttail` is refused and all other calls are normal calls.
 - **How much of our distance to Clang comes from GlobalISel is measured now,** by comparing Clang with itself, with and without `-fglobal-isel`.
 

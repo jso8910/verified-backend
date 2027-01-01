@@ -185,6 +185,23 @@ pub fn check_merged(isa: &str, model: &TargetModel, tools: &Tools) {
         assert_eq!(found, is_merged, "{option}");
     }
 
+    // With a section for each variable, a linker script can look for its name.
+    let code = "int a = 1, b = 2;\nint f(void) { return a++ + b++; }\n";
+    let pair = tools.write("data-sections.c", code);
+    let ir = to_ir(tools, &pair, &[]);
+    for with_sections in [false, true] {
+        let option = |option| if with_sections { vec![option] } else { vec![] };
+        let clang = [&["-O2", "-S", "-o", "-"][..], &option("-fdata-sections")].concat();
+        let llc = [&["-O2", "-o", "-"][..], &option("--data-sections")].concat();
+        for run in [tools.clang(&clang, &pair), tools.llc(&llc, &ir)] {
+            run.succeeded();
+            let code = &run.output;
+            assert_eq!(code.contains("_MergedGlobals"), !with_sections, "{code}");
+            let apart = [".data.a", ".data.b"].map(|name| code.contains(name));
+            assert_eq!(apart, [with_sections; 2], "{code}");
+        }
+    }
+
     // Clang refuses thread-local variables, and the backend those in LLVM IR.
     let code = "@a = thread_local global i32 1\n@b = thread_local global i32 2\n\
                 define void @f() {\n  store i32 3, ptr @a\n  store i32 4, ptr @b\n  ret void\n}\n";
