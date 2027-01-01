@@ -556,7 +556,7 @@ Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-o
 
 ##### The limit of a check
 
-**State: built for one run. The designer has not answered Q579 yet,** so all of this is open.
+**State: built** ([decided](decisions.md#harnesses-for-the-llm), Q579).
 
 **What it does.** Some questions of a check are about all rules together: the work list, rewrites that lead back to each other, and the costs. Each question to the solver has a limit, but nobody knows how many there are. Three rewrites of multiplications on Lanai needed more than an hour, and nothing could end them. So together they have a limit in each check, 10 minutes if `--check-seconds` says nothing else. After it:
 
