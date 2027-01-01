@@ -32,14 +32,14 @@ const LONG: Duration = Duration::from_secs(300);
 
 /// Two of the same line are a pair. The first word is a program, and so is a word after `+`.
 const INTEGER: [[&str; 2]; 3] = [
-    ["quokka sums +quoll", "wombat trees"],
-    ["numbat hashes", "bilby paths"],
-    ["dunnart words", "potoroo bits"],
+    ["quokka snorf +quoll", "wombat plimf"],
+    ["numbat grolk", "bilby vrunt"],
+    ["dunnart sklee", "potoroo twamp"],
 ];
 const FLOATING_POINT: [[&str; 2]; 3] = [
-    ["galah waves", "brolga filters"],
-    ["corella roots", "drongo curves"],
-    ["lorikeet fields", "kookaburra angles"],
+    ["galah frizk", "brolga mubble"],
+    ["corella zwint", "drongo plork"],
+    ["lorikeet snib", "kookaburra drux"],
 ];
 /// Which one of each pair is hidden.
 const HIDDEN: [usize; 6] = [0, 1, 1, 0, 0, 1];
@@ -58,15 +58,16 @@ struct Place {
     groups: Vec<Group>,
 }
 
-/// The cycles and the bytes of a program, which are different for all.
-fn numbers(set: usize, index: usize, level: usize) -> [usize; 2] {
+/// The turns and the number of unused instructions of a program, which are different for all.
+fn size(set: usize, index: usize, level: usize) -> [usize; 2] {
     let mixed = (index + 2) * (set + 3) * (level + 5) * 977 % 2003;
-    let runs = 4001 + 2 * mixed;
-    [runs + 3, 4 * (runs + 3 + others(mixed))]
+    [10_007 + 7 * mixed, 300 + mixed * 31 % 691]
 }
 
-fn others(mixed: usize) -> usize {
-    mixed * 31 % 1999
+/// The cycles and the bytes of a program.
+fn numbers(set: usize, index: usize, level: usize) -> [usize; 2] {
+    let [turns, others] = size(set, index, level);
+    [2 * turns + 4, 4 * (6 + others)]
 }
 
 fn names(groups: &[Group], is_hidden: bool) -> String {
@@ -142,8 +143,8 @@ impl Place {
         for (set, name) in ["start", "one", "two", "three"].into_iter().enumerate() {
             for index in 0..hidden.clone().count() {
                 for (number, level) in ["O2", "Os"].into_iter().enumerate() {
-                    let [cycles, bytes] = numbers(set, index, number);
-                    let program = measured::program(cycles - 3, bytes / 4 - cycles, 0);
+                    let [turns, others] = size(set, index, number);
+                    let program = measured::looping(turns as i64, others);
                     self.write(
                         &format!("stand-in/with/add_in_{name}-{index}-{level}"),
                         program,

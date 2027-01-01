@@ -37,6 +37,28 @@ pub fn program(runs: usize, others: usize, status: i64) -> Vec<u8> {
     elf(&items)
 }
 
+/// A program with a loop, which runs 2 instructions for each turn and 4 more. So it can run more
+/// than there is room for. It has 6 instructions, and as many others as in [`program`].
+pub fn looping(turns: i64, others: usize) -> Vec<u8> {
+    let zero = [Number(13), Number(13), Number(13)];
+    let start = [Number(2), Number(13), Number(turns)];
+    let count = [Number(2), Number(2), Number(-1)];
+    let again = [Number(2), Number(13), To("loop")];
+    let set = [Number(1), Number(13), Number(0)];
+    let exit = [Number(1), Number(EXIT.into()), Number(13)];
+    let mut items = vec![
+        Inst("XOR", &zero),
+        Inst("ADDI", &start),
+        Label("loop"),
+        Inst("ADDI", &count),
+        Inst("BNE", &again),
+        Inst("ADDI", &set),
+        Inst("SW", &exit),
+    ];
+    items.extend((0..others).map(|_| Inst("NOP", &[])));
+    elf(&items)
+}
+
 /// A program that never ends.
 pub fn endless() -> Vec<u8> {
     elf(&[Label("start"), Inst("J", &[To("start")])])
