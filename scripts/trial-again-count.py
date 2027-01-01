@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 isa, clang, library, *versions = sys.argv[1:]
 MATURE = {"rv32im": ["--target=riscv32-unknown-elf", "-march=rv32im", "-mabi=ilp32"],
-          "arm7tdmi": ["--target=arm-none-eabi", "-mcpu=arm7tdmi", "-marm", "-mfloat-abi=soft"]}
+          "arm7tdmi": ["--target=armv4t-none-elf", "-mabi=aapcs", "-mcpu=arm7tdmi", "-marm", "-mfloat-abi=soft"]}
 COMMON = ["-std=gnu17", "-ffreestanding", "-fomit-frame-pointer", "-S", "-o", "-", "-Itests/libc/include"]
 SP = r"\(sp\)|\[sp|\(r1\)|\[%?sp|\(%?sp\)"
 

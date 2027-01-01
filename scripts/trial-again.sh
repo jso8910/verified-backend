@@ -6,6 +6,9 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 isa=$1 rules=$2; shift 2
 versions=("${@/%/=$rules}")
+VB_MATURE_BIN=$(dirname "$(command -v clang)")
+export VB_MATURE_BIN
+ls "$VB_MATURE_BIN"/{clang,ld.lld} || exit 1
 cargo build -q -p cli --bin vb || exit 1
 scripts/heavy.sh target/debug/vb compare-compilers "$isa" "${versions[@]}" 2>again.err | cut -c1-300
 code=${PIPESTATUS[0]}
