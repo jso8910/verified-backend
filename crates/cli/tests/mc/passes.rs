@@ -187,6 +187,22 @@ pub fn check_merged(isa: &str, model: &TargetModel, tools: &Tools) {
     assert_clear_error(&run, "thread-local variables are not supported: a");
     assert_clear_error(&run, "thread-local variables are not supported: b");
 
+    // `user` has the address of a block that LLVM removes later.
+    let removed = source("removed_block.ll");
+    for level in ["-O2", "-O1"] {
+        let run = tools.llc(&[level, "-o", "-"], &removed);
+        run.succeeded();
+        let label = "Address taken block that was later removed";
+        assert!(run.output.contains(label), "{}", run.output);
+        let object = tools.path("removed-block.o");
+        let options = [level, "-filetype=obj", "-o", object.to_str().unwrap()];
+        tools.llc(&options, &removed).succeeded();
+        let program = tools.path("removed-block");
+        tools
+            .link(0x10000, &["-e", "user"], &[&object], &program)
+            .succeeded();
+    }
+
     run_programs((isa, model, tools), "merged", &programs);
 }
 
