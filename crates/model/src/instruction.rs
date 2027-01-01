@@ -762,8 +762,10 @@ fn destination(
 mod tests {
     use isa_abi::Abi;
     use isa_spec::{
-        instruction_semantics::{and_expr, field_is, or_expr, zero_extend},
-        isa_specification::Undefined,
+        instruction_semantics::{
+            and_expr, bool_const, derived_value, field_is, or_expr, zero_extend,
+        },
+        isa_specification::{Instruction, Undefined, dv},
         machine::Machine,
     };
 
@@ -839,7 +841,7 @@ mod tests {
     }
 
     #[test]
-    fn only_lanai_has_operators_that_decide_it() {
+    fn only_lanai_has_names_that_decide_it() {
         for (machine, abi) in public() {
             let model = TargetModel::derive(&machine, &abi).unwrap();
             let found = without_flag(&model);
@@ -847,14 +849,20 @@ mod tests {
                 assert_eq!(found, [], "{}", machine.name);
                 continue;
             }
+            println!("{found:?}");
             for (form, names) in &found {
-                assert!(form.contains("_RRM"), "{form}");
-                assert_eq!(names, &["add", "sub", "and", "or", "xor"], "{form}");
+                // The conditions "always" and "never" need no flag either.
+                let expected: &[&str] = match form.contains("_RRM") {
+                    true => &["add", "sub", "and", "or", "xor"],
+                    false => &["t", "f"],
+                };
+                assert_eq!(names, expected, "{form}");
             }
+            let found = found.iter().filter(|(form, _)| form.contains("_RRM"));
             let forms = model.syntax.forms.iter();
             let forms = forms.filter(|form| form.form.name.contains("_RRM"));
             let forms = forms.filter(|form| !form.form.name.contains("_RRM_SH"));
-            assert_eq!(found.len(), forms.count());
+            assert_eq!(found.count(), forms.count());
         }
     }
 
@@ -884,7 +892,16 @@ mod tests {
             register: Box::new(number(carry)),
             width: 1,
         };
-        let is_add = || field_is("bbb", 0, 3);
+        // The form for shifts has no operator.
+        let with_is_add = |store: &mut Instruction| {
+            for form in &mut store.forms {
+                let value = match &*form.name {
+                    "alu" => field_is("bbb", 0, 3),
+                    _ => bool_const(false),
+                };
+                form.derived_values.push(dv("is_add", value));
+            }
+        };
         let changes: [(&str, fn(&mut Effect, Expr, Expr)); 3] = [
             ("guard", |effect, is_add, flag| {
                 let (Effect::WriteMemory { guard, .. } | Effect::WriteRegister { guard, .. }) =
@@ -909,17 +926,19 @@ mod tests {
             let mut machine = usual.clone();
             let mut all = machine.isa.instructions.iter_mut();
             let store = all.find(|i| i.name == "rrm_store").unwrap();
+            with_is_add(store);
             for effect in &mut store.effects {
-                change(effect, is_add(), flag());
+                change(effect, derived_value("is_add"), flag());
             }
             assert_eq!(names(&machine), ["sub", "and", "or", "xor"], "{place}");
         }
         let mut machine = usual.clone();
         let mut all = machine.isa.instructions.iter_mut();
         let store = all.find(|i| i.name == "rrm_store").unwrap();
+        with_is_add(store);
         for form in &mut store.forms {
             form.undefined.push(Undefined {
-                condition: and_expr(is_add(), flag()),
+                condition: and_expr(derived_value("is_add"), flag()),
                 reason: "the flag is set".into(),
             });
         }

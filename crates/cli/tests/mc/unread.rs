@@ -320,7 +320,11 @@ pub fn check_operators(isa: &str, model: &TargetModel, tools: &Tools) {
         let [load] = lines("I_LD_RRM ")[..] else {
             panic!("{rule}: one load is expected:\n{last}");
         };
-        assert_eq!(!load.contains("undef $r_c"), needs_flag, "{rule}: {load}");
+        assert_eq!(
+            !load.contains("undef $r_sr_c"),
+            needs_flag,
+            "{rule}: {load}"
+        );
         let setters: Vec<_> = ["I_SUBS_R ", "I_ADDS_R "].map(lines).concat();
         assert_eq!(
             setters.len(),
@@ -329,7 +333,7 @@ pub fn check_operators(isa: &str, model: &TargetModel, tools: &Tools) {
         );
         for (found, expected) in setters.iter().zip(setter) {
             assert!(found.contains(expected), "{rule}: {found}");
-            assert!(!found.contains("dead $r_c"), "{rule}: {found}");
+            assert!(found.contains("implicit-def $r_sr_c"), "{rule}: {found}");
         }
 
         let name = format!("{rule}-run.ll");

@@ -185,6 +185,145 @@ struct Usable<'m> {
     written: Vec<usize>,
 }
 
+impl Processor {
+    /// The largest number N so that one instruction can go from a register to everything in
+    /// the N bytes after it: each load and store can add every multiple of its size up to N,
+    /// and an addition every number up to N. LLVM's pass GlobalMerge puts variables together
+    /// up to this size. 0 if the ISA has no such number.
+    pub fn common_offset(&self) -> i32 {
+        let accesses = [&self.loads, &self.stores].into_iter().flat_map(|sizes| {
+            let sizes = [1, 2, 4].into_iter().zip(sizes);
+            sizes.map(|(bytes, addresses)| addresses.offsets.reach(bytes))
+        });
+        accesses.fold(self.added.reach(1), i32::min)
+    }
+}
+
+/// How the instructions with one kind of access calculate their address.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Addresses {
+    /// What they can add to a register.
+    pub offsets: Numbers,
+    /// Whether the offset alone can be the address, because the register can be one that
+    /// is always 0.
+    pub absolute: bool,
+    /// Bit N: they can add another register, shifted left by N, without an offset.
+    pub shifts: u32,
+    /// The same for subtracting it.
+    pub subtracted_shifts: u32,
+}
+
+/// Signed 32-bit numbers, in ascending order.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Numbers(pub Vec<Range>);
+
+/// `first`, `first + step` and so on up to `last`. The step of a single number is 1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Range {
+    pub first: i32,
+    pub last: i32,
+    pub step: u32,
+}
+
+impl Range {
+    fn contains(&self, value: i32) -> bool {
+        (self.first..=self.last).contains(&value)
+            && value.abs_diff(self.first).is_multiple_of(self.step)
+    }
+}
+
+impl Numbers {
+    pub fn contains(&self, value: i32) -> bool {
+        self.0.iter().any(|range| range.contains(value))
+    }
+
+    /// The largest number N so that these numbers have every multiple of `step` from 0 to N.
+    /// 0 if they do not even have 0. `step` is a power of two.
+    fn reach(&self, step: u32) -> i32 {
+        let mut next = 0i32;
+        // Each round goes to the end of a range that has all multiples, or one further.
+        while let Some(range) = self.0.iter().find(|range| range.contains(next)) {
+            let last = match step.is_multiple_of(range.step) {
+                true => range.last - (range.last - next) % step as i32,
+                false => next,
+            };
+            match last.checked_add(step as i32) {
+                Some(after) => next = after,
+                None => return i32::MAX,
+            }
+        }
+        // The next multiple is missing, but those between are none.
+        (next - 1).max(0)
+    }
+}
+
+/// Collects [`Numbers`].
+#[derive(Default)]
+struct Found {
+    listed: BTreeSet<i32>,
+    /// Of operands with too many values for a list.
+    ranges: Vec<Range>,
+}
+
+impl Found {
+    fn numbers(self) -> Numbers {
+        let mut result = self.ranges;
+        let covered = |ranges: &[Range], value| ranges.iter().any(|r| r.contains(value));
+        let listed = self.listed.into_iter();
+        let listed: Vec<_> = listed.filter(|value| !covered(&result, *value)).collect();
+        let mut rest = &listed[..];
+        while let [first, others @ ..] = rest {
+            let step = others.first().map_or(1, |second| second.abs_diff(*first));
+            let same = rest.windows(2).take_while(|w| w[1].abs_diff(w[0]) == step);
+            let count = same.count();
+            result.push(Range {
+                first: *first,
+                last: rest[count],
+                step,
+            });
+            rest = &rest[count + 1..];
+        }
+        result.sort_by_key(|range| (range.first, range.last));
+        result.dedup();
+        Numbers(result)
+    }
+}
+
+/// What the instructions with one kind of access have.
+#[derive(Default)]
+struct Access {
+    offsets: Found,
+    /// Of each instruction with offsets.
+    absolute: Vec<bool>,
+    shifts: u32,
+    subtracted_shifts: u32,
+}
+
+impl Access {
+    fn addresses(self) -> Addresses {
+        Addresses {
+            offsets: self.offsets.numbers(),
+            absolute: !self.absolute.is_empty() && self.absolute.iter().all(|is| *is),
+            shifts: self.shifts,
+            subtracted_shifts: self.subtracted_shifts,
+        }
+    }
+}
+
+struct Search<'a> {
+    context: &'a Context<'a>,
+    allocatable: HashSet<ArchitecturalRegister>,
+    zero: Option<ArchitecturalRegister>,
+}
+
+/// An instruction that an address or a calculation with any registers can use.
+struct Usable<'m> {
+    facts: &'m InstructionModel,
+    /// Register operands that it reads, and those that it writes.
+    read: Vec<usize>,
+    written: Vec<usize>,
+}
+
 impl Usable<'_> {
     /// Whether the instruction reads no flag with these raw operand values. What is in a
     /// flag is not known where LLVM chooses an address.
@@ -444,9 +583,8 @@ impl Search<'_> {
         let numeric = self.context.operands_in(&address).into_iter();
         let numeric: Vec<_> = numeric.filter(|i| form.registers[*i].is_empty()).collect();
         for chosen in choices(syntax, &numeric) {
-            if !usable.reads_no_flag(syntax, &chosen) {
-                continue;
-            }
+            // With an operator that adds a flag, the address is none of those below for every
+            // value of the flag, so it does not count.
             let Some(form) = form.with_operands(&chosen)? else {
                 continue;
             };

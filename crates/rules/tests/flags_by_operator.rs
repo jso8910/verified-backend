@@ -45,7 +45,7 @@ fn operators_that_read_no_flag_need_no_setter() {
 
 #[test]
 fn an_operator_that_reads_a_flag_needs_a_setter() {
-    let reason = "it reads c by itself: c has no known value";
+    let reason = "it reads `sr_c` by itself: `sr_c` has no known value";
     let add = "(add $a $b)";
     for operator in ["\"addc\"", "\"subb\""] {
         let read = from_sum(operator);
@@ -77,7 +77,7 @@ fn an_operator_from_the_pattern_is_not_fixed() {
             "select load\n (load32 (add (add $a $b) #c))\n if {condition}\n {}",
             from_sum("c")
         );
-        fails(lanai(), &rule, "it reads c by itself");
+        fails(lanai(), &rule, "it reads `sr_c` by itself");
     }
 }
 
@@ -151,13 +151,13 @@ fn marks_for_the_compiler_follow_the_operator() {
     };
     for operator in ["\"addc\"", "\"subb\""] {
         let (unread, never_read, is_pseudo) = marks(operator);
-        assert!(!unread.split(' ').any(|name| name == "c"), "{unread}");
+        assert!(!unread.split(' ').any(|name| name == "sr_c"), "{unread}");
         assert_eq!(unread.split(' ').count(), 3, "{unread}");
         assert_eq!(never_read, ["", ""]);
         assert!(is_pseudo, "the flag is passed on");
     }
     let (unread, never_read, is_pseudo) = marks("\"add\"");
     assert_eq!(unread.split(' ').count(), 4, "{unread}");
-    assert_eq!(never_read, ["", "c"]);
+    assert_eq!(never_read, ["", "sr_c"]);
     assert!(!is_pseudo);
 }
