@@ -1,10 +1,14 @@
 //! Finds instructions, and shows what they do.
-use std::{collections::BTreeSet, fmt::Display, sync::OnceLock};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Display,
+    sync::OnceLock,
+};
 
 use isa_spec::syntax::OperandKind;
 use model::{
     TargetModel, Write,
-    meaning::{Meaning, NOTATION, meaning},
+    meaning::{Meaning, NOTATION, meanings},
 };
 use rules::{
     operation::{Binary, Comparison, Operation, Unary},
@@ -39,14 +43,13 @@ impl<'m> Catalog<'m> {
 
     fn meanings(&self) -> &[Meaning] {
         self.meanings.get_or_init(|| {
-            let forms = 0..self.model.syntax.forms.len();
-            let show = |form| {
-                meaning(self.model, form).unwrap_or_else(|error| Meaning {
+            let show = |meaning: Result<_, String>| {
+                meaning.unwrap_or_else(|error| Meaning {
                     missing: vec![format!("everything: {error}")],
                     ..Meaning::default()
                 })
             };
-            forms.map(show).collect()
+            meanings(self.model).into_iter().map(show).collect()
         })
     }
 
@@ -126,8 +129,25 @@ impl<'m> Catalog<'m> {
             .map_err(|name| fill_known(text("no instruction to go on"), &[("name", &name)]))?;
         found.drain(..seen);
         let mut others: Vec<_> = found.iter().map(|form| self.name(*form).clone()).collect();
-        let left = characters.saturating_sub(shown_length(&others));
-        let instructions = first_part(found.into_iter().take(count).map(details), left);
+        // The conditions count like the names, also if only instructions that do not fit need them.
+        let conditions = |forms: &[usize]| -> Vec<String> {
+            let all = forms.iter().flat_map(|form| &meanings[*form].conditions);
+            // A name stands for the same condition in all forms.
+            let all: BTreeMap<_, _> = all.collect();
+            let explained = all.into_iter().map(|(name, condition)| {
+                let values: [(&str, &dyn Display); 2] = [("name", name), ("condition", condition)];
+                fill_known(text("named condition"), &values)
+            });
+            explained.collect()
+        };
+        found.truncate(count);
+        let used = match conditions(&found) {
+            all if all.is_empty() => 0,
+            all => shown_length(&all),
+        };
+        let left = characters.saturating_sub(shown_length(&others) + used);
+        let instructions = first_part(found.iter().copied().map(details), left);
+        let conditions = conditions(&found[..instructions.len()]);
         others.drain(..instructions.len());
         let last = instructions.last().filter(|_| !others.is_empty());
         let note = last.map(|last| {
@@ -150,6 +170,7 @@ impl<'m> Catalog<'m> {
                 true => NOTATION,
                 false => NOTHING,
             },
+            conditions,
             instructions,
             others,
             note,
@@ -238,4 +259,58 @@ fn kind(kind: &OperandKind) -> OperandType {
 fn sorted(mut kinds: Vec<OperandType>) -> Vec<OperandType> {
     kinds.sort();
     kinds
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// On ARM, the conditions and the names of shifts were half of the characters (Q566).
+    #[test]
+    fn explains_a_long_condition_once() {
+        let (machine, abi) = (isa_arm::machine(), isa_arm::abi::aapcs32());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let catalog = Catalog::new(&model);
+        let find = |name: &str, most| {
+            let wanted = FindInstructionsArguments {
+                name: Some(name.into()),
+                ..FindInstructionsArguments::default()
+            };
+            catalog.find(&wanted, &[], most).unwrap()
+        };
+        let most = 10_000;
+        let found = find("ADD", (1_000, most));
+        let uses = |found: &FoundInstructions| {
+            let effects = found.instructions.iter().flat_map(|one| &one.effects);
+            effects
+                .filter(|effect| effect.starts_with("if cond"))
+                .count()
+        };
+        assert!(uses(&found) > 1);
+        let [condition] = &found.conditions[..] else {
+            panic!("{:?}", found.conditions);
+        };
+        assert!(condition.contains("`cond`") && condition.contains("`select(cond == 0, cpsr_z,"));
+        let meanings = shown_length(&found.instructions);
+        let text = serde_json::to_string(&found.instructions).unwrap();
+        assert!(!text.contains("select(cond"));
+        // The limit counts the condition too, but not the brackets and commas of the list.
+        let punctuation = found.instructions.len() + 1;
+        let all_names: Vec<_> = {
+            let shown = found.instructions.iter().map(|one| &one.name);
+            shown.chain(&found.others).collect()
+        };
+        let used = shown_length(&all_names) + shown_length(&found.conditions) + meanings;
+        assert!(used - punctuation <= most, "{used}");
+
+        // Nobody reads about a condition that no shown instruction has.
+        let found = find("ADD_R", (1, most));
+        assert_eq!((uses(&found), &found.conditions), (0, &vec![]));
+        assert!(
+            serde_json::to_value(&found)
+                .unwrap()
+                .get("conditions")
+                .is_none()
+        );
+    }
 }

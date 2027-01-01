@@ -588,6 +588,9 @@ pub struct FoundInstructions {
     pub words: Option<String>,
     /// What the words and signs of the effects mean, or what to do if nothing fits.
     pub notation: &'static str,
+    /// Long conditions of these instructions, for which the effects only have a name.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub conditions: Vec<String>,
     /// The first ones, those that rules can use before the others.
     pub instructions: Vec<InstructionDetails>,
     /// Only the names of all others. They are never cut.

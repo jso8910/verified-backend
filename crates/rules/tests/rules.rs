@@ -1,6 +1,8 @@
 //! Good rules pass and wrong ones are refused, with the reason. The random tester
 //! and the prover must agree about all of them.
 mod common;
+#[path = "../../../tests/shown_names.rs"]
+mod shown_names;
 
 use std::{
     cmp::Reverse,
@@ -34,6 +36,7 @@ use rules::{
     test::{About, Case, Chosen, Failure, Placement, assign, test},
     work_list::{Entry, NoList, State as Coverage, Warning, WorkList, cycles},
 };
+use shown_names::shown_names;
 
 use common::{
     LIMIT, RUNS, Target, Toy, both, check, fails, instruction, marked, passes, toyflags, toymin,
@@ -2275,8 +2278,12 @@ fn check_operands(model: &TargetModel) -> usize {
                 assert!(!text.contains('@'), "{name}: {text}");
                 let shown = shown_names(text);
                 // All of them would take minutes.
-                for (written, value) in [shown[0], shown[shown.len() / 2], shown[shown.len() - 1]] {
-                    let known = names.iter().find(|(number, _)| number.to_string() == value);
+                for (written, value) in
+                    [&shown[0], &shown[shown.len() / 2], &shown[shown.len() - 1]]
+                {
+                    let known = names
+                        .iter()
+                        .find(|(number, _)| i64::from(*number) == *value);
                     assert_eq!(
                         known.unwrap().1,
                         written.trim_matches('"'),
@@ -2285,7 +2292,7 @@ fn check_operands(model: &TargetModel) -> usize {
                     assert!(!is_refused(index, written), "{name}: {text}: {written}");
                 }
                 let is_shown =
-                    |value: &u32| shown.iter().any(|(_, known)| *known == value.to_string());
+                    |value: &u32| shown.iter().any(|(_, known)| *known == i64::from(*value));
                 if let Some((_, other)) = names.iter().find(|(value, _)| !is_shown(value)) {
                     assert!(
                         is_refused(index, &format!("\"{other}\"")),
@@ -2320,12 +2327,6 @@ fn check_operands(model: &TargetModel) -> usize {
 }
 
 /// The names in `cond: one of eq (0), ne (1)`, with their numbers.
-fn shown_names(text: &str) -> Vec<(&str, &str)> {
-    let (_, names) = text.split_once(": one of ").unwrap();
-    let names = names.strip_suffix(')').unwrap().split("), ");
-    names.map(|name| name.rsplit_once(" (").unwrap()).collect()
-}
-
 /// Whether a rule cannot use this value for an operand. All other errors come from the
 /// rest of the rule. `texts` has the shown operands of each form.
 fn refused(
@@ -2414,7 +2415,7 @@ fn written(
             }
             _ if is_register => format!("$out{form}_{index}"),
             _ if label == Some(index) => "@s".into(),
-            _ if let OperandKind::Names(_) = kind => shown_names(&texts[form][index])[0].0.into(),
+            _ if let OperandKind::Names(_) = kind => shown_names(&texts[form][index])[0].0.clone(),
             _ => {
                 let raw = 0..1u64 << operand.bits.len();
                 let mut values = raw.filter_map(|raw| operand.decode(raw).ok());
