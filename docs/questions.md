@@ -6,18 +6,15 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-The next question is Q594.
+The next question is Q595.
 
-**Q593: which copies count for the new order of rules?** Since Q591, a rule that overwrites more of its operands is worse. The normal case is clear: `rd=$a -> $dst` overwrites `$a`, and LLVM copies it first if the program still needs it. In three rare cases, the copy is always necessary:
+**Q594: does an optimization read the logs of all others before it writes its final rules?** It is about a rare case. Optimization B starts with the rules of optimization A. Later, A continues, and the prover contradicts itself about a rule that only A and B have, not the run. B has no files yet, so [Q577](decisions.md#starting-and-continuing-an-optimization) marks nothing for B. At its end, B reads only its own log and the log of the run (Q475). Today's prover proves each rule again first. If it says "proved" this time, B writes the rule as proved, although A's log says that the prover contradicts itself about it.
 
-1. The rule is one pseudo-instruction, LLVM does not know that the operand and the result share a register, and our own code makes the copy.
-2. The result is in a fixed register: `$a -> r5`.
-3. The instruction overwrites a fixed register that the rule also reads, such as `rd=sp -> $dst`. This is no operand `$x` of the rule.
+- a) Before it writes, it reads the logs of all optimizations of the run. If one has a contradiction about a rule that would be written, or cannot be read, it refuses. A start already does the same for the rules of the run (Q483, Q484).
+- b) It reads only its own log and that of the run, as `--continue` does today. The documents name the gap.
 
-- a) All three count, one for each old value.
-- b) 1 and 2 count, and 3 does not, because the decision speaks of operands.
-- c) Only operands count that LLVM itself may have to copy, so none of the three.
+**Recommended:** a, by the writer and the coordinator. It only refuses more, and costs one reading of the logs. A damaged log of another optimization then blocks the final files until somebody repairs or moves it, as with Q484.
 
-**Recommended:** a. The reason for Q591 is that a copy costs a cycle, and the cycles of a rule do not include these copies (the writer read this in `Rule::cost_with`, and the coordinator read only its beginning). With b or c, a rule that always copies can look better than one that only sometimes does. The writer counted: none of the 4,917 rules of stage 4 has one of the three cases. Of the hand-written rules, only `select_product` on ARM has one (the first). So the answer mostly matters for later rules.
+**Source:** read in the code by both (`tell_first` and `Place::tell` in `crates/harness/src/optimization.rs`), not tried.
 
-**Waits:** the merge of the new order, and with it the new search on Lanai and ARM, from about the afternoon of 1 January. The writer builds a until then, and another answer is a small change.
+**Waits:** the merge of the final rules ([Q573 to Q577](decisions.md#starting-and-continuing-an-optimization)), probably from the evening of 1 January. The writer builds everything else first.
