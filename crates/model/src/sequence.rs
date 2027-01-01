@@ -25,8 +25,8 @@ use isa_spec::{
     claim::{Answer, Claim, ClaimError, Defined, Definition, Example, Reason, Unknown},
     evaluator::{EvalError, ReadState, evaluate_with_endianness},
     instruction_semantics::{
-        Effect, Expr, bool_const, concat, constant, equal, extract, read_memory, read_register,
-        sub, unsigned_less_than,
+        Effect, Expr, RegisterValue, bool_const, concat, constant, equal, extract, read_memory,
+        read_register, sub, unsigned_less_than,
     },
     isa_specification::ArchitecturalRegister,
     semantic_matching::BitWord,
@@ -112,6 +112,7 @@ impl<'a> Semantics<'a> {
             names: HashMap::new(),
             possible: bool_const(true),
             register_writes: vec![],
+            unknown_writes: vec![],
             memory_writes: vec![],
             memory_reads: vec![],
             requirements: vec![],
@@ -1105,6 +1106,22 @@ pub struct RegisterWrite {
     is_placed: bool,
 }
 
+/// A value that an instruction can leave in a register without anybody knowing it. The
+/// [write](RegisterWrite) has it too, and everything after it. See
+/// [`RegisterValue`](isa_spec::instruction_semantics::RegisterValue).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnknownWrite {
+    /// Position in the sequence.
+    pub instruction: usize,
+    /// The register gets this value if this one-bit expression is 1. Otherwise the value
+    /// means nothing.
+    pub condition: Expr,
+    /// The register's number.
+    pub register: Expr,
+    /// Reads a register that no ISA has. Each one that an instruction leaves is another.
+    pub value: Expr,
+}
+
 /// A store, wherever it goes. Stores to the stack are like all others.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MemoryWrite {
@@ -1199,6 +1216,7 @@ pub struct Sequence<'s> {
     possible: Expr,
     /// In the order in which they happen.
     register_writes: Vec<RegisterWrite>,
+    unknown_writes: Vec<UnknownWrite>,
     memory_writes: Vec<MemoryWrite>,
     memory_reads: Vec<MemoryRead>,
     requirements: Vec<Requirement>,
@@ -1234,6 +1252,12 @@ impl Sequence<'_> {
             ..write
         });
         writes.collect()
+    }
+
+    /// Every value that an instruction can leave unknown. A claim about the sequence holds
+    /// whatever these are, and an example against one needs them to run it.
+    pub fn unknown_writes(&self) -> &[UnknownWrite] {
+        &self.unknown_writes
     }
 
     /// Every write to memory, in the order in which they happen.
@@ -1389,6 +1413,16 @@ impl Sequence<'_> {
             (*kind == OperandKind::Register).then_some(&registers[..])
         };
         check_widths(context, operands_named, &effects, &reads).map_err(|e| at(&e))?;
+        let pc = number(context.machine.isa.pc);
+        let leaves_pc_unknown = |effect: &Effect| match effect {
+            Effect::WriteRegister {
+                register, value, ..
+            } => value.known().is_none() && !is_bool(&same_number(register, &pc), false),
+            Effect::WriteMemory { .. } => false,
+        };
+        if effects.iter().any(leaves_pc_unknown) {
+            return Err(at("it can jump to an address that nobody knows"));
+        }
 
         self.given.get_or_insert(self.definitions.len());
         self.require_that_the_last_one_continues();
@@ -1420,7 +1454,7 @@ impl Sequence<'_> {
                 accesses.push(read);
             }
         }
-        let (mut registers, mut memory) = (vec![], vec![]);
+        let (mut registers, mut memory, mut unknown) = (vec![], vec![], vec![]);
         for effect in &effects {
             let mut part = |expr: &Expr| {
                 let part = self.insert(expr, &operands);
@@ -1434,13 +1468,34 @@ impl Sequence<'_> {
             match effect {
                 Effect::WriteRegister {
                     register, value, ..
-                } => registers.push(RegisterWrite {
-                    instruction,
-                    condition,
-                    register: part(register),
-                    value: part(value),
-                    is_placed: false,
-                }),
+                } => {
+                    let register = part(register);
+                    let value = match value.map(part) {
+                        RegisterValue::Known(value) => value,
+                        RegisterValue::KnownIf {
+                            condition: is_known,
+                            value,
+                        } => {
+                            let width = value.expr_width().expect("the widths are checked");
+                            let left = context.new_unknown(width);
+                            let happens = both(condition.clone(), negate(is_known.clone()));
+                            unknown.push(UnknownWrite {
+                                instruction,
+                                condition: self.name(happens),
+                                register: register.clone(),
+                                value: left.clone(),
+                            });
+                            self.name(choose(is_known, value, left))
+                        }
+                    };
+                    registers.push(RegisterWrite {
+                        instruction,
+                        condition,
+                        register,
+                        value,
+                        is_placed: false,
+                    });
+                }
                 Effect::WriteMemory {
                     address,
                     value,
@@ -1478,6 +1533,7 @@ impl Sequence<'_> {
         }
         self.memory_reads.extend(accesses);
         self.register_writes.extend(registers);
+        self.unknown_writes.extend(unknown);
         self.memory_writes.extend(memory);
         self.length += 1;
         self.size += i64::from(model.instructions[form].size);
@@ -1781,7 +1837,7 @@ fn check_widths<'r>(
         match effect {
             Effect::WriteRegister {
                 register, value, ..
-            } => check_register(register, value.expr_width())?,
+            } => check_register(register, value.width())?,
             Effect::WriteMemory { address, width, .. } => check_access(address, *width)?,
         }
     }

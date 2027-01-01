@@ -508,7 +508,7 @@ fn calls_through_the_stack() {
                     Effect::WriteRegister {
                         register, value, ..
                     } if *register == fixed_register(Register(SP), 4) => {
-                        *value = add(fixed(SP), c32(moved));
+                        *value = add(fixed(SP), c32(moved)).into();
                     }
                     Effect::WriteRegister { .. } => {}
                 }
@@ -577,4 +577,25 @@ fn calls_through_the_stack() {
     let target = with_call("call_register", -8, 0);
     let model = TargetModel::derive(&target.machine, &target.abi).unwrap();
     assert_eq!(model.idioms.call_register, None);
+}
+
+/// Nobody knows where execution would go on.
+#[test]
+fn a_jump_to_an_unknown_address() {
+    let leave = |fields: &str, register: Expr| {
+        let value = field("ra");
+        let effect =
+            Effect::write_register_known_if(bool_const(true), read_flag(C), register, value);
+        plain_with(vec![toy("leave", fields, vec![effect])])
+    };
+    let fixed = |register| {
+        let fields = "1000 0000 %ra:4 00000000000000000000";
+        leave(fields, fixed_register(Register(register), 4))
+    };
+    accept(&fixed(5));
+    // `isa-spec` notices both, because the first samples of a form have the PC too.
+    let reason = "no value for the PC, which the instruction leaves unknown";
+    refuse(&fixed(PC), &["LEAVE", reason]);
+    let fields = "1000 %rd:4 %ra:4 00000000000000000000";
+    refuse(&leave(fields, register_field("rd")), &["LEAVE", reason]);
 }

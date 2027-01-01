@@ -59,7 +59,7 @@ pub fn no_answer(isa: &str, reason: &Reason, question: &str, expression: &Expr) 
     format!("{isa}: {why}. The question was {question}: {shown}{rest}")
 }
 
-/// Number of the next [name](Context::new_name). It is shared by everything in
+/// Number of the next [name](Context::new_name) or [unknown value](Context::new_unknown). It is shared by everything in
 /// the process, because an expression does not say which sequence it belongs to.
 /// If two values had the same name, they would look equal.
 static NEXT_NAME: AtomicU64 = AtomicU64::new(0);
@@ -76,6 +76,8 @@ pub(crate) struct Context<'a> {
     unknown_width: u16,
     /// Those of the [names for values](Self::new_name) that a sequence calculates.
     name_width: u16,
+    /// Those of the values that an instruction [leaves unknown](Self::new_unknown).
+    left_unknown_width: u16,
     limit: Duration,
     proved: RefCell<HashMap<Expr, bool>>,
 }
@@ -239,10 +241,12 @@ impl<'a> Context<'a> {
         let operand_width = widths.fold(8, u16::max) + 1;
         // Each kind has its own width, so that no number stands for two things.
         let unknown_width = operand_width + 16;
+        // Enough for every number of a name.
+        let name_width = unknown_width + 64;
         Self {
             unknown_width,
-            // Enough for every number of a name.
-            name_width: unknown_width + 64,
+            name_width,
+            left_unknown_width: name_width + 1,
             machine,
             abi,
             operand_width,
@@ -275,6 +279,15 @@ impl<'a> Context<'a> {
     pub fn new_name(&self) -> BitWord {
         let number = NEXT_NAME.fetch_add(1, Ordering::Relaxed);
         BitWord::new(number.into(), self.name_width)
+    }
+
+    /// A value that nothing is known about, and another one each time. An instruction
+    /// leaves one in a register if the ISA does not say what the register holds then.
+    /// Like [`Self::unknown`], it has no definition, so a claim about it must hold for
+    /// every value.
+    pub fn new_unknown(&self, width: u16) -> Expr {
+        let number = NEXT_NAME.fetch_add(1, Ordering::Relaxed);
+        read_register(constant(number.into(), self.left_unknown_width), width)
     }
 
     /// The registers that a selector can name, as far as its form shows.

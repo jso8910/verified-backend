@@ -1502,7 +1502,12 @@ impl<'m> Asker<'m> {
     }
 
     /// Runs the instructions. The evaluator calculates their operands.
-    fn run(&self, steps: &[(usize, Vec<Expr>)], before: &Before<'m>) -> Run<'m> {
+    fn run(
+        &self,
+        steps: &[(usize, Vec<Expr>)],
+        sequence: &Sequence,
+        before: &Before<'m>,
+    ) -> Run<'m> {
         let mut state = before.state.clone();
         for (index, (form, operands)) in steps.iter().enumerate() {
             let raw = operands.iter().map(|e| self.evaluate(e, before) as u64);
@@ -1510,6 +1515,8 @@ impl<'m> Asker<'m> {
                 form: *form,
                 raw: raw.collect(),
             };
+            // In an example, these matter as much as the state before.
+            state.set_answers(&before.left(sequence, index));
             let writes = step.writes(self.model, &state);
             let writes = writes.map_err(|broken| (index, broken))?;
             let jumps = state.step(&writes, self.model.instructions[*form].size);
@@ -1645,10 +1652,11 @@ impl<'m> Asker<'m> {
         };
         let mut runs = vec![];
         for index in 0..200 {
-            let before = self.state(&slots, if index % 8 == 0 { 1 } else { 4 }, all_differ);
+            let mut before = self.state(&slots, if index % 8 == 0 { 1 } else { 4 }, all_differ);
+            before.fill_unknown(&sequence, &mut self.checker.rng);
             let start = sequence.in_state(&before).unwrap();
             if assumptions.iter().all(|a| self.evaluate(a, &start) == 1) {
-                let run = self.run(&steps, &before);
+                let run = self.run(&steps, &sequence, &before);
                 let run = run.map(|after| outcome(self, &before, after));
                 runs.push((before, run));
             }
@@ -1684,7 +1692,8 @@ impl<'m> Asker<'m> {
                 // The example lacks what the claim does not depend on.
                 let mut before = self.state(&slots, 1, all_differ);
                 before.set_example(self.model, example);
-                let run = self.run(&steps, &before);
+                before.fill_unknown(&sequence, &mut self.checker.rng);
+                let run = self.run(&steps, &sequence, &before);
                 (run.map(|after| outcome(self, &before, after)), before)
             };
             match verdict.unwrap() {

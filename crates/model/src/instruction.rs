@@ -85,6 +85,10 @@ impl<'a> Facts<'a> {
         let form = &self.form;
         let address = self.return_address(slot_size);
         for (guard, register, value) in form.register_writes() {
+            // An address that is not always known is no link.
+            let Some(value) = value.known() else {
+                continue;
+            };
             let named = form.name(register)?;
             if named == Named::Fixed(form.context.machine.isa.pc) || value.expr_width() != Some(32)
             {
@@ -183,10 +187,10 @@ fn check_windows(form: &Form) -> Result<(), String> {
     let (mut from, mut to) = (vec![], vec![]);
     for (_, register, value) in form.register_writes() {
         // Flags have one bit.
-        if let Expr::ReadRegister {
+        if let Some(Expr::ReadRegister {
             register: source,
             width: 32,
-        } = value
+        }) = value.known()
             && source.as_ref() != register
             && in_abi(source)
             && in_abi(register)
@@ -617,6 +621,7 @@ fn transfer(
         if accesses.name(register, std::slice::from_ref(guard))? != Named::Fixed(pc) {
             continue;
         }
+        let value = value.known().ok_or("it can jump to an unknown address")?;
         // Some specifications write the next address when a branch is not taken.
         let mut jumps = vec![];
         let all = cases(guard.clone(), value);

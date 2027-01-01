@@ -1,15 +1,17 @@
 //! Lanai's flags after an instruction that sets them and whose condition is false. LLVM's
 //! description does not say whether they change then, so a rule must be right for every
 //! value (Q409 and Q562 in docs/decisions.md).
-//!
-//! The ignored tests need an effect that gives a flag an unknown value, which `isa-spec`
-//! does not have yet.
 mod common;
 
-use common::{LIMIT, RUNS, Toy, fails, is_refused_by_tester, passes};
+use std::time::Duration;
+
+use common::{LIMIT, RUNS, Toy, both, fails, passes};
 use model::{TargetModel, Write};
 use prover::{Answer, Method, solve_with};
-use rules::{RuleSet, test::About};
+use rules::{
+    RuleSet,
+    test::{About, Failure, test_within},
+};
 
 /// Every form with a condition that sets flags, and the number with which it keeps its
 /// first operand if the carry flag is 1.
@@ -59,7 +61,11 @@ fn is_wrong(model: &TargetModel, text: &str) {
     let [rule] = &set.rules[..] else {
         panic!("one rule at a time: {text}");
     };
-    is_refused_by_tester(model, rule, RUNS).expect(text);
+    let tested = test_within(model, rule, About::Rule, RUNS, Duration::MAX);
+    assert!(
+        matches!(tested, Err(Failure::Example(_))),
+        "{tested:?}\n{text}"
+    );
     let ask = |method| {
         let answer = solve_with(model, rule, About::Rule, Some(method), LIMIT);
         answer.unwrap().0
@@ -142,7 +148,6 @@ fn logical_operations_keep_the_carry_flag() {
 
 /// One of the two numbers is right if the flags change, and one if they stay.
 #[test]
-#[ignore = "needs the effect for unknown values, Q563"]
 fn rules_that_read_an_unknown_flag() {
     let (machine, abi) = lanai();
     let model = TargetModel::derive(&machine, &abi).unwrap();
@@ -167,10 +172,25 @@ fn rules_that_read_an_unknown_flag() {
     is_wrong(&model, &rule("eq $a $b", &[ZERO, before, equal, read]));
 }
 
+/// Without it, nobody could follow the example.
+#[test]
+fn an_example_shows_the_unknown_value() {
+    let (machine, abi) = lanai();
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    for (value, wrong) in [(0, 1), (1, 0)] {
+        let text = flag_afterwards("SUBS_R_COND", "eq", value);
+        let set = RuleSet::parse(&model, &text).unwrap();
+        let expected = format!("instruction 3 gives sr_z the unknown value {wrong:#x}");
+        let found = both(&model, &set.rules[0], RUNS, LIMIT).unwrap();
+        for answer in [format!("{:?}", found.tested), format!("{:?}", found.proved)] {
+            assert!(answer.contains(&expected), "{answer}");
+        }
+    }
+}
+
 /// Two unknown values differ, also if the same instruction runs twice. One unknown value
 /// is the same for everything that reads it.
 #[test]
-#[ignore = "needs the effect for unknown values, Q563"]
 fn each_execution_has_an_unknown_value_of_its_own() {
     let (machine, abi) = lanai();
     let model = TargetModel::derive(&machine, &abi).unwrap();

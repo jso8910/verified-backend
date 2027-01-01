@@ -28,7 +28,7 @@ use rules::{
     number::{Number, Unknowns},
     operation::Operation,
     steps::Step,
-    test::{About, Case, Chosen},
+    test::{About, Case, Chosen, UnknownValue},
     tree::{Access, Side, Source, Tree, describe},
 };
 
@@ -522,6 +522,7 @@ impl<'q> Question<'q> {
             constants: constants.collect::<Result<_, String>>()?,
             addresses: named(&self.addresses)?,
             before: MachineState::default(),
+            unknown: vec![],
         })
     }
 
@@ -974,9 +975,14 @@ impl<'q> Question<'q> {
         example: &Example,
         case: impl Fn(Calculate) -> Result<Case, String>,
     ) -> Result<Case, String> {
-        let mut case = self.in_example(sequences, example, case)?;
+        let mut case = self.in_example(sequences, example, |calculate| {
+            let mut case = case(calculate)?;
+            case.unknown = unknown_values(sequences, calculate)?;
+            Ok(case)
+        })?;
         case.before = Filled {
             question: self,
+            sequences,
             example,
         }
         .state();
@@ -992,6 +998,7 @@ impl<'q> Question<'q> {
     ) -> Result<R, String> {
         let filled = Filled {
             question: self,
+            sequences,
             example,
         };
         let order = self.model.machine.data_endianness;
@@ -1034,6 +1041,29 @@ impl<'q> Question<'q> {
             Err(error) => Failure::Error(error),
         }
     }
+}
+
+/// What the instructions of these sequences leave in registers in an example, where the
+/// manual does not say it. Only the last sequence has instructions.
+fn unknown_values(
+    sequences: &[&Sequence],
+    calculate: Calculate,
+) -> Result<Vec<UnknownValue>, String> {
+    let bits = |expr: &Expr| {
+        let width = expr.expr_width().expect("the sequence has checked it");
+        Ok::<_, String>(BitWord::new(calculate(expr)?.into(), width))
+    };
+    let mut values = vec![];
+    for write in sequences.iter().flat_map(|s| s.unknown_writes()) {
+        if calculate(&write.condition)? != 0 {
+            values.push(UnknownValue {
+                instruction: write.instruction,
+                register: bits(&write.register)?,
+                value: bits(&write.value)?,
+            });
+        }
+    }
+    Ok(values)
 }
 
 impl From<NoVerdict> for Failure {
@@ -1113,6 +1143,7 @@ impl Source for Question<'_> {
 /// to the part of the claim that it refutes.
 struct Filled<'e> {
     question: &'e Question<'e>,
+    sequences: &'e [&'e Sequence<'e>],
     example: &'e Example,
 }
 
@@ -1159,8 +1190,13 @@ impl ReadState for Filled<'_> {
             let unknown = self.question.semantics.unknown(*number, **width);
             matches!(unknown, Expr::ReadRegister { register, .. } if *register == selector)
         });
-        let (_, width) = found.ok_or(Fault::Unmapped)?;
-        Ok(BitWord::new(0, *width))
+        let mut left = self.sequences.iter().flat_map(|s| s.unknown_writes());
+        let left = left.find_map(|write| match &write.value {
+            Expr::ReadRegister { register, width } if **register == selector => Some(*width),
+            _ => None,
+        });
+        let width = found.map(|(_, width)| *width).or(left);
+        Ok(BitWord::new(0, width.ok_or(Fault::Unmapped)?))
     }
 
     fn register_width(&self, selector: BitWord) -> Result<u16, Fault> {

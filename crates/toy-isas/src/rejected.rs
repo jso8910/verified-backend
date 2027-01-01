@@ -122,18 +122,26 @@ fn change_register_fields(instruction: &mut Instruction, change: &dyn Fn(&str, E
         value.value = apply(value.value.clone(), change);
     }
     for effect in &mut instruction.effects {
-        let (Effect::WriteRegister {
-            guard,
-            register: place,
-            value,
-        }
-        | Effect::WriteMemory {
-            guard,
-            address: place,
-            value,
-            ..
-        }) = effect;
-        for expr in [guard, place, value] {
+        let (guard, place) = match effect {
+            Effect::WriteRegister {
+                guard,
+                register,
+                value,
+            } => {
+                *value = value.map(|part| apply(part.clone(), change));
+                (guard, register)
+            }
+            Effect::WriteMemory {
+                guard,
+                address,
+                value,
+                ..
+            } => {
+                *value = apply(value.clone(), change);
+                (guard, address)
+            }
+        };
+        for expr in [guard, place] {
             *expr = apply(expr.clone(), change);
         }
     }

@@ -488,7 +488,8 @@ pub fn translate(
                 register, value, ..
             } => {
                 let to = register_number(register)?;
-                write = Some((to, t.expr(value)?));
+                // The evaluator asks the state for a value that can be unknown.
+                write = Some((to, t.expr(value.known()?)?));
             }
             Effect::WriteMemory {
                 address,

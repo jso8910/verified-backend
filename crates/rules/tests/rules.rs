@@ -2125,6 +2125,7 @@ fn words_near_the_code_are_apart() {
             constants: [("c".to_owned(), 5)].into(),
             addresses: BTreeMap::new(),
             before,
+            unknown: vec![],
         };
         case.mistake(model, &set.rules[0]).unwrap()
     };

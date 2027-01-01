@@ -337,6 +337,32 @@ pub fn stack16() -> Target {
     target
 }
 
+/// `stack16` with an instruction that can leave registers with values that the manual does
+/// not say: `z` in a case with two conditions, `c` always, and `r5` in one of two cases.
+pub fn leaves_unknown() -> Target {
+    let flag = |identifier: u8| fixed_register(Register(identifier), 5);
+    let is_less = || unsigned_less_than(field("ra"), field("rb"));
+    let is_zero = || equal(field("ra"), c32(0));
+    let effects = vec![
+        Effect::write_register_known_if(read_flag(C), is_less(), flag(Z), is_zero()),
+        Effect::WriteRegister {
+            guard: bool_const(true),
+            register: flag(C),
+            value: RegisterValue::unknown(1),
+        },
+        Effect::write_register_known_if(
+            bool_const(true),
+            is_zero(),
+            fixed_register(Register(5), 4),
+            add(field("rb"), c32(1)),
+        ),
+    ];
+    let mut target = stack16();
+    let fields = "%ra:4 %rb:4 0000 0000 0000 0011 0000 0111";
+    target.replace(&[], [toy("leave", fields, effects)]);
+    target
+}
+
 /// A 32-bit big-endian ISA with two delay slots after most transfers.
 pub fn slots2() -> Target {
     let calculate = |name: &str, opcode: &str, value: Expr| {

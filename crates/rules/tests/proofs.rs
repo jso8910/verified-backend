@@ -11,9 +11,9 @@ use isa_abi::{
 use isa_spec::{
     evaluator::evaluate,
     instruction_semantics::{
-        Effect, Expr, OperandRef, Register, add, and_expr, bool_const, constant, equal, extract,
-        fixed_register, not_expr, read_fixed_register, read_memory, read_register_field,
-        register_field, select, sub, xor_expr,
+        Effect, Expr, OperandRef, Register, RegisterValue, add, and_expr, bool_const, constant,
+        equal, extract, fixed_register, not_expr, read_fixed_register, read_memory,
+        read_register_field, register_field, select, sub, xor_expr,
     },
     isa_specification::field_in,
     machine::Machine,
@@ -51,6 +51,12 @@ fn answer_in(model: &TargetModel, text: &str) -> Result<Answer, String> {
         panic!("one rule at a time: {text}");
     };
     prove(model, rule, LIMIT)
+}
+
+/// The value that a write of a test ISA always has.
+#[track_caller]
+fn known(value: &RegisterValue) -> Expr {
+    value.known().expect("the manual says it").clone()
 }
 
 /// Whether random inputs alone show that this rule is wrong.
@@ -1238,7 +1244,7 @@ fn a_result_stays_out_of_a_stack_pointer_that_an_operand_reads() {
                 panic!("a multiplication writes its result first");
             };
             *register = register_field(field);
-            *value = new;
+            *value = new.into();
         }
         effects.push(kept);
         (machine, abi)
@@ -1615,7 +1621,7 @@ fn delay_slots() {
             panic!("a branch has one effect");
         };
         let next = add(address, constant(bytes.into(), 32));
-        let target = select(guard.clone(), value.clone(), next);
+        let target = select(guard.clone(), known(value), next);
         branch.effects = vec![Effect::write_register(
             fixed_register(Register(pc.identifier), width),
             target,
@@ -1946,7 +1952,8 @@ fn remainders_in_shared_registers() {
             panic!("it only writes its result");
         };
         let same = equal(number_of(x), number_of(y));
-        *value = select(same, not_expr(value.clone()), value.clone());
+        let right = known(value);
+        *value = select(same, not_expr(right.clone()), right).into();
         (machine, abi)
     };
     let one_step = "select one_step\n (sub $a (mul (divu $a $b) $b))\n REMU rd=$dst rs1=$a rs2=$b";

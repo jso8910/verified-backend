@@ -38,13 +38,13 @@ tokio = { version = "1", features = ["net", "rt-multi-thread", "sync", "time"] }
 toy-isas = { path = "crates/toy-isas" }
 # The version that `isa-spec` uses, which Cargo ensures.
 z3 = "0.20"
-isa-abi = { git = "https://github.com/jso8910/isa-spec", rev = "22ba8551bf07965c3cf62bffe0a6eed17df6d1e2" }
-isa-arm = { git = "https://github.com/jso8910/isa-spec", rev = "22ba8551bf07965c3cf62bffe0a6eed17df6d1e2" }
-isa-lanai = { git = "https://github.com/jso8910/isa-spec", rev = "22ba8551bf07965c3cf62bffe0a6eed17df6d1e2" }
-isa-or1k = { git = "https://github.com/jso8910/isa-spec", rev = "22ba8551bf07965c3cf62bffe0a6eed17df6d1e2" }
-isa-riscv = { git = "https://github.com/jso8910/isa-spec", rev = "22ba8551bf07965c3cf62bffe0a6eed17df6d1e2" }
-isa-spec = { git = "https://github.com/jso8910/isa-spec", rev = "22ba8551bf07965c3cf62bffe0a6eed17df6d1e2" }
-isa-testing = { git = "https://github.com/jso8910/isa-spec", rev = "22ba8551bf07965c3cf62bffe0a6eed17df6d1e2" }
+isa-abi = { git = "https://github.com/jso8910/isa-spec", rev = "b323a9f41f91b8592ddee68a4dab59bb2339fe04" }
+isa-arm = { git = "https://github.com/jso8910/isa-spec", rev = "b323a9f41f91b8592ddee68a4dab59bb2339fe04" }
+isa-lanai = { git = "https://github.com/jso8910/isa-spec", rev = "b323a9f41f91b8592ddee68a4dab59bb2339fe04" }
+isa-or1k = { git = "https://github.com/jso8910/isa-spec", rev = "b323a9f41f91b8592ddee68a4dab59bb2339fe04" }
+isa-riscv = { git = "https://github.com/jso8910/isa-spec", rev = "b323a9f41f91b8592ddee68a4dab59bb2339fe04" }
+isa-spec = { git = "https://github.com/jso8910/isa-spec", rev = "b323a9f41f91b8592ddee68a4dab59bb2339fe04" }
+isa-testing = { git = "https://github.com/jso8910/isa-spec", rev = "b323a9f41f91b8592ddee68a4dab59bb2339fe04" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

@@ -1,6 +1,6 @@
 //! Registers, memory and devices of a running program.
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{BTreeSet, HashMap},
 };
 
@@ -34,6 +34,8 @@ pub struct State<'a> {
     /// The step, address and size of each load and store, if they are wanted. It
     /// is a set because a specification can name the same load twice.
     pub accesses: Option<RefCell<BTreeSet<(u64, u32, u16)>>>,
+    /// How many [unknown values](ReadState::unknown_value) registers have got.
+    unknown_values: Cell<u64>,
 }
 
 /// Fills the stack, and returns the registers by identifier. Both get arbitrary
@@ -66,6 +68,7 @@ impl<'a> State<'a> {
             exit: vec![],
             step: 0,
             accesses: None,
+            unknown_values: Cell::new(0),
         }
     }
 
@@ -245,6 +248,16 @@ impl ReadState for State<'_> {
         }
         self.record(address as u32, bytes);
         Ok(())
+    }
+
+    /// Another arbitrary value each time, so that a program which uses one is likely to
+    /// fail. They are the same in every run.
+    fn unknown_value(&self, selector: BitWord) -> Result<BitWord, Fault> {
+        let width = self.register_width(selector)?;
+        let number = self.unknown_values.get();
+        self.unknown_values.set(number + 1);
+        let value = StdRng::seed_from_u64(number).random();
+        Ok(BitWord::new(value, width))
     }
 }
 

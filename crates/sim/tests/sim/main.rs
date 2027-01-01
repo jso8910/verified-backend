@@ -569,7 +569,6 @@ fn logical_operations_of_lanai_keep_the_carry_flag() {
 /// An unknown flag is not always the old one or always the new one, and it is the same in
 /// both versions of the simulator and in each run.
 #[test]
-#[ignore = "needs the effect for unknown values, Q563"]
 fn unknown_flags_change_from_round_to_round() {
     for (form, condition) in [("SUBS_R_COND", 7), ("SUBS_R_COND", 5), ("ANDS_R_COND", 7)] {
         let count = rounds_that_hold(form, condition);
