@@ -244,7 +244,7 @@ pub fn library_files() -> Vec<PathBuf> {
     programs::library_files(&llvm()).unwrap_or_else(|error| panic!("{error}"))
 }
 
-fn llvm() -> PathBuf {
+pub fn llvm() -> PathBuf {
     source("VB_ROOT", "llvm-verified-backend")
 }
 

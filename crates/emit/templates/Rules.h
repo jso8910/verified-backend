@@ -16,6 +16,7 @@
 #ifndef LLVM_LIB_TARGET_@ID@_RULES_H
 #define LLVM_LIB_TARGET_@ID@_RULES_H
 
+#include "Marks.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
@@ -274,6 +275,9 @@ public:
     InUse = std::move(Live);
   }
 
+  /// Says why the instructions are there. This only changes their marks.
+  void setOrigin(Origin O) { From = std::move(O); }
+
   // The selector owns the nodes.
   Node value(Register Reg);
   Node copyOf(Register Reg);
@@ -451,6 +455,9 @@ private:
   bool IsExpanded = false;
   std::optional<LiveRegUnits> InUse;
   SmallVector<Register, 16> Free;
+  /// For the marks: why the next instructions are there, and the rule that writes them.
+  Origin From;
+  const char *Writing = "";
 };
 
 /// Hard conditions that hidden options make for tests. 0 stands for none.

@@ -26,6 +26,7 @@ add_llvm_target(@ID@CodeGen
   InstrInfo.cpp
   InstructionSelector.cpp
   LegalizerInfo.cpp
+  Marks.cpp
   Operations.cpp
   PostLegalizerCombiner.cpp
   PreLegalizerCombiner.cpp

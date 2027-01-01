@@ -212,8 +212,8 @@ fn parsed(file: &[u8]) -> Result<ElfFile32<'_>, String> {
     ElfFile32::parse(file).map_err(|error| error.to_string())
 }
 
-/// The mark at each address.
-fn marks(file: &[u8]) -> Result<BTreeMap<u32, Mark>, String> {
+/// The mark at each address of a linked program, or of an object file with one section of code.
+pub fn marks(file: &[u8]) -> Result<BTreeMap<u32, Mark>, String> {
     let elf = parsed(file)?;
     let mut marks = BTreeMap::new();
     for symbol in elf.symbols() {

@@ -3,6 +3,7 @@
 #include "MCTargetDesc/Forms.h"
 #include "MCTargetDesc/InternalError.h"
 #include "MCTargetDesc/MCTargetDesc.h"
+#include "Marks.h"
 #include "TargetInfo/TargetInfo.h"
 #include "TargetMachine.h"
 #include "llvm/ADT/Twine.h"
@@ -40,6 +41,10 @@ public:
 
   bool doInitialization(Module &M) override;
   bool doFinalization(Module &M) override;
+  bool runOnMachineFunction(MachineFunction &MF) override {
+    Marks = @ID@::takeMarks(MF);
+    return AsmPrinter::runOnMachineFunction(MF);
+  }
   void emitInstruction(const MachineInstr *MI) override;
 
 private:
@@ -48,6 +53,8 @@ private:
   bool lowerOperand(const MachineOperand &MO, MCOperand &MCOp) const;
   MCOperand lowerSymbolOperand(const MachineOperand &MO,
                                const MCSymbol *Sym) const;
+
+  DenseMap<const MachineInstr *, std::string> Marks;
 };
 
 } // namespace
@@ -189,6 +196,9 @@ void @ID@AsmPrinter::emitInstruction(const MachineInstr *MI) {
       continue;
     ArrayRef<@ID@::IdiomStep> Idiom = @ID@::idiomOf(I->getOpcode());
     if (Idiom.empty()) {
+      // There can be many symbols with the same name.
+      if (auto Mark = Marks.find(&*I); Mark != Marks.end())
+        OutStreamer->emitLabel(OutContext.createLocalSymbol(Mark->second));
       MCInst Inst;
       lowerMachineInstr(*I, Inst);
       Emit(Inst);

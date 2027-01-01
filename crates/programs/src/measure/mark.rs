@@ -12,7 +12,8 @@ pub(super) const PREFIX: &str = "$rule.";
 pub enum Purpose {
     /// Copies a register.
     Copy,
-    /// Copies an operand that the next instruction overwrites.
+    /// Copies an operand that the next instruction overwrites. Only after register allocation: a
+    /// copy that LLVM makes for this before is like its others.
     TiedCopy,
     /// Saves or restores a value for which no register was left.
     Spill,

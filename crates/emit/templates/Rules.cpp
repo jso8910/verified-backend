@@ -2068,15 +2068,20 @@ void RuleSelector::write(const Way &W, Node N, Register Result) {
     if (N->Reg == Result)
       return;
     MachineFunction &MF = *MBB.getParent();
-    BuildMI(MBB, Position, DL,
-            MF.getSubtarget().getInstrInfo()->get(TargetOpcode::COPY), Result)
-        .addReg(N->Reg);
+    MachineInstr *Copy =
+        BuildMI(MBB, Position, DL,
+                MF.getSubtarget().getInstrInfo()->get(TargetOpcode::COPY), Result)
+            .addReg(N->Reg);
+    From.mark(*Copy, "");
     for (Register Reg : {N->Reg, Result})
       RegisterBankInfo::constrainGenericRegister(Reg, GPRRegClass,
                                                  MF.getRegInfo());
     return;
   }
   N = rootOf(N);
+  SaveAndRestore Outer(From);
+  if (N->Op == RuleOp::Copy)
+    From.add(Purpose::Copy);
   switch (W.Kind) {
   case Way::InRegister:
     llvm_unreachable("handled above");
@@ -2163,8 +2168,10 @@ void RuleSelector::writeByBranch(const Way &W, Node N, Register Result) {
   if (Notes)
     return;
   const TargetSubtargetInfo &STI = MBB.getParent()->getSubtarget();
-  BuildMI(MBB, Position, DL, STI.getInstrInfo()->get(P_SELECT), Result)
-      .add(Operands);
+  MachineInstr *Select =
+      BuildMI(MBB, Position, DL, STI.getInstrInfo()->get(P_SELECT), Result)
+          .add(Operands);
+  From.mark(*Select, "");
   MachineRegisterInfo &MRI = MBB.getParent()->getRegInfo();
   for (const MachineOperand &Operand : Operands)
     if (Operand.isReg())
@@ -2238,6 +2245,7 @@ bool RuleSelector::fillSlots(const Rule &R, const Match &M,
 
 void RuleSelector::emit(const Rule &R, const Match &M,
                         ArrayRef<Register> Slots) {
+  SaveAndRestore Outer(Writing, R.Name);
   if (!R.PseudoOpcode) {
     for (const RuleStep &Step : R.Steps)
       emitStep(Step, Slots, M);
@@ -2341,6 +2349,8 @@ void RuleSelector::insert(const MCInstrDesc &Desc,
     auto Reads = [&](const MachineOperand &Operand) {
       return Operand.isReg() && Operand.isUse() && Operand.getReg() == Result;
     };
+    SaveAndRestore Outer(From);
+    From.add(Purpose::TiedCopy);
     // Another way than the planned one could take a register that a later part needs.
     auto Copy = [&] {
       if (Copies.empty())
@@ -2357,6 +2367,7 @@ void RuleSelector::insert(const MCInstrDesc &Desc,
 
   MachineInstrBuilder MI = BuildMI(MBB, Position, DL, Desc);
   MI.setMIFlags(Flags);
+  From.mark(*MI, Writing);
   for (const MachineOperand &Operand : Operands)
     MI.add(Operand);
   markDead(*MI, Unread);
@@ -2494,6 +2505,9 @@ bool RuleSelector::expand(MachineInstr &MI) {
   if (!R)
     return false;
   RuleSelector Selector(*MI.getParent(), MI, MI.getDebugLoc());
+  // Not the rule in the mark of MI: LLVM can have turned a branch around.
+  Selector.setOrigin(Origin::of(MI));
+  Selector.Writing = R->Name;
   SmallVector<Register, 8> Slots;
   for (uint8_t Operand : R->PseudoOperands)
     Slots.push_back(MI.getOperand(Operand).getReg());
