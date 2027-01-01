@@ -6,7 +6,7 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-The next question is Q591.
+The next question is Q593.
 
 **Q579: does one check get a time limit?** Only the merge of this limit ([#162](https://github.com/jso8910/verified-backend/pull/162), reviewed) waits, and no run. But without it, one submission can block a run for days.
 
@@ -98,12 +98,33 @@ Lanai used the hand-written rules, and the others those of stage 4. On the four 
 - a) (recommended) Only instructions that do at least one operation of the rewrite's result, and the copies they need. Here these are the shift and the addition. If one instruction does such an operation and the load together, it counts too.
 - b) Everything that is written inside, so the load counts too. This is simpler. But a rewrite at the top of a large expression then gets nearly all of its cycles, also those that would be there without it.
 
+**Q591: is a rule worse if it overwrites one of its operands?** No work waits for this now, but it should be decided before the next run on Lanai or ARM. It changes [the order of rules](decisions.md#rules-that-change-less) (Q164 to Q168), which the compiler, the search and the comparison of costs share.
+
+Lanai can do a `select` with `SEL`, which writes a new register, or with a conditional addition, which overwrites one of the two values. Both have the same cost: cycles, additional registers, bytes and flags (printed by the tool). So the search took the one that it found first, the conditional addition, in all 74 rules. With `SEL` instead, Lanai's programs go from 1.35 to 1.30 times Clang's cycles at `-O2`, about 4% faster ([measured](harnesses.md#the-fifth-real-run-lanai) on 1 January 2027, with rules that are not proved). The likely reason is that LLVM must copy the value first if the program still needs it. Only Lanai (111 rules) and ARM (119) have rules that overwrite an operand. On RV32IM and OpenRISC, nothing changes. ARM is not measured, and often has no other instruction.
+
+First part: where does it count?
+
+- a) (recommended) Directly after the cycles, before the additional registers. A copy costs a cycle, and an additional register often costs nothing.
+- b) As the last point before the order of the file. This is the smallest change and is enough for `SEL`. But a rule that overwrites an operand still wins against one that needs an additional register.
+- c) Not at all. Then somebody has to find each such case.
+
+Second part: what happens with the rules that exist?
+
+- a) (recommended) The search runs again for Lanai and ARM, without an LLM, only for the operations with such rules. Every new rule is proved as always. They become the start of later runs, after a measurement. The finished runs keep their rules and results, and the documents say which order they had.
+- b) Only new searches use the new order.
+
+**Q592: should the tool warn about every rule for an operation that becomes a library call?** Nothing waits for this. Lanai has no instruction that multiplies. Without a rule for `mul` of any two registers, LLVM makes a library call of each multiplication before rules are chosen, so a rule for `x * 10` has no effect. For `combine` rules, the tool warns about this ([Q362](rules.md)). For `select` and `rewrite`, it does not. In the first run on Lanai, two areas worked on such rules: 3 of 13 submissions and 21% of the tokens. Two submissions with 58 rules were accepted. The search also adds 111 such rules on Lanai ([Q477](decisions.md)).
+
+- a) (recommended) The same warning for all kinds of rules. It refuses nothing, and a later rule for any registers makes them useful.
+- b) Refuse such rules.
+- c) Multiplications by a constant reach the rules if one fits. This would make these rules useful. But it changes the generated compiler, and the gain is not measured. If you want this, I would measure it in a small trial first. It can also come after a.
+
 **Q589: does the better check of flags also hold for conditions that are always or never true?** Only the merge of [Q559 c](decisions.md#what-llvm-asks-about-the-processor) waits for this, and no run. Q559 was about loads and stores on Lanai: some of their operators read the carry flag, and the check learns which ones do. Its author found on 1 January 2027, with a test, that the same is true for Lanai's conditional instructions, for example `SEL`: with the conditions `t` (always) and `f` (never), their description reads no flag. Of the eight ISAs, only Lanai has such names. ARM's "always" is not among the names of its conditions.
 
 - a) (recommended) Yes, the same rule for every operand that has names: if the description reads no flag with this name, the instruction needs no earlier one that sets it. Nothing is special for one ISA, and every rule still needs its proof. The prover gives a flag that nothing has set any value, so a rule that depends on it cannot be proved.
 - b) Only for the operators of loads and stores. This needs a special case in the check, and refuses a few right rules that are hardly useful.
 
-**New from the first run on Lanai:** two agents wanted rules for loads and stores that add two registers, and the check refused them because of the carry flag. So both answers help there, and the run could have found more with the better check.
+**New from the first run on Lanai:** two agents wanted rules for loads and stores that add two registers, and the check refused them because of the carry flag. So a and b of the first part both help there, and the run could have found more with the better check.
 
 **A second part: may a test allow exactly one kind of undefined value?** LLVM's description of such a load lists the carry flag for all operators. If nothing has set the flag before, LLVM's own checks should require the mark `undef` for it (read in LLVM's source, not tried). But in the machine code of all test programs, [our test](testing.md) refuses every `undef`, because proved rules rely on the fact that no instruction reads an undefined value. So 24 of Lanai's 60 `mc` tests fail with the better check at the moment. All failures that the author saw are of this kind, but what comes after that point in these tests is not tested yet.
 
