@@ -384,6 +384,104 @@ fn the_budget_stops_everybody() {
     assert_eq!(compared, [true, true]);
 }
 
+/// A process that is stopped after an answer with so much input, and then prints the lines. It
+/// prints them at once, so they are all there when the runner reads the first one.
+fn says_at_its_stop(input: u64, lines: &[Value]) -> String {
+    let mut before = vec![begun("session")];
+    before.extend(answer("a", input, 0));
+    before.push(result("a"));
+    let lines: Vec<_> = lines.iter().map(Value::to_string).collect();
+    format!("last='{}'\n{}hang\n", lines.join("\n"), print(&before))
+}
+
+/// What the log has about the tokens of the first process of the first agent: its input, its
+/// output, and why it may be more.
+fn first_count(test: &Test) -> (u64, u64, Vec<String>) {
+    let (mut tokens, mut uncertain) = (Tokens::default(), vec![]);
+    for event in test.events() {
+        match event {
+            RunnerEvent::Tokens { agent, count } if agent == FIRST => tokens = count.total,
+            RunnerEvent::CountUncertain { agent, why } if agent == FIRST => uncertain = why,
+            RunnerEvent::Silence { agent, .. } if agent == FIRST => break,
+            _ => {}
+        }
+    }
+    (tokens.input, tokens.output, uncertain)
+}
+
+/// An agent can begin another answer although it must stop. Then it is killed, and what it has
+/// printed until then counts once, whatever stopped it.
+#[test]
+fn all_that_a_stopped_process_has_printed_counts() {
+    let next = answer("b", 100, 10);
+    let with_end = [&*next, &[ended("interrupted", 1100, 10)]].concat();
+    type Change = fn(&mut Settings);
+    let ways: [(&str, Change); 4] = [
+        ("budget", |settings| settings.budget = 1000.0),
+        ("limit", |settings| settings.entry_limit = 1000.0),
+        ("long", |settings| {
+            settings.conversation = Some(Conversation {
+                note_at: 900,
+                end_at: 90_000,
+            });
+        }),
+        ("stuck", |settings| {
+            settings.stuck_after = Duration::from_secs(2);
+        }),
+    ];
+    for (name, change) in ways {
+        for (end, lines) in [("without_end", &next), ("with_end", &with_end)] {
+            let name = format!("last_lines_{name}_{end}");
+            let mut test = Test::new(&name, 1);
+            change(&mut test.settings);
+            test.step(FIRST, 0, &says_at_its_stop(1000, lines));
+            let outcome = test.start().unwrap();
+            assert_eq!(first_count(&test), (1100, 10, vec![]), "{name}");
+            if outcome.is_budget_used {
+                assert_eq!(outcome.spent, 1150.0, "{name}");
+                // The session goes on with one more answer, and with the second round.
+                let outcome = test.resume_with_budget(Some(1e6)).unwrap();
+                assert_eq!(outcome.spent, 1150.0 + 2.0 * 150.0, "{name}");
+            }
+        }
+    }
+    let test = Test::new("last_lines_interrupt", 1);
+    test.step(FIRST, 0, &says_at_its_stop(1000, &next));
+    let mut runner = in_another_process("last_lines_interrupt").spawn().unwrap();
+    wait_until(|| first_count(&test).0 == 1000);
+    interrupt(&runner);
+    assert!(!status_of_stopped(&mut runner).success());
+    assert_eq!(first_count(&test), (1100, 10, vec![]));
+}
+
+/// The log says so if the count may be too low, and an error in the last lines is one as always.
+#[test]
+fn the_last_lines_of_a_stopped_process_can_be_wrong() {
+    let next = answer("b", 100, 10);
+    let broke_off = "an answer broke off before its exact output arrived";
+    let mut test = Test::new("last_lines_cut", 1);
+    test.settings.budget = 1000.0;
+    let script = says_at_its_stop(1000, &next[..2]);
+    // SIGKILL can come in the middle of a line.
+    test.step(FIRST, 0, &script.replace("'\ncat", "\n{\"type\": '\ncat"));
+    assert!(test.start().unwrap().is_budget_used);
+    let (input, output, why) = first_count(&test);
+    assert_eq!((input, output, why.len()), (1100, 1, 2), "{why:?}");
+    assert!(why[0].contains("something unexpected"), "{why:?}");
+    assert_eq!(why[1], broke_off);
+
+    let mut test = Test::new("last_lines_uncounted", 1);
+    test.settings.budget = 1000.0;
+    let mut lines = next.clone();
+    lines[3]["event"]["usage"]["new_tokens"] = json!(5);
+    test.step(FIRST, 0, &says_at_its_stop(1000, &lines));
+    let error = test.start().unwrap_err();
+    assert!(error.contains("nobody can count the tokens"), "{error}");
+    let (_, _, why) = first_count(&test);
+    assert!(why[0].contains("new_tokens"), "{why:?}");
+    assert_eq!(why[1], broke_off);
+}
+
 /// Claude Code only reaches its limit in dollars if our own count is wrong. Then nothing
 /// else would stop the run.
 #[test]

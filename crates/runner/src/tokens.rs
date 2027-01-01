@@ -172,6 +172,12 @@ impl Counter {
         self.answers.values().map(Counted::tokens).sum()
     }
 
+    /// Whether no answer broke off before its last number arrived.
+    pub fn is_exact(&self) -> bool {
+        let mut answers = self.answers.values();
+        answers.all(|answer| answer.output.is_some() && answer.characters == 0)
+    }
+
     /// Without estimates.
     fn exact(&self) -> Tokens {
         self.answers.values().map(Counted::exact).sum()
