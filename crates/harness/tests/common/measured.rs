@@ -8,8 +8,8 @@ use model::TargetModel;
 use programs::measure::{Arithmetic, Group, List, Program};
 use toy_isas::{
     asm::{
-        Arg::Value as Number,
-        Item::{self, Inst},
+        Arg::{To, Value as Number},
+        Item::{self, Inst, Label},
         Toy,
     },
     toymin,
@@ -34,10 +34,19 @@ pub fn program(runs: usize, others: usize, status: i64) -> Vec<u8> {
     let mut items: Vec<Item> = (0..runs).map(|_| nop()).collect();
     items.extend([Inst("XOR", &zero), Inst("ADDI", &set), Inst("SW", &exit)]);
     items.extend((0..others).map(|_| nop()));
+    elf(&items)
+}
+
+/// A program that never ends.
+pub fn endless() -> Vec<u8> {
+    elf(&[Label("start"), Inst("J", &[To("start")])])
+}
+
+fn elf(items: &[Item]) -> Vec<u8> {
     let toy = Toy::new(toymin::machine());
     let mut abi = toymin::abi();
     abi.elf.machine = machine_number(abi.elf.machine);
-    Elf::new(&toy, &abi, &items).bytes()
+    Elf::new(&toy, &abi, items).bytes()
 }
 
 /// The program with the accepted rules: 10 instructions and 4 that never run.

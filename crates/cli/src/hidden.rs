@@ -28,7 +28,10 @@ use cli::{
 };
 use harness::{Compiler, Trials, built_with};
 use model::TargetModel;
-use programs::measure::{Arithmetic, Comparison, List, Measure, Measured, Problem, Rules, Totals};
+use programs::{
+    measure::{Arithmetic, Comparison, List, Measure, Measured, Problem, Rules, Totals},
+    prevent_core_dumps,
+};
 use proofs::Allowed;
 use rules::RuleSet;
 
@@ -128,19 +131,24 @@ impl Options {
             "vb was built from files that are not committed, so nobody could repeat this"
         );
         same_llvm(Path::new(ROOT)).map_err(Error::msg)?;
+        let read = |source: &RuleSource| Ok(read_rules(scope, model, source, isa)?.0);
         let compiler = |folder: &Path| {
             let build = build_name(isa, COMMAND)?;
             Compiler::of_run(folder, &build, machine_number).map_err(Error::msg)
         };
-        self.measure(scope, model, compiler, (&files, &commit.hash))
+        self.measure(scope, model, (read, compiler), (&files, &commit.hash))
     }
 
-    /// `compiler` gives the one for the files in a folder.
+    /// `read` gives the rules from a folder, and `compiler` the one for the files in a folder.
+    /// Tests have others.
     fn measure(
         &self,
         scope: &Scope<'_>,
         model: &TargetModel,
-        compiler: impl FnOnce(&Path) -> Result<Compiler>,
+        (read, compiler): (
+            impl Fn(&RuleSource) -> Result<RuleSet>,
+            impl FnOnce(&Path) -> Result<Compiler>,
+        ),
         (files, commit): (&Files, &str),
     ) -> Result<String> {
         // All that can fail without the secret file comes before it is open.
@@ -148,6 +156,11 @@ impl Options {
         ensure_locked(&files.secret)?;
         let memory = files.folder.join("memory");
         private::enter(&memory)?;
+        // Linux could write the memory of this process into a file.
+        ensure!(
+            prevent_core_dumps(),
+            "the limit of core dumps could not be changed"
+        );
         let (folder, _lock) = take_folder(&files.folder, &["compiler"])?;
         let sets = self.sets.iter().map(|(name, folder)| {
             let source = RuleSource {
@@ -160,10 +173,9 @@ impl Options {
                 only_required: false,
                 ask: None,
             };
-            let (rules, _) = read_rules(scope, model, &source, &model.machine.name)?;
             Ok(Set {
                 name: name.clone(),
-                rules,
+                rules: read(&source)?,
                 hash: sha256(&scope.read(&source.file(model))?),
             })
         });
@@ -184,6 +196,9 @@ impl Options {
             eprintln!("{name}: builds the compiler");
             let side = built_with(&trials, (&set.rules, version), &mut vec![]);
             let side = side.map_err(Error::msg)?;
+            if let Some(warning) = side.warning() {
+                eprintln!("{name}: {warning}");
+            }
             check_library(name, side.failed())?;
             eprintln!("{name}: compiles and runs all programs");
             let result =

@@ -448,3 +448,33 @@ fn nothing_is_replaced() {
     assert!(result.is_err() && !files.visible.exists() && !new.exists());
     assert!(has_no_permissions(&files.secret));
 }
+
+/// `vb hidden-half` has the same condition for the rules as `vb generate`. It fails before it
+/// builds or opens anything. The unit tests of the command are in `src/hidden/tests.rs`.
+#[test]
+fn rules_without_a_proof_are_not_measured() {
+    let (secret, hash) = files("unproved");
+    let folder = hash.parent().unwrap();
+    fs::create_dir(secret.parent().unwrap()).unwrap();
+    fs::write(&secret, "").unwrap();
+    fs::set_permissions(&secret, Permissions::from_mode(0o000)).unwrap();
+    fs::write(&hash, "").unwrap();
+    fs::write(folder.join("benchmark.txt"), INVENTED).unwrap();
+    fs::write(folder.join("visible-half.txt"), "i1\ni3\nf1\nlong f\ni5\n").unwrap();
+    fs::write(folder.join("openings.txt"), "").unwrap();
+    let rules = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/unproved-rules");
+    let output = Command::new(env!("CARGO_BIN_EXE_vb"))
+        .args(["hidden-half", "rv32im", "--test-folder"])
+        .arg(folder)
+        .args([format!("start={rules}"), format!("one={rules}")])
+        .output()
+        .unwrap();
+    let errors = String::from_utf8(output.stderr).unwrap();
+    assert!(!output.status.success() && output.stdout.is_empty());
+    assert!(
+        errors.contains("nothing has proved these rules"),
+        "{errors}"
+    );
+    assert!(has_no_permissions(&secret));
+    assert_eq!(fs::read_to_string(folder.join("openings.txt")).unwrap(), "");
+}
