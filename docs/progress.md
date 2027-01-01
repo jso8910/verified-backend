@@ -164,9 +164,9 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-[Q568](questions.md) is open since 31 December, 23:01: four cases in the comparison of a run with its log. Only the merge of #152 waits for it.
+No question is open.
 
-Q402 to Q532 and Q534 to Q567 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it ([section 4](#4-decisions)). The next question is Q569.
+Q402 to Q532 and Q534 to Q568 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it ([section 4](#4-decisions)). The next question is Q569.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
@@ -1321,6 +1321,9 @@ In the order in which the designer made them, since this work began:
   - Q565 a: [the faster check for a warning](decisions.md#choosing-by-the-cost-of-whole-expressions)
   - Q566 1a, 2a and 3a, with two conditions and two changes of prompts: [a second run on ARM](decisions.md#more-details-of-the-optimization-harness), which is not started yet
   - Q567 a for all three, with the addition that an unchecked result does not count as final: [the origin of rules](decisions.md#a-run-uses-only-its-own-rules)
+- 31 December 2026, recorded at 23:14, passed on by vb-advisor ("sounds good" to "Should I tell vb-build to go with both?"):
+  - Q568 a for all four: [the origin of rules](decisions.md#a-run-uses-only-its-own-rules)
+  - Q564, point 6, is now b: [no merging of globals with `-fdata-sections`](decisions.md#llvms-other-steps)
 
 ## 5. Merged pull requests
 

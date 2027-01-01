@@ -74,9 +74,10 @@ fn read(
     let proofs = proofs_in(&files_of(finished, isa, name), isa);
     let rules = read_if_there(scope, &proofs.with_extension("rules"))?;
     let proofs = read_if_there(scope, &proofs)?;
-    let files = rules.as_deref().zip(proofs.as_deref());
     let text = with_model(isa, |model, _| {
-        let origins = breakdown::origins(model, name, &lines, files).map_err(Error::msg)?;
+        let (rules, proofs) = (rules.as_deref(), proofs.as_deref());
+        let origins = breakdown::origins(model, name, &lines, rules, proofs);
+        let origins = origins.map_err(Error::msg)?;
         let options = Options {
             name,
             hand_written: hand_written.as_deref(),
@@ -112,6 +113,11 @@ fn problem(is_contradicted: bool, origins: &Origins) -> Option<String> {
         Origins::NoFiles => Some(
             "the origins of the rules were not checked, because files of the run are missing. Its \
              result does not count as final until they are"
+                .into(),
+        ),
+        Origins::UnknownFiles => Some(
+            "the origins of the rules were not checked, because the log of the run does not say \
+             that it wrote its files. Its result does not count as final until they are"
                 .into(),
         ),
         Origins::NothingWritten | Origins::Optimization | Origins::Same => None,

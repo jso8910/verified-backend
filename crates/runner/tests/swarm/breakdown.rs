@@ -935,7 +935,7 @@ fn the_files_of_a_run_must_have_the_origins_of_its_log() {
     let log = test.log();
     let compare = |log: &str, name: &str, rules: &str, proofs: &str| {
         let lines = parse(complete(log.as_bytes())).unwrap();
-        origins(model, name, &lines, Some((rules, proofs))).unwrap()
+        origins(model, name, &lines, Some(rules), Some(proofs)).unwrap()
     };
     let mismatch = |rules: &str, proofs: &str, parts: &[&str]| {
         let Origins::Mismatch(found) = compare(&log, RUN, rules, proofs) else {
@@ -1015,6 +1015,12 @@ fn the_files_of_a_run_must_have_the_origins_of_its_log() {
         &["the file with the proofs cannot be read"],
     );
 
+    // Q568: the order can decide which rule the compiler takes.
+    let mut parts: Vec<_> = rules.trim_end().split("\n\n").collect();
+    parts.swap(0, 1);
+    let other = parts.join("\n\n") + "\n";
+    mismatch(&other, &proofs, &["the rules of the log in another order"]);
+
     // The entry is about another rule with this name.
     let line = proofs
         .lines()
@@ -1043,9 +1049,15 @@ fn the_files_of_a_run_must_have_the_origins_of_its_log() {
     // Without one of the files.
     let without_files = |log: &str| {
         let lines = parse(complete(log.as_bytes())).unwrap();
-        origins(model, RUN, &lines, None).unwrap()
+        origins(model, RUN, &lines, None, None).unwrap()
     };
     assert_eq!(without_files(&log), Origins::NoFiles);
+    // Any file is one too many if the log has no line about it.
+    let start = parse(log.split_inclusive('\n').next().unwrap().as_bytes()).unwrap();
+    for (rules, proofs) in [(Some(&*rules), None), (None, Some(&*proofs))] {
+        let found = origins(model, RUN, &start, rules, proofs).unwrap();
+        assert_eq!(found, Origins::UnknownFiles);
+    }
     // The log ends at any place. After the line about the files, they are compared.
     let ends: Vec<_> = log.match_indices('\n').map(|(end, _)| end + 1).collect();
     let writing = log.lines().position(|line| line.contains("\"writing\""));
@@ -1053,7 +1065,8 @@ fn the_files_of_a_run_must_have_the_origins_of_its_log() {
     assert!(writing + 1 < ends.len());
     for (number, end) in ends.iter().enumerate() {
         let (with, without) = match number < writing {
-            true => (Origins::NothingWritten, Origins::NothingWritten),
+            // Q568: the log must say that the run wrote them.
+            true => (Origins::UnknownFiles, Origins::NothingWritten),
             false => (Origins::Same, Origins::NoFiles),
         };
         // Also if a part of the next line is there.
@@ -1087,7 +1100,7 @@ fn a_run_that_was_killed_is_compared_with_the_log_up_to_its_files() {
     let log = test.log();
     let lines = parse(log.as_bytes()).unwrap();
     assert!(!rules.contains("select sub") && log.contains("select sub"));
-    let compare = |proofs: &str| origins(model, RUN, &lines, Some((&rules, proofs))).unwrap();
+    let compare = |proofs: &str| origins(model, RUN, &lines, Some(&rules), Some(proofs)).unwrap();
     assert_eq!(compare(&proofs), Origins::Same);
     let wrong = proofs.replace(" llm:", " search:");
     assert!(matches!(compare(&wrong), Origins::Mismatch(_)));
@@ -1115,8 +1128,8 @@ fn a_run_is_compared_with_its_last_files_and_also_without_a_line_about_them() {
     };
     let compare = |log: &str, files: Option<&[String; 2]>| {
         let lines = parse(log.as_bytes()).unwrap();
-        let files = files.map(|[rules, proofs]| (&**rules, &**proofs));
-        origins(model, RUN, &lines, files).unwrap()
+        let [rules, proofs] = [0, 1].map(|one| files.map(|files| &*files[one]));
+        origins(model, RUN, &lines, rules, proofs).unwrap()
     };
     let is_mismatch = |found| assert!(matches!(found, Origins::Mismatch(_)), "{found:?}");
     submit("add", "ADD");

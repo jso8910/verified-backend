@@ -476,6 +476,38 @@ fn a_run_whose_files_do_not_match_its_log_does_not_count() {
             assert!(text.contains("\n## "), "{text}");
             fs::write(&missing, whole).unwrap();
         }
+
+        // Q568: the same if the run has not finished. Without the line about its files, they
+        // are an error, and without them, there is nothing to compare.
+        let log = folder.join("run/log.jsonl");
+        let whole = fs::read_to_string(&log).unwrap();
+        let (before, _) = whole.split_once("\"ending\"").unwrap();
+        let written = &before[..=before.rfind('\n').unwrap()];
+        let line = written.trim_end().rfind('\n').unwrap() + 1;
+        assert!(written[line..].contains("\"writing\""));
+        let away = folder.join("away");
+        for (log_text, finished, why) in [
+            (written, &rules, None),
+            (written, &away, Some("is not there")),
+            (
+                &written[..line],
+                &rules,
+                Some("its log does not say that it wrote them"),
+            ),
+        ] {
+            fs::write(&log, log_text).unwrap();
+            let (text, error) = with_files(&folder, finished);
+            assert_eq!(text.contains(COMPARED), why.is_none(), "{text}");
+            assert_eq!(
+                error.contains("does not count as final"),
+                why.is_some(),
+                "{error}"
+            );
+            if let Some(why) = why {
+                assert!(text.contains(NOT_CHECKED) && text.contains(why), "{text}");
+                assert!(text.contains("does not count as final"), "{text}");
+            }
+        }
     }
 }
 

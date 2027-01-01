@@ -43,6 +43,9 @@ pub(crate) fn no_source(number: u64) -> String {
 /// these lines of its log. Says for each kind of difference which rules have it, and nothing if there is none.
 /// Answers and versions are not compared.
 ///
+/// The order of the rules counts too, because it can decide which rule the compiler takes
+/// (Q568).
+///
 /// Nothing is proved here. It is an error if the log itself has a mistake.
 pub fn origin_mismatches(
     model: &TargetModel,
@@ -52,11 +55,13 @@ pub fn origin_mismatches(
     proofs: &str,
 ) -> Result<Vec<String>, String> {
     let mut logged = BTreeMap::new();
+    let mut order = vec![];
     for rule in rules_after(model, lines)? {
         let line = lines.iter().find(|line| line.number == rule.call);
         let source = line.and_then(|line| source_of(&line.event));
         let source = source.ok_or_else(|| no_source(rule.call))?;
         let set = RuleSet::parse(model, &rule.text)?;
+        order.push(rule.name.clone());
         logged.insert(rule.name, (set.rules, source(run.into())));
     }
     let set = match RuleSet::parse(model, rules) {
@@ -100,6 +105,11 @@ pub fn origin_mismatches(
     for name in logged.keys().filter(|name| !is_in_file(name)) {
         let what = "the rule file lacks these rules of the log";
         found.entry(what.into()).or_default().push(name);
+    }
+    if found.is_empty() && !set.rules.iter().map(|rule| &rule.name).eq(&order) {
+        return Ok(vec![
+            "the rule file has the rules of the log in another order".into(),
+        ]);
     }
     let found = found.into_iter().map(|(what, names)| {
         let first = names[..names.len().min(NAMED)].join("`, `");

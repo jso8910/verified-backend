@@ -51,6 +51,9 @@ pub enum Origins {
     NoFiles,
     /// The run has not finished and has written no files, so there is nothing to compare.
     NothingWritten,
+    /// The run has not finished, and its log has no line about writing files, but there are
+    /// some. So the log is incomplete, or they are from somewhere else. That is an error.
+    UnknownFiles,
     /// An optimization writes no rule files yet, so there is nothing to compare.
     Optimization,
 }
@@ -64,6 +67,9 @@ impl Origins {
             Self::NoFiles => {
                 Some("the rule file of the run or its file with the proofs is not there")
             }
+            Self::UnknownFiles => {
+                Some("there are files of the run, but its log does not say that it wrote them")
+            }
             Self::Optimization => Some("an optimization writes no rule files yet"),
             Self::NothingWritten => Some("the run has not finished and has written no files yet"),
         }
@@ -72,13 +78,14 @@ impl Origins {
 
 /// Compares the origins in the files of a run with its log, up to the line where the run wrote
 /// them last. Other answers and versions are no difference, because somebody can have used
-/// `vb prove` later (Q567). `files` are the rule file and the
-/// file with the proofs, or `None` if one of them is not there.
+/// `vb prove` later (Q567). `None`
+/// means that the rule file or the file with the proofs is not there.
 pub fn origins(
     model: &TargetModel,
     run: &str,
     lines: &[Line],
-    files: Option<(&str, &str)>,
+    rules: Option<&str>,
+    proofs: Option<&str>,
 ) -> Result<Origins, String> {
     let events = || lines.iter().map(|line| &line.event);
     if matches!(events().next(), Some(Event::Optimizes(_))) {
@@ -90,9 +97,10 @@ pub fn origins(
     let end = match lines.iter().rposition(is_writing) {
         _ if is_finished => lines.len(),
         Some(written) => written + 1,
+        None if rules.or(proofs).is_some() => return Ok(Origins::UnknownFiles),
         None => return Ok(Origins::NothingWritten),
     };
-    let Some((rules, proofs)) = files else {
+    let (Some(rules), Some(proofs)) = (rules, proofs) else {
         return Ok(Origins::NoFiles);
     };
     let found = origin_mismatches(model, run, &lines[..end], rules, proofs)?;
