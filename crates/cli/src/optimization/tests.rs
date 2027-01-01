@@ -42,6 +42,16 @@ fn final_rules_has_few_options() {
     }
 }
 
+#[test]
+fn better_rules_needs_a_part_and_a_search() {
+    let rules = BetterRules::parse("run/again", "found", &["--seconds", "7"]).unwrap();
+    assert_eq!((&*rules.part.run, &*rules.part.name), ("run", "again"));
+    assert_eq!(rules.search, "found");
+    assert_eq!(rules.part.settings.proof_limit, Duration::from_secs(7));
+    assert!(BetterRules::parse("run", "found", &[]).is_err());
+    assert!(BetterRules::parse("run/again", "found", &["--budget", "5"]).is_err());
+}
+
 /// Agents hear whether the rules that they start with come from the search too.
 #[test]
 fn the_start_says_whether_the_run_has_searched() {

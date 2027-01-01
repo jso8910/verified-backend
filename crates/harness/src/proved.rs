@@ -1540,6 +1540,7 @@ pub(crate) mod tests {
             number: 3,
             milliseconds: 0,
             event: Event::Changed(Change {
+                places: vec![],
                 steps: BTreeMap::new(),
                 call: 2,
                 removed: vec![],
@@ -1606,6 +1607,7 @@ pub(crate) mod tests {
             number: 3,
             milliseconds: 0,
             event: Event::Changed(Change {
+                places: vec![],
                 steps: BTreeMap::new(),
                 call: 2,
                 removed: vec![],
@@ -1637,6 +1639,7 @@ pub(crate) mod tests {
             number: 3,
             milliseconds: 0,
             event: Event::Changed(Change {
+                places: vec![],
                 steps: BTreeMap::new(),
                 call: 2,
                 removed: vec![],
@@ -1815,6 +1818,7 @@ pub(crate) mod tests {
             number: 3,
             milliseconds: 0,
             event: Event::Changed(Change {
+                places: vec![],
                 steps: BTreeMap::new(),
                 call: 2,
                 removed: vec![],
@@ -1880,6 +1884,7 @@ pub(crate) mod tests {
                 number: 3,
                 milliseconds: 0,
                 event: Event::Changed(Change {
+                    places: vec![],
                     steps: BTreeMap::new(),
                     call: 2,
                     removed: vec![],
@@ -1942,6 +1947,7 @@ pub(crate) mod tests {
             number: 3,
             milliseconds: 0,
             event: Event::Changed(Change {
+                places: vec![],
                 steps: BTreeMap::new(),
                 call: 2,
                 removed: vec![],
@@ -2139,6 +2145,56 @@ pub(crate) mod tests {
         }
         for (removed, added) in [("x", ""), ("a a", ""), ("a", "b"), ("", "x x")] {
             assert!(exchange(removed, added).is_err(), "{removed} {added}");
+        }
+    }
+
+    /// Every better rule stays where the worse one was, because the order can decide.
+    #[test]
+    fn better_rules_get_the_place_of_their_own_rule() {
+        let exchange = |removed: &str, added: &str, places: &str| {
+            let words = |text: &str| text.split_whitespace().map(String::from).collect();
+            let rules = |text: &str| -> Vec<Logged> {
+                let named = |name| Logged {
+                    name,
+                    ..logged(ADD)
+                };
+                let names: Vec<String> = words(text);
+                names.into_iter().map(named).collect()
+            };
+            let (removed, places): (Vec<_>, Vec<_>) = (words(removed), words(places));
+            let rules = exchange_in_places(rules("a b c d"), &removed, rules(added), &places);
+            rules.map(|rules| {
+                rules
+                    .into_iter()
+                    .map(|rule| rule.name)
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+        };
+        for (removed, added, places, expected) in [
+            ("d b", "x y", "d b", "a y c x"),
+            // One new rule for two old ones.
+            ("b d", "x", "b", "a x c"),
+            ("b", "b", "b", "a b c d"),
+        ] {
+            assert_eq!(
+                exchange(removed, added, places),
+                Ok(expected.into()),
+                "{removed}"
+            );
+        }
+        for (removed, added, places) in [
+            ("b", "x y", "b"),
+            ("b", "x", "c"),
+            ("b", "c", "b"),
+            ("b d", "x x", "b d"),
+            ("b z", "x", "b"),
+            ("b", "x y", "b b"),
+        ] {
+            assert!(
+                exchange(removed, added, places).is_err(),
+                "{removed} {added} {places}"
+            );
         }
     }
 }

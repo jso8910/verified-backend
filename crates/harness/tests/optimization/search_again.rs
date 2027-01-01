@@ -30,11 +30,11 @@ fn refused(name: &str) -> PathBuf {
     folder
 }
 
-fn log_of_run(folder: &Path) -> PathBuf {
+pub fn log_of_run(folder: &Path) -> PathBuf {
     folder.join(RUN).join("log.jsonl")
 }
 
-fn log_of(folder: &Path, name: &str) -> PathBuf {
+pub fn log_of(folder: &Path, name: &str) -> PathBuf {
     folder.join(RUN).join(name).join("log.jsonl")
 }
 

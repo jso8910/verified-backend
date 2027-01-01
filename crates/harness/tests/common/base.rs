@@ -110,10 +110,22 @@ const NOT_REQUIRED: [&str; 17] = [
 /// process makes it again, so this test program must not run twice at once in one worktree.
 pub fn finished_run() -> &'static Path {
     static FOLDER: OnceLock<PathBuf> = OnceLock::new();
-    FOLDER.get_or_init(|| finish_run("optimization-base", Accepted::All))
+    FOLDER.get_or_init(|| finish_run("optimization-base", Accepted::All, |rules| rules))
 }
 
-fn finish_run(name: &str, accepted: Accepted) -> PathBuf {
+/// A finished run with these rules instead of some of [`small_finished_run`], and with more.
+/// It is made each time.
+pub fn finish_with(name: &str, instead: &[(&str, &str)], more: &[&str]) -> PathBuf {
+    finish_run(name, Accepted::Few, |mut rules| {
+        for (old, new) in instead {
+            assert!(rules.contains(old), "{old}");
+            rules = rules.replacen(old, new, 1);
+        }
+        [&[&*rules], more].concat().join("\n\n")
+    })
+}
+
+fn finish_run(name: &str, accepted: Accepted, change: impl FnOnce(String) -> String) -> PathBuf {
     let _starting = one_start();
     let model = model("toymin");
     let folder = folder(name);
@@ -137,6 +149,7 @@ fn finish_run(name: &str, accepted: Accepted) -> PathBuf {
     let rules = rules.join("\n\n");
     let rules = rules.replacen(pattern, &format!("{pattern}  {COMMENT}\n"), 1);
     assert!(rules.contains(COMMENT));
+    let rules = change(rules);
     let split = RuleSet::split(model, &rules).unwrap();
     let commented = split.iter().find(|(text, _)| text.contains(COMMENT));
     let proofs = format!("proof {}\n{STEPS}", commented.unwrap().1.name);
@@ -163,10 +176,10 @@ pub fn small_base(name: &str) -> PathBuf {
 /// [`finished_run`] for [`small_base`].
 pub fn small_finished_run() -> &'static Path {
     static FOLDER: OnceLock<PathBuf> = OnceLock::new();
-    FOLDER.get_or_init(|| finish_run("optimization-small-base", Accepted::Few))
+    FOLDER.get_or_init(|| finish_run("optimization-small-base", Accepted::Few, |rules| rules))
 }
 
-fn copy(finished: &Path, name: &str) -> PathBuf {
+pub fn copy(finished: &Path, name: &str) -> PathBuf {
     let folder = folder(&format!("optimization-{name}"));
     fs::create_dir_all(folder.join(RUN)).unwrap();
     let log = Path::new(RUN).join("log.jsonl");
