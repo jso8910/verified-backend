@@ -524,7 +524,7 @@ mod tests {
             "SRL", "SRA",
         ];
         assert_eq!(flagged, expected);
-        // They write or read flags, read the old value, or jump.
+        // They write flags, read them too, only read them, read the old value, or jump.
         let flagged = instructions_with(
             "isReMaterializable",
             &isa_arm::machine(),
@@ -532,7 +532,7 @@ mod tests {
         );
         let has = |name: &str| flagged.iter().any(|flagged| flagged == name);
         assert!(has("MOV_I") && has("MVN_I"), "{flagged:?}");
-        for name in ["MOVS_I", "MOV_I_COND", "ADC_I", "MOV_I_PC"] {
+        for name in ["ADDS_I", "MOVS_I", "ADC_I", "MOV_I_COND", "MOV_I_PC"] {
             assert!(!has(name), "{name}");
         }
     }
