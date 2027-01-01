@@ -6387,8 +6387,9 @@ mod tests {
         assert_eq!(state_of(&run, 1), SubmissionState::WaitsForProof);
     }
 
-    /// Two rules for `a << 1`, which LLVM leaves to the rules. Only the solver can find out that both apply only to it. Without
-    /// temporary registers, so that each counts for the other (Q527).
+    /// Two rules for `a << 1`, which LLVM leaves to the rules. Only the solver can find out
+    /// that both apply only to it. Without temporary registers, so that each counts for the
+    /// other (Q527).
     fn odd() -> String {
         let rule = |(name, condition): (&str, &str)| {
             format!("select {name}\n  (shl $a #c)\n  if {condition}\n  ADD rd=$dst ra=$a rb=$a")
