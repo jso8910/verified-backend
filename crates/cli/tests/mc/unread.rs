@@ -102,6 +102,12 @@ fn wrong_ends(blocks: &[Block], flags: &BTreeSet<&str>, problems: &mut Vec<Strin
     }
 }
 
+/// A number and `B`.
+fn is_position(text: &str) -> bool {
+    let number = text.strip_suffix('B');
+    number.is_some_and(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// A proposal that waits for Q589 in docs/questions.md: the only undefined registers that
 /// machine code may have. An instruction can read a flag with some of its operators only.
 /// With another one, its use of the flag is marked as `undef`.
@@ -137,6 +143,11 @@ impl UnusedFlags {
     /// not read with its operators. A line that cannot be read completely is not explained.
     pub fn explains(&self, line: &str) -> bool {
         let text = line.split(" :: ").next().unwrap();
+        // After registers are allocated, LLVM prints a position first, such as `384B`.
+        let text = match text.split_once('\t') {
+            Some((position, text)) if is_position(position) => text,
+            _ => text,
+        };
         let (_, text) = text.split_once(" = ").unwrap_or(("", text));
         let Some((opcode, operands)) = text.trim().split_once(' ') else {
             return false;
@@ -515,7 +526,12 @@ fn only_unused_flags_may_be_undefined() {
             "{condition}"
         );
     }
+    let positioned = |prefix: &str, operator| format!("{prefix}\t{}", load(operator, mark));
+    assert!(unused.explains(&positioned("384B", "0")));
     for wrong in [
+        positioned("384B", "1"),
+        positioned("undef", "0"),
+        positioned("B", "0"),
         // Another register, another kind of use, or one more.
         load("0", "implicit undef $r_r6"),
         load("0", "implicit killed undef $r_sr_c"),
