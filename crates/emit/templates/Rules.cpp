@@ -2505,7 +2505,7 @@ bool RuleSelector::expand(MachineInstr &MI) {
   if (!R)
     return false;
   RuleSelector Selector(*MI.getParent(), MI, MI.getDebugLoc());
-  // Not the rule in the mark of MI: LLVM can have turned a branch around.
+  // Not the rule in the mark of MI: a branch that LLVM built again has no mark.
   Selector.setOrigin(Origin::of(MI));
   Selector.Writing = R->Name;
   SmallVector<Register, 8> Slots;

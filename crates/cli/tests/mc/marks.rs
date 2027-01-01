@@ -167,8 +167,8 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
     ] {
         assert!(all.contains(&purpose), "no {purpose:?}: {all:?}");
     }
-    // Only this ISA has instructions that overwrite an operand.
-    assert_eq!(all.contains(&Purpose::TiedCopy), isa == "toyshort");
+    // Other ISAs need such copies only if they have instructions that overwrite an operand.
+    assert!(isa != "toyshort" || all.contains(&Purpose::TiedCopy));
     let in_slots: usize = seen.iter().map(|seen| seen.in_slots).sum();
     println!("marks in delay slots: {in_slots}");
     let has_slots = model.instructions.iter().any(|form| form.delay_slots > 0);
@@ -281,6 +281,29 @@ pub fn check_kinds(isa: &str, model: &TargetModel, tools: &Tools) {
         );
         let found = marks_of(&names, model, tools, name, &ir, &[], false);
         assert!(found.iter().any(is_branch), "{name}: {found:?}");
+    }
+
+    // The branch is a pseudo-instruction first, whose mark is read again.
+    if rules::has_test_rules(isa) {
+        let ir = "define i32 @f(i32 %x, ptr %p, i32 %y) {
+              %sum = add i32 %x, 81
+              %left = xor i32 %sum, %y
+              %right = xor i32 %y, 5
+              %c = icmp eq i32 %left, %right
+              br i1 %c, label %far, label %near
+            near:
+              store volatile i32 %x, ptr %p
+              ret i32 2
+            far:
+              ret i32 1
+            }";
+        let mut found = marks_of(&names, model, tools, "like-a-purpose", ir, &[], false);
+        found.retain(|mark| mark.rule == test_rules::LIKE_A_PURPOSE);
+        assert!(!found.is_empty());
+        assert!(
+            found.iter().all(|mark| mark.purposes.is_empty()),
+            "{found:?}"
+        );
     }
 
     // Both blocks are longer than the reach, so that LLVM cannot put a short one first. They

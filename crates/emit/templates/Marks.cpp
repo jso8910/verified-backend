@@ -18,27 +18,27 @@ static cl::opt<bool>
 
 /// What the names of the symbols start with. crates/programs/src/measure/mark.rs
 /// reads them, and describes what follows.
-static constexpr StringLiteral Prefix = "$rule.";
+static constexpr StringLiteral Prefix = "$rule:";
 
 static StringRef purposeName(Purpose P) {
   switch (P) {
   case Purpose::Copy:
-    return ".copy";
+    return ":copy";
   case Purpose::TiedCopy:
-    return ".tied_copy";
+    return ":tied_copy";
   case Purpose::Spill:
-    return ".spill";
+    return ":spill";
   case Purpose::SavedRegister:
-    return ".saved_register";
+    return ":saved_register";
   case Purpose::StackPointer:
-    return ".stack_pointer";
+    return ":stack_pointer";
   case Purpose::LongJump:
-    return ".long_jump";
+    return ":long_jump";
   }
   llvm_unreachable("covered switch");
 }
 
-MDNode *llvm::@ID@::markOf(const MachineInstr &MI) {
+static MDNode *markOf(const MachineInstr &MI) {
   if (!MarksRules)
     return nullptr;
   // A sanitizer can use the same place for something else.
@@ -57,7 +57,7 @@ Origin Origin::of(const MachineInstr &MI) {
   Origin Result;
   if (const MDNode *Mark = markOf(MI)) {
     StringRef Text = textOf(*Mark).drop_front(Prefix.size());
-    Result.Text = Text.substr(Text.find_first_of(".$")).str();
+    Result.Text = Text.substr(Text.find_first_of(":$")).str();
   }
   return Result;
 }
@@ -90,7 +90,7 @@ llvm::@ID@::takeMarks(MachineFunction &MF) {
       if (!formOf(MI.getOpcode()))
         continue;
       StringRef Name = Mark ? textOf(*Mark) : StringRef(Prefix);
-      if (Name.find_first_of(".$", Prefix.size()) == Prefix.size() ||
+      if (Name.find_first_of(":$", Prefix.size()) == Prefix.size() ||
           Name == Prefix)
         internalError("an instruction does not say which rule wrote it",
                       MF.getName());

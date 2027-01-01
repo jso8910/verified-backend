@@ -2,7 +2,7 @@
 use std::{collections::BTreeSet, fmt, str::FromStr};
 
 /// What the names of marks start with. The simulator does not show symbols with a `$`.
-pub(super) const PREFIX: &str = "$rule.";
+pub(super) const PREFIX: &str = "$rule:";
 
 /// What an instruction is for, if the program did not ask for it. An instruction can have
 /// several: the copy for a tied operand is also a copy.
@@ -19,7 +19,8 @@ pub enum Purpose {
     Spill,
     /// Saves or restores a register of the caller, at the start or end of a function.
     SavedRegister,
-    /// Moves the stack or frame pointer.
+    /// Moves the stack or frame pointer. A stack variable of variable size moves it with a
+    /// copy, which has only `Copy`.
     StackPointer,
     /// Gets the address of a jump that is too far for one instruction.
     LongJump,
@@ -38,8 +39,8 @@ impl Purpose {
 }
 
 /// The mark of an instruction. As text, it is the name of the rule, then each purpose after a
-/// `.`, and each rewrite after a `$`, in any order: `add_imm.copy$mul_by_5`. Names of rules
-/// have neither character.
+/// `:`, and each rewrite after a `$`, in any order: `add_imm:copy$mul_by_5`. Names of rules
+/// have neither character, but they can have a `.` (`tokens` in crates/rules/src/parse.rs).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Mark {
     /// The rule that wrote the instruction.
@@ -53,7 +54,7 @@ impl FromStr for Mark {
     type Err = String;
 
     fn from_str(text: &str) -> Result<Self, String> {
-        let next = |text: &str| text.find(['.', '$']).unwrap_or(text.len());
+        let next = |text: &str| text.find([':', '$']).unwrap_or(text.len());
         let (rule, mut rest) = text.split_at(next(text));
         let mut mark = Self {
             rule: rule.to_owned(),
@@ -85,7 +86,7 @@ impl fmt::Display for Mark {
         f.write_str(&self.rule)?;
         for (name, purpose) in Purpose::NAMES {
             if self.purposes.contains(&purpose) {
-                write!(f, ".{name}")?;
+                write!(f, ":{name}")?;
             }
         }
         self.rewrites

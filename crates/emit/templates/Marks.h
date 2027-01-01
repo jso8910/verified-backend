@@ -17,7 +17,6 @@
 namespace llvm {
 class MachineFunction;
 class MachineInstr;
-class MDNode;
 } // namespace llvm
 
 namespace llvm::@ID@ {
@@ -33,7 +32,8 @@ enum class Purpose {
   Spill,
   /// Saves or restores a register of the caller.
   SavedRegister,
-  /// Moves the stack or frame pointer.
+  /// Moves the stack or frame pointer. A stack variable of variable size moves it with a
+  /// copy, which has only `Copy`.
   StackPointer,
   /// Gets the address of a jump that is too far for one instruction.
   LongJump,
@@ -55,12 +55,9 @@ public:
   void mark(MachineInstr &MI, StringRef Rule) const;
 
 private:
-  /// As in the mark, such as `.copy.spill`.
+  /// As in the mark, such as `:copy:spill`.
   std::string Text;
 };
-
-/// The mark of MI, for an instruction that is built again. Null if it has none.
-MDNode *markOf(const MachineInstr &MI);
 
 /// Removes the marks from the instructions, and returns the symbol for each. Without the
 /// option, there are none. It is an internal error if an instruction that only rules write

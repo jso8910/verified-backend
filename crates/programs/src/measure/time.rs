@@ -1,6 +1,6 @@
 //! Which marks the cycles of a program belong to.
 //!
-//! A mark is a local symbol `$rule.NAME` at an instruction. The whole instruction belongs to
+//! A mark is a local symbol `$rule:NAME` at an instruction. The whole instruction belongs to
 //! it, and nothing behind the instruction does. `NAME` is a [`Mark`]. The generated compiler
 //! writes them with its option `-TRIPLE-test-rule-marks`.
 use std::collections::BTreeMap;
