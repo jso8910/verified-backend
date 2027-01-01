@@ -63,7 +63,7 @@ Two more passes of LLVM are on from `-O1`, in `TargetMachine.cpp`:
 
 - **GlobalMerge puts variables together that a function uses together.** Then the function needs only one address, and its instructions add the distances. All of them must fit: `common_offset` in `processor.rs` finds the largest size so that each load, store and addition reaches everything in it. That is 2047 bytes on RV32IM, 32767 on OpenRISC, 511 on Lanai, 255 on ARM and 31 on toyshort. An ISA without such offsets merges nothing.
   - Variables of other files are merged too, and keep their names. Not merged are constants, and variables that another file or a library can replace, or that are marked as `used`. Variables with a section of their own stay in it.
-  - With `-fdata-sections`, the linker can no longer remove a merged variable that nothing uses, because it is now in one section with the others.
+  - With `-fdata-sections`, the linker can no longer remove a merged variable that nothing uses, because it is now in one section with the others. And merged variables are then in `.data..L_MergedGlobals` and `.bss..L_MergedGlobals.1`. So a linker script that places a variable by the name `.data.NAME` or `.bss.NAME` does not find it, and there is no error. Variables with `__attribute__((section))` keep their section. LLVM's RISC-V backend does the same.
   - LLVM's switch for measurements is `-enable-global-merge=false`.
 - **TypePromotion calculates with whole registers instead of 8 or 16 bits,** if no overflow can change the result. That saves the instructions that cut a number off. LLVM's switch for measurements is `-disable-type-promotion`.
 

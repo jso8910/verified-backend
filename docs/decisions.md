@@ -635,7 +635,7 @@ LLVM asks each backend questions about its processor, for example which addresse
 
 Decided on 31 December 2026 (passed on by vb-advisor: "yes" to "Should I tell vb-build to build the first two steps after the current work on LLVM's questions, leave tail calls for later, and measure now how much of our gap comes from LLVM's newer way of picking instructions?"). Before, the steps of LLVM's own backends for RV32IM and ARM were switched off one at a time, to see what each is worth.
 
-- **Merging globals and type promotion are built,** after the answers about the processor. Both are passes of LLVM. The numbers that they need are worked out from the ISA description. Not on main yet.
+- **Merging globals and type promotion are built,** after the answers about the processor. Both are passes of LLVM. The numbers that they need are worked out from the ISA description. Built.
 - **The settings for merging globals** (Q564, option a for all six, 31 December 2026, passed on by vb-advisor):
   - They are merged from `-O1` on, as in LLVM's RISC-V backend.
   - Variables that other files can use are merged too. Constants are not.

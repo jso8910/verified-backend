@@ -172,12 +172,17 @@ pub fn check_merged(isa: &str, model: &TargetModel, tools: &Tools) {
         "{text}"
     );
 
-    // LLVM's switch for the measurements, and nothing happens without optimization.
+    // From -O1, but not with LLVM's switch for the measurements.
     let ir = tools.path("merged_kinds.ll");
-    for option in ["-enable-global-merge=false", "-O0"] {
+    for (option, is_merged) in [
+        ("-O0", false),
+        ("-O1", true),
+        ("-enable-global-merge=false", false),
+    ] {
         let run = tools.llc(&["-o", "-", option], &ir);
         run.succeeded();
-        assert!(!run.output.contains("_MergedGlobals"), "{option}");
+        let found = run.output.contains("_MergedGlobals");
+        assert_eq!(found, is_merged, "{option}");
     }
 
     // Clang refuses thread-local variables, and the backend those in LLVM IR.
@@ -247,6 +252,16 @@ pub fn check_promoted(isa: &str, model: &TargetModel, tools: &Tools) {
             "{name}: {off}\n{on}"
         );
     }
+    // Without optimization, the pass does not run, so its switch changes nothing.
+    let code = |options: &[&str]| {
+        let run = tools.llc(&[&["-O0", "-o", "-"], options].concat(), &ir);
+        run.succeeded();
+        run.output.clone()
+    };
+    assert!(
+        code(&[]) == code(&["-disable-type-promotion"]),
+        "promoted at -O0"
+    );
     // A sign cannot be compared in a larger register without extending it.
     assert_eq!(on["bytes17"], off["bytes17"]);
     run_programs(
