@@ -16,4 +16,4 @@ The start of this run [replaces `value_sli.2`](decisions.md#starting-and-continu
 - b) Change nothing. The first agent that tries the rule ends the run.
 - c) The harness refuses this rule for agents before it asks the prover, and says why. Then nothing about contradictions changes. But it is a special case that nothing else has.
 
-If there is no answer when everything else for Lanai is ready, Claude builds c, because [Q550 a](decisions.md#more-details-of-the-optimization-harness) says to take the strictest option meanwhile.
+If there is no answer when everything else for Lanai is ready, Claude builds c, because [Q550 a](decisions.md#small-details-that-the-coordinator-may-settle) says to take the strictest option meanwhile.
