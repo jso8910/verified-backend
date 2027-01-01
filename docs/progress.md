@@ -164,9 +164,9 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-No question is open.
+- [Q569](questions.md): how the run on Lanai starts without the rule of stage 4 that is refused now.
 
-Q402 to Q532 and Q534 to Q568 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it ([section 4](#4-decisions)). The next question is Q569.
+Q402 to Q532 and Q534 to Q568 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it ([section 4](#4-decisions)). The next question is Q570.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
@@ -1000,6 +1000,29 @@ The seven conditions, as Claude sent them:
 7. At most 12,000,000 weighted tokens and $1.20.
 
 **"Goes well" for the next run:** the last one ended normally, no proved rule gave a wrong program, also not in GCC's complete tests afterwards, and Claude has read its log and found no mistake of the harness that makes the next run useless.
+
+### The second run on ARM, and the first on Lanai
+
+The designer's own message (31 December 2026, 23:43):
+
+> Start the second optimization run on ARM (arm7tdmi) once, without asking me again, as soon as all of these conditions hold. This approval is valid until 2 January 2027, 9:00.
+>
+> 1. The corrections from Q566 are merged on main, with their reviews and without an open serious finding: faster checks, answers of the solver kept for the whole run, shorter answers, the normal limit for every area.
+> 2. All rules are proved again on that version, none is wrong, and the complete tests and our C programs on all eight ISAs passed on it.
+> 3. Checking one submission takes less than 2 minutes for each of four agents that submit at the same time, measured without an LLM on that version.
+> 4. The start without an LLM passed on ARM.
+> 5. The prompts are the ones I approved on 31 December. Small changes of wording from the review are fine if the meaning stays the same.
+>
+> Settings: as in the first run, Haiku 5.5 with medium effort, from the rules of stage 4, 3 rounds, 4 agents at once, at most 12,000,000 weighted tokens and $1.20.
+>
+> After ARM, you may also start the first optimization run on Lanai once, with the same settings and a budget of its own of the same size, if:
+> - ARM ended normally, no proved rule gave a wrong program, also not in GCC's tests, and its log is read,
+> - the corrections for Lanai (Q409 and Q420) are merged, and its rules are proved again,
+> - conditions 2 to 5 also hold for Lanai.
+>
+> If a mistake in the tool stops a run, you may continue it after a reviewed correction, within the same budget. A new start from the beginning needs a new message from me. If a condition does not hold, do not start, and write down why.
+>
+> While I am away, Q550 a holds for these two runs. This does not include the hidden half, the unseen ISA, larger budgets or any other run.
 
 ## 4. Decisions
 

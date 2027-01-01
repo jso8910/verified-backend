@@ -1885,7 +1885,7 @@ Decided on 31 December 2026, in the morning, passed on by vb-advisor. Nothing he
 
 **A second run on ARM** (Q566, 31 December 2026, passed on by vb-advisor), because [the first one](harnesses.md#the-third-real-run-arm) brought almost nothing:
 
-- **It runs once, from the rules of stage 4 again,** with 12,000,000 weighted tokens and $1.20 (1a). It still needs the designer's own message for the start.
+- **It runs once, from the rules of stage 4 again,** with 12,000,000 weighted tokens and $1.20 (1a). The designer has ordered the start, with [conditions](progress.md#the-second-run-on-arm-and-the-first-on-lanai) and until 2 January 2027, 9:00. After it, the first run on Lanai may follow, with conditions of its own.
 - **Every area gets the normal limit of 400,000 tokens** (2a). The tool refuses a smaller one and says why. Not built.
 - **Two conditions for the start:** checking one submission takes less than 2 minutes with four agents at once, measured without an LLM. And the prompts have the hint about divisions.
 - **The changed prompts are approved** (31 December 2026, passed on by vb-advisor). The wording may still change in the review if the meaning stays the same. If the meaning changes, the designer sees the text again. The start of the run is a separate message of the designer.
