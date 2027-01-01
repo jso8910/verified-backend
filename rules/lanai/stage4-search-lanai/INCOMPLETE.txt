@@ -1,0 +1,6 @@
+These rules are INCOMPLETE. Programs that need one of these entries of the work list do not compile:
+
+no rule covers `shl`: no rule applies
+no rule covers `shru`: no rule applies
+no rule covers `shrs`: no rule applies
+no rule covers `sext8`: no rule applies

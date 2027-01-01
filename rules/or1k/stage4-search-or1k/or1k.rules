@@ -1,0 +1,1991 @@
+select value_movhi
+  (value #c)
+  if c & 65535 == 0
+  MOVHI rd=$dst imm=zext(c >> 16, 16)
+
+select value_movhi_xori
+  (value #c)
+  MOVHI rd=$t1 imm=zext(c + 32768 >> 16, 16)
+  XORI rd=$dst ra=$t1 imm=c
+
+select value_movhi_ori
+  (value #c)
+  if c & 65535 == 65535
+  MOVHI rd=$t1 imm=zext(c >> 16, 16)
+  ORI rd=$dst ra=$t1 imm=c
+
+select value_movhi_ori.2
+  (value #c)
+  MOVHI rd=$t1 imm=zext(c >> 16, 16)
+  ORI rd=$dst ra=$t1 imm=c
+
+select value_movhi_ori.3
+  (value #c)
+  if c & 65535 == 65535
+  MOVHI rd=$t1 imm=zext(c >> 16, 16)
+  ORI rd=$dst ra=$t1 imm=zext(c, 16)
+
+select value_movhi_ori.4
+  (value #c)
+  MOVHI rd=$t1 imm=zext(c >> 16, 16)
+  ORI rd=$dst ra=$t1 imm=zext(c, 16)
+
+select value_movhi_ori.5
+  (value @s)
+  MOVHI rd=$t1 imm=reloc("hi", @s)
+  ORI rd=$dst ra=$t1 imm=reloc("lo", @s)
+
+select copy_extws
+  (copy $a)
+  EXTWS rd=$dst ra=$a
+
+select add_add
+  (add $a $b)
+  ADD rd=$dst ra=$a rb=$b
+
+select add_extws
+  (add $a #c)
+  if c == 0
+  EXTWS rd=$dst ra=$a
+
+select add_addi
+  (add $a #c)
+  ADDI rd=$dst ra=$a imm=c
+
+select add_movhi_add
+  (add $a #c)
+  if c & 65535 == 0
+  MOVHI rd=$t1 imm=zext(c >> 16, 16)
+  ADD rd=$dst ra=$t1 rb=$a
+
+select add_addi_addi
+  (add $a #c)
+  ADDI rd=$t1 ra=$a imm=c - -32768
+  ADDI rd=$dst ra=$t1 imm=-32768
+
+select add_addi_addi.2
+  (add $a #c)
+  ADDI rd=$t1 ra=$a imm=c - 1
+  ADDI rd=$dst ra=$t1 imm=1
+
+select add_addi_addi.3
+  (add $a #c)
+  ADDI rd=$t1 ra=$a imm=c - 32767
+  ADDI rd=$dst ra=$t1 imm=32767
+
+select sub_sub
+  (sub $a $b)
+  SUB rd=$dst ra=$a rb=$b
+
+select sub_extws
+  (sub $a #c)
+  if c == 0
+  EXTWS rd=$dst ra=$a
+
+select sub_addi
+  (sub $a #c)
+  ADDI rd=$dst ra=$a imm=-c
+
+select sub_movhi_sub
+  (sub $a #c)
+  if c & 65535 == 0
+  MOVHI rd=$t1 imm=zext(c >> 16, 16)
+  SUB rd=$dst ra=$a rb=$t1
+
+select sub_addi_addi
+  (sub $a #c)
+  ADDI rd=$t1 ra=$a imm=32 - c
+  ADDI rd=$dst ra=$t1 imm=-32
+
+select sub_addi_addi.2
+  (sub $a #c)
+  ADDI rd=$t1 ra=$a imm=~c
+  ADDI rd=$dst ra=$t1 imm=1
+
+select sub_xori
+  (sub #c $a)
+  if c == -1
+  XORI rd=$dst ra=$a imm=-1
+
+select sub_xori_xori
+  (sub #c $a)
+  if c & 65535 == 65535
+  XORI rd=$t1 ra=$a imm=sext(c >> 16, 16)
+  XORI rd=$dst ra=$t1 imm=~c
+
+select sub_movhi_sub.2
+  (sub #c $a)
+  if c & 65535 == 0
+  MOVHI rd=$t1 imm=zext(c >> 16, 16)
+  SUB rd=$dst ra=$t1 rb=$a
+
+select sub_xori_addi
+  (sub #c $a)
+  XORI rd=$t1 ra=$a imm=-1
+  ADDI rd=$dst ra=$t1 imm=c + 1
+
+select sub_addi_xori
+  (sub #c $a)
+  ADDI rd=$t1 ra=$a imm=~c
+  XORI rd=$dst ra=$t1 imm=-1
+
+select sub_addi_muli
+  (sub #c $a)
+  ADDI rd=$t1 ra=$a imm=-c
+  MULI rd=$dst ra=$t1 imm=-1
+
+select mul_mul
+  (mul $a $b)
+  MUL rd=$dst ra=$a rb=$b
+
+select mul_extws
+  (mul $a #c)
+  if c == 1
+  EXTWS rd=$dst ra=$a
+
+select mul_xor
+  (mul $a #c)
+  if c == 0
+  XOR rd=$dst ra=$a rb=$a
+
+select mul_slli
+  (mul $a #c)
+  if c == 2
+  SLLI rd=$dst ra=$a shamt=1
+
+select mul_slli.2
+  (mul $a #c)
+  if c == 4
+  SLLI rd=$dst ra=$a shamt=2
+
+select mul_slli.3
+  (mul $a #c)
+  if c == 8
+  SLLI rd=$dst ra=$a shamt=3
+
+select mul_slli.4
+  (mul $a #c)
+  if c == 16
+  SLLI rd=$dst ra=$a shamt=4
+
+select mul_slli.5
+  (mul $a #c)
+  if c == 128
+  SLLI rd=$dst ra=$a shamt=7
+
+select mul_slli.6
+  (mul $a #c)
+  if c == 256
+  SLLI rd=$dst ra=$a shamt=8
+
+select mul_slli.7
+  (mul $a #c)
+  if c == 32768
+  SLLI rd=$dst ra=$a shamt=15
+
+select mul_slli.8
+  (mul $a #c)
+  if c == 65536
+  SLLI rd=$dst ra=$a shamt=16
+
+select mul_slli.9
+  (mul $a #c)
+  if c == -2147483648
+  SLLI rd=$dst ra=$a shamt=31
+
+select mul_andi_xori
+  (mul $a #c)
+  if c & 65535 == 0
+  ANDI rd=$t1 ra=$a imm=zext(c >> 16, 16)
+  XORI rd=$dst ra=$t1 imm=c
+
+select mul_xori_addi
+  (mul $a #c)
+  if c & 65535 == 65535
+  XORI rd=$t1 ra=$a imm=sext(c >> 16, 16)
+  ADDI rd=$dst ra=$t1 imm=-c
+
+select mul_muli
+  (mul $a #c)
+  MULI rd=$dst ra=$a imm=c
+
+select mul_movhi_mul
+  (mul $a #c)
+  if c & 65535 == 0
+  MOVHI rd=$t1 imm=zext(c >> 16, 16)
+  MUL rd=$dst ra=$t1 rb=$a
+
+select mulhu_xor
+  (mulhu $a #c)
+  if c == 0
+  XOR rd=$dst ra=$a rb=$a
+
+select mulhu_xor.2
+  (mulhu $a #c)
+  if c == 1
+  XOR rd=$dst ra=$a rb=$a
+
+select mulhu_srli
+  (mulhu $a #c)
+  if c == 2
+  SRLI rd=$dst ra=$a shamt=31
+
+select mulhu_srli.2
+  (mulhu $a #c)
+  if c == 65536
+  SRLI rd=$dst ra=$a shamt=16
+
+select mulhu_srli.3
+  (mulhu $a #c)
+  if c == 131072
+  SRLI rd=$dst ra=$a shamt=15
+
+select mulhu_srli.4
+  (mulhu $a #c)
+  if c == 16777216
+  SRLI rd=$dst ra=$a shamt=8
+
+select mulhu_srli.5
+  (mulhu $a #c)
+  if c == 33554432
+  SRLI rd=$dst ra=$a shamt=7
+
+select mulhu_srli.6
+  (mulhu $a #c)
+  if c == 268435456
+  SRLI rd=$dst ra=$a shamt=4
+
+select mulhu_srli.7
+  (mulhu $a #c)
+  if c == 536870912
+  SRLI rd=$dst ra=$a shamt=3
+
+select mulhu_srli.8
+  (mulhu $a #c)
+  if c == 1073741824
+  SRLI rd=$dst ra=$a shamt=2
+
+select mulhu_srli.9
+  (mulhu $a #c)
+  if c == -2147483648
+  SRLI rd=$dst ra=$a shamt=1
+
+select mulhu_andi_xori
+  (mulhu $a #c)
+  if c & 65535 == 0
+  ANDI rd=$t1 ra=$a imm=zext(c >> 16, 16)
+  XORI rd=$dst ra=$t1 imm=c
+
+select mulhs_xor
+  (mulhs $a #c)
+  if c == 0
+  XOR rd=$dst ra=$a rb=$a
+
+select mulhs_srai
+  (mulhs $a #c)
+  if c == 1
+  SRAI rd=$dst ra=$a shamt=31
+
+select mulhs_srai.2
+  (mulhs $a #c)
+  if c == 2
+  SRAI rd=$dst ra=$a shamt=31
+
+select mulhs_srai.3
+  (mulhs $a #c)
+  if c == 65536
+  SRAI rd=$dst ra=$a shamt=16
+
+select mulhs_srai.4
+  (mulhs $a #c)
+  if c == 131072
+  SRAI rd=$dst ra=$a shamt=15
+
+select mulhs_srai.5
+  (mulhs $a #c)
+  if c == 16777216
+  SRAI rd=$dst ra=$a shamt=8
+
+select mulhs_srai.6
+  (mulhs $a #c)
+  if c == 33554432
+  SRAI rd=$dst ra=$a shamt=7
+
+select mulhs_srai.7
+  (mulhs $a #c)
+  if c == 268435456
+  SRAI rd=$dst ra=$a shamt=4
+
+select mulhs_srai.8
+  (mulhs $a #c)
+  if c == 536870912
+  SRAI rd=$dst ra=$a shamt=3
+
+select mulhs_srai.9
+  (mulhs $a #c)
+  if c == 1073741824
+  SRAI rd=$dst ra=$a shamt=2
+
+select mulhs_andi_xori
+  (mulhs $a #c)
+  if c & 65535 == 0
+  ANDI rd=$t1 ra=$a imm=zext(c >> 16, 16)
+  XORI rd=$dst ra=$t1 imm=c
+
+select divu_divu
+  (divu $a $b)
+  DIVU rd=$dst ra=$a rb=$b
+
+select divu_extws
+  (divu $a #c)
+  if c == 1
+  EXTWS rd=$dst ra=$a
+
+select divu_srli
+  (divu $a #c)
+  if c == 2
+  SRLI rd=$dst ra=$a shamt=1
+
+select divu_srli.2
+  (divu $a #c)
+  if c == 4
+  SRLI rd=$dst ra=$a shamt=2
+
+select divu_srli.3
+  (divu $a #c)
+  if c == 8
+  SRLI rd=$dst ra=$a shamt=3
+
+select divu_srli.4
+  (divu $a #c)
+  if c == 16
+  SRLI rd=$dst ra=$a shamt=4
+
+select divu_srli.5
+  (divu $a #c)
+  if c == 128
+  SRLI rd=$dst ra=$a shamt=7
+
+select divu_srli.6
+  (divu $a #c)
+  if c == 256
+  SRLI rd=$dst ra=$a shamt=8
+
+select divu_srli.7
+  (divu $a #c)
+  if c == 32768
+  SRLI rd=$dst ra=$a shamt=15
+
+select divu_srli.8
+  (divu $a #c)
+  if c == 65536
+  SRLI rd=$dst ra=$a shamt=16
+
+select divu_srli.9
+  (divu $a #c)
+  if c == -2147483648
+  SRLI rd=$dst ra=$a shamt=31
+
+select divu_movhi_divu
+  (divu $a #c)
+  if c & 65535 == 0
+  MOVHI rd=$t1 imm=zext(c >> 16, 16)
+  DIVU rd=$dst ra=$a rb=$t1
+
+select divu_xor
+  (divu #c $a)
+  if c == 0
+  XOR rd=$dst ra=$a rb=$a
+
+select divu_andi_xori
+  (divu #c $a)
+  if c & 65535 == 0
+  ANDI rd=$t1 ra=$a imm=zext(c >> 16, 16)
+  XORI rd=$dst ra=$t1 imm=c
+
+select divu_movhi_divu.2
+  (divu #c $a)
+  if c & 65535 == 0
+  MOVHI rd=$t1 imm=zext(c >> 16, 16)
+  DIVU rd=$dst ra=$t1 rb=$a
+
+select divs_div
+  (divs $a $b)
+  DIV rd=$dst ra=$a rb=$b
+
+select divs_extws
+  (divs $a #c)
+  if c == 1
+  EXTWS rd=$dst ra=$a
+
+select divs_xori_addi
+  (divs $a #c)
+  if c & 65535 == 65535
+  XORI rd=$t1 ra=$a imm=sext(c >> 16, 16)
+  ADDI rd=$dst ra=$t1 imm=-c
+
+select divs_movhi_div
+  (divs $a #c)
+  if c & 65535 == 0
+  MOVHI rd=$t1 imm=zext(c >> 16, 16)
+  DIV rd=$dst ra=$a rb=$t1
+
+select divs_xor
+  (divs #c $a)
+  if c == 0
+  XOR rd=$dst ra=$a rb=$a
+
+select divs_andi_xori
+  (divs #c $a)
+  if c & 65535 == 0
+  ANDI rd=$t1 ra=$a imm=zext(c >> 16, 16)
+  XORI rd=$dst ra=$t1 imm=c
+
+select divs_movhi_div.2
+  (divs #c $a)
+  if c & 65535 == 0
+  MOVHI rd=$t1 imm=zext(c >> 16, 16)
+  DIV rd=$dst ra=$t1 rb=$a
+
+select remu_extbz
+  (remu $a #c)
+  if c == 256
+  EXTBZ rd=$dst ra=$a
+
+select remu_exthz
+  (remu $a #c)
+  if c == 65536
+  EXTHZ rd=$dst ra=$a
+
+select remu_xor
+  (remu $a #c)
+  if c == 1
+  XOR rd=$dst ra=$a rb=$a
+
+select remu_andi
+  (remu $a #c)
+  if c == 2
+  ANDI rd=$dst ra=$a imm=1
+
+select remu_andi.2
+  (remu $a #c)
+  if c == 4
+  ANDI rd=$dst ra=$a imm=3
+
+select remu_andi.3
+  (remu $a #c)
+  if c == 8
+  ANDI rd=$dst ra=$a imm=7
+
+select remu_andi.4
+  (remu $a #c)
+  if c == 16
+  ANDI rd=$dst ra=$a imm=15
+
+select remu_andi.5
+  (remu $a #c)
+  if c == 32
+  ANDI rd=$dst ra=$a imm=31
+
+select remu_andi.6
+  (remu $a #c)
+  if c == 64
+  ANDI rd=$dst ra=$a imm=63
+
+select remu_andi.7
+  (remu $a #c)
+  if c == 128
+  ANDI rd=$dst ra=$a imm=127
+
+select remu_andi.8
+  (remu $a #c)
+  if c == 512
+  ANDI rd=$dst ra=$a imm=511
+
+select remu_andi.9
+  (remu $a #c)
+  if c == 1024
+  ANDI rd=$dst ra=$a imm=1023
+
+select remu_andi.10
+  (remu $a #c)
+  if c == 2048
+  ANDI rd=$dst ra=$a imm=2047
+
+select remu_andi.11
+  (remu $a #c)
+  if c == 4096
+  ANDI rd=$dst ra=$a imm=4095
+
+select remu_andi.12
+  (remu $a #c)
+  if c == 8192
+  ANDI rd=$dst ra=$a imm=8191
+
+select remu_andi.13
+  (remu $a #c)
+  if c == 16384
+  ANDI rd=$dst ra=$a imm=16383
+
+select remu_andi.14
+  (remu $a #c)
+  if c == 32768
+  ANDI rd=$dst ra=$a imm=32767
+
+select remu_addi_addic
+  (remu $a #c)
+  if c & 65535 == 65535
+  ADDI rd=$t1 ra=$a imm=-c
+  ADDIC rd=$dst ra=$t1 imm=sext(c >> 16, 16)
+
+select remu_andi_muli
+  (remu $a #c)
+  if c & 65535 == 0
+  ANDI rd=$t1 ra=$a imm=c - 1
+  MULI rd=$dst ra=$t1 imm=sext(c >> 16, 16)
+
+select remu_xor.2
+  (remu #c $a)
+  if c == 0
+  XOR rd=$dst ra=$a rb=$a
+
+select remu_andi_xori
+  (remu #c $a)
+  if c & 65535 == 0
+  ANDI rd=$t1 ra=$a imm=zext(c >> 16, 16)
+  XORI rd=$dst ra=$t1 imm=c
+
+select rems_xor
+  (rems $a #c)
+  if c == 1
+  XOR rd=$dst ra=$a rb=$a
+
+select rems_xor.2
+  (rems $a #c)
+  if c == -1
+  XOR rd=$dst ra=$a rb=$a
+
+select rems_andi_andi
+  (rems $a #c)
+  ANDI rd=$t1 ra=$a imm=c + 1
+  ANDI rd=$dst ra=$t1 imm=-c
+
+select rems_xor.3
+  (rems #c $a)
+  if c == 0
+  XOR rd=$dst ra=$a rb=$a
+
+select rems_andi_xori
+  (rems #c $a)
+  if c & 65535 == 0
+  ANDI rd=$t1 ra=$a imm=zext(c >> 16, 16)
+  XORI rd=$dst ra=$t1 imm=c
+
+select and_and
+  (and $a $b)
+  AND rd=$dst ra=$a rb=$b
+
+select and_extbz
+  (and $a #c)
+  if c == 255
+  EXTBZ rd=$dst ra=$a
+
+select and_exthz
+  (and $a #c)
+  if c == 65535
+  EXTHZ rd=$dst ra=$a
+
+select and_extws
+  (and $a #c)
+  if c == -1
+  EXTWS rd=$dst ra=$a
+
+select and_andi
+  (and $a #c)
+  ANDI rd=$dst ra=$a imm=c
+
+select and_movhi_and
+  (and $a #c)
+  if c & 65535 == 0
+  MOVHI rd=$t1 imm=zext(c >> 16, 16)
+  AND rd=$dst ra=$t1 rb=$a
+
+select and_xori_and
+  (and $a #c)
+  XORI rd=$t1 ra=$a imm=~c
+  AND rd=$dst ra=$t1 rb=$a
+
+select and_andi_xor
+  (and $a #c)
+  ANDI rd=$t1 ra=$a imm=~c
+  XOR rd=$dst ra=$t1 rb=$a
+
+select or_or
+  (or $a $b)
+  OR rd=$dst ra=$a rb=$b
+
+select or_extws
+  (or $a #c)
+  if c == 0
+  EXTWS rd=$dst ra=$a
+
+select or_ori
+  (or $a #c)
+  ORI rd=$dst ra=$a imm=c
+
+select or_movhi_or
+  (or $a #c)
+  if c & 65535 == 0
+  MOVHI rd=$t1 imm=zext(c >> 16, 16)
+  OR rd=$dst ra=$t1 rb=$a
+
+select or_xori_or
+  (or $a #c)
+  XORI rd=$t1 ra=$a imm=c
+  OR rd=$dst ra=$t1 rb=$a
+
+select xor_xor
+  (xor $a $b)
+  XOR rd=$dst ra=$a rb=$b
+
+select xor_extws
+  (xor $a #c)
+  if c == 0
+  EXTWS rd=$dst ra=$a
+
+select xor_xori
+  (xor $a #c)
+  XORI rd=$dst ra=$a imm=c
+
+select xor_movhi_xor
+  (xor $a #c)
+  if c & 65535 == 0
+  MOVHI rd=$t1 imm=zext(c >> 16, 16)
+  XOR rd=$dst ra=$t1 rb=$a
+
+select shl_sll
+  (shl $a $b)
+  SLL rd=$dst ra=$a rb=$b
+
+select shl_slli
+  (shl $a #c)
+  SLLI rd=$dst ra=$a shamt=c
+
+select shl_xor
+  (shl #c $a)
+  if c == 0
+  XOR rd=$dst ra=$a rb=$a
+
+select shl_movhi_sll
+  (shl #c $a)
+  if c & 65535 == 0
+  MOVHI rd=$t1 imm=zext(c >> 16, 16)
+  SLL rd=$dst ra=$t1 rb=$a
+
+select shru_srl
+  (shru $a $b)
+  SRL rd=$dst ra=$a rb=$b
+
+select shru_srli
+  (shru $a #c)
+  SRLI rd=$dst ra=$a shamt=c
+
+select shru_xor
+  (shru #c $a)
+  if c == 0
+  XOR rd=$dst ra=$a rb=$a
+
+select shru_movhi_srl
+  (shru #c $a)
+  if c & 65535 == 0
+  MOVHI rd=$t1 imm=zext(c >> 16, 16)
+  SRL rd=$dst ra=$t1 rb=$a
+
+select shru_xori_srl
+  (shru #c $a)
+  XORI rd=$t1 ra=$a imm=c
+  SRL rd=$dst ra=$t1 rb=$a
+
+select shru_ori_srl
+  (shru #c $a)
+  ORI rd=$t1 ra=$a imm=c
+  SRL rd=$dst ra=$t1 rb=$a
+
+select shrs_sra
+  (shrs $a $b)
+  SRA rd=$dst ra=$a rb=$b
+
+select shrs_srai
+  (shrs $a #c)
+  SRAI rd=$dst ra=$a shamt=c
+
+select shrs_xor
+  (shrs #c $a)
+  if c == 0
+  XOR rd=$dst ra=$a rb=$a
+
+select shrs_movhi_sra
+  (shrs #c $a)
+  if c & 65535 == 0
+  MOVHI rd=$t1 imm=zext(c >> 16, 16)
+  SRA rd=$dst ra=$t1 rb=$a
+
+select shrs_ori_srl
+  (shrs #c $a)
+  ORI rd=$t1 ra=$a imm=c
+  SRL rd=$dst ra=$t1 rb=$a
+
+select shrs_xori_sra
+  (shrs #c $a)
+  XORI rd=$t1 ra=$a imm=c
+  SRA rd=$dst ra=$t1 rb=$a
+
+select rotl_muli_ror
+  (rotl $a $b)
+  MULI rd=$t1 ra=$b imm=-16385
+  ROR rd=$dst ra=$a rb=$t1
+
+select rotl_rori
+  (rotl $a #c)
+  RORI rd=$dst ra=$a shamt=-c
+
+select rotl_rori.2
+  (rotl $a #c)
+  RORI rd=$dst ra=$a shamt=32 - c
+
+select rotl_rori.3
+  (rotl $a #c)
+  RORI rd=$dst ra=$a shamt=-c & 31
+
+select rotl_xor
+  (rotl #c $a)
+  if c == 0
+  XOR rd=$dst ra=$a rb=$a
+
+select rotl_andi_xori
+  (rotl #c $a)
+  if c & 65535 == 0
+  ANDI rd=$t1 ra=$a imm=zext(c >> 16, 16)
+  XORI rd=$dst ra=$t1 imm=c
+
+select rotl_andi_xori.2
+  (rotl #c $a)
+  if c & 65535 == 65535
+  ANDI rd=$t1 ra=$a imm=~c
+  XORI rd=$dst ra=$t1 imm=sext(c >> 16, 16)
+
+select rotr_ror
+  (rotr $a $b)
+  ROR rd=$dst ra=$a rb=$b
+
+select rotr_rori
+  (rotr $a #c)
+  RORI rd=$dst ra=$a shamt=c
+
+select rotr_rori.2
+  (rotr $a #c)
+  RORI rd=$dst ra=$a shamt=c & 31
+
+select rotr_xor
+  (rotr #c $a)
+  if c == 0
+  XOR rd=$dst ra=$a rb=$a
+
+select rotr_movhi_ror
+  (rotr #c $a)
+  if c & 65535 == 0
+  MOVHI rd=$t1 imm=zext(c >> 16, 16)
+  ROR rd=$dst ra=$t1 rb=$a
+
+select rotr_andi_xori
+  (rotr #c $a)
+  if c & 65535 == 65535
+  ANDI rd=$t1 ra=$a imm=~c
+  XORI rd=$dst ra=$t1 imm=sext(c >> 16, 16)
+
+select fshl_sfeqi_cmov
+  (fshl $a $b #c)
+  if c & 65535 == 0
+  SFEQI ra=$b imm=sext(c >> 16, 16)
+  CMOV rd=$dst ra=$a rb=$a
+
+select fshl_sll
+  (fshl $a #c $b)
+  if c == 0
+  SLL rd=$dst ra=$a rb=$b
+
+select fshl_sll.2
+  (fshl $a #c $b)
+  if c == 1
+  SLL rd=$dst ra=$a rb=$b
+
+select fshr_sfeqi_cmov
+  (fshr $a $b #c)
+  if c & 65535 == 0
+  SFEQI ra=$a imm=sext(c >> 16, 16)
+  CMOV rd=$dst ra=$b rb=$b
+
+select fshr_srl
+  (fshr #c $a $b)
+  if c == 0
+  SRL rd=$dst ra=$a rb=$b
+
+select fshr_srl.2
+  (fshr #c $a $b)
+  if c == -2147483648
+  SRL rd=$dst ra=$a rb=$b
+
+select mins_sfgts_cmov
+  (mins $a $b)
+  SFGTS ra=$a rb=$b
+  CMOV rd=$dst ra=$b rb=$a
+
+select mins_extws
+  (mins $a #c)
+  if c == 2147483647
+  EXTWS rd=$dst ra=$a
+
+select maxs_sfgts_cmov
+  (maxs $a $b)
+  SFGTS ra=$b rb=$a
+  CMOV rd=$dst ra=$b rb=$a
+
+select maxs_extws
+  (maxs $a #c)
+  if c == -2147483648
+  EXTWS rd=$dst ra=$a
+
+select minu_sfgtu_cmov
+  (minu $a $b)
+  SFGTU ra=$a rb=$b
+  CMOV rd=$dst ra=$b rb=$a
+
+select minu_extws
+  (minu $a #c)
+  if c == -1
+  EXTWS rd=$dst ra=$a
+
+select minu_xor
+  (minu $a #c)
+  if c == 0
+  XOR rd=$dst ra=$a rb=$a
+
+select minu_xori_xori
+  (minu $a #c)
+  if c & 65535 == 65535
+  XORI rd=$t1 ra=$a imm=sext(c >> 16, 16)
+  XORI rd=$dst ra=$t1 imm=c
+
+select minu_andi_xori
+  (minu $a #c)
+  if c & 65535 == 0
+  ANDI rd=$t1 ra=$a imm=zext(c >> 16, 16)
+  XORI rd=$dst ra=$t1 imm=c
+
+select maxu_sfgtu_cmov
+  (maxu $a $b)
+  SFGTU ra=$b rb=$a
+  CMOV rd=$dst ra=$b rb=$a
+
+select maxu_extws
+  (maxu $a #c)
+  if c == 0
+  EXTWS rd=$dst ra=$a
+
+select maxu_xori_xori
+  (maxu $a #c)
+  if c & 65535 == 0
+  XORI rd=$t1 ra=$a imm=sext(c >> 16, 16)
+  XORI rd=$dst ra=$t1 imm=c
+
+select maxu_andi_xori
+  (maxu $a #c)
+  if c & 65535 == 65535
+  ANDI rd=$t1 ra=$a imm=~c
+  XORI rd=$dst ra=$t1 imm=sext(c >> 16, 16)
+
+select abdu_extws
+  (abdu $a #c)
+  if c == 0
+  EXTWS rd=$dst ra=$a
+
+select abdu_xori
+  (abdu $a #c)
+  if c == -1
+  XORI rd=$dst ra=$a imm=-1
+
+select abdu_xori_xori
+  (abdu $a #c)
+  if c & 65535 == 0
+  XORI rd=$t1 ra=$a imm=sext(c >> 16, 16)
+  XORI rd=$dst ra=$t1 imm=c
+
+select abdu_xori_xori.2
+  (abdu $a #c)
+  if c & 65535 == 65535
+  XORI rd=$t1 ra=$a imm=sext(c >> 16, 16)
+  XORI rd=$dst ra=$t1 imm=~c
+
+select avgflooru_srli
+  (avgflooru $a #c)
+  if c == 0
+  SRLI rd=$dst ra=$a shamt=1
+
+select avgflooru_srli_xori
+  (avgflooru $a #c)
+  if c & 65535 == 0
+  SRLI rd=$t1 ra=$a shamt=c + 1
+  XORI rd=$dst ra=$t1 imm=sext(c >> 16, 16)
+
+select avgfloors_srai
+  (avgfloors $a #c)
+  if c == 0
+  SRAI rd=$dst ra=$a shamt=1
+
+select avgfloors_srai_xori
+  (avgfloors $a #c)
+  if c & 65535 == 0
+  SRAI rd=$t1 ra=$a shamt=c + 1
+  XORI rd=$dst ra=$t1 imm=sext(c >> 16, 16)
+
+select avgceils_srai
+  (avgceils $a #c)
+  if c == -1
+  SRAI rd=$dst ra=$a shamt=1
+
+select addsatu_extws
+  (addsatu $a #c)
+  if c == 0
+  EXTWS rd=$dst ra=$a
+
+select addsatu_xori_xori
+  (addsatu $a #c)
+  if c & 65535 == 0
+  XORI rd=$t1 ra=$a imm=sext(c >> 16, 16)
+  XORI rd=$dst ra=$t1 imm=c
+
+select addsatu_andi_xori
+  (addsatu $a #c)
+  if c & 65535 == 65535
+  ANDI rd=$t1 ra=$a imm=~c
+  XORI rd=$dst ra=$t1 imm=sext(c >> 16, 16)
+
+select addsats_extws
+  (addsats $a #c)
+  if c == 0
+  EXTWS rd=$dst ra=$a
+
+select addsats_xori_xori
+  (addsats $a #c)
+  if c & 65535 == 0
+  XORI rd=$t1 ra=$a imm=sext(c >> 16, 16)
+  XORI rd=$dst ra=$t1 imm=c
+
+select subsatu_extws
+  (subsatu $a #c)
+  if c == 0
+  EXTWS rd=$dst ra=$a
+
+select subsatu_xor
+  (subsatu $a #c)
+  if c == -1
+  XOR rd=$dst ra=$a rb=$a
+
+select subsatu_xori_xori
+  (subsatu $a #c)
+  if c & 65535 == 0
+  XORI rd=$t1 ra=$a imm=sext(c >> 16, 16)
+  XORI rd=$dst ra=$t1 imm=c
+
+select subsatu_xori_andi
+  (subsatu $a #c)
+  if c & 65535 == 65535
+  XORI rd=$t1 ra=$a imm=sext(c >> 16, 16)
+  ANDI rd=$dst ra=$t1 imm=~c
+
+select subsatu_xor.2
+  (subsatu #c $a)
+  if c == 0
+  XOR rd=$dst ra=$a rb=$a
+
+select subsatu_xori
+  (subsatu #c $a)
+  if c == -1
+  XORI rd=$dst ra=$a imm=-1
+
+select subsatu_andi_xori
+  (subsatu #c $a)
+  if c & 65535 == 0
+  ANDI rd=$t1 ra=$a imm=zext(c >> 16, 16)
+  XORI rd=$dst ra=$t1 imm=c
+
+select subsatu_xori_xori.2
+  (subsatu #c $a)
+  if c & 65535 == 65535
+  XORI rd=$t1 ra=$a imm=sext(c >> 16, 16)
+  XORI rd=$dst ra=$t1 imm=~c
+
+select subsats_extws
+  (subsats $a #c)
+  if c == 0
+  EXTWS rd=$dst ra=$a
+
+select subsats_xori_xori
+  (subsats $a #c)
+  if c & 65535 == 0
+  XORI rd=$t1 ra=$a imm=sext(c >> 16, 16)
+  XORI rd=$dst ra=$t1 imm=c
+
+select subsats_xori
+  (subsats #c $a)
+  if c == -1
+  XORI rd=$dst ra=$a imm=-1
+
+select subsats_xori_xori.2
+  (subsats #c $a)
+  if c & 65535 == 65535
+  XORI rd=$t1 ra=$a imm=sext(c >> 16, 16)
+  XORI rd=$dst ra=$t1 imm=~c
+
+select shlsatu_xor
+  (shlsatu #c $a)
+  if c == 0
+  XOR rd=$dst ra=$a rb=$a
+
+select shlsatu_andi_xori
+  (shlsatu #c $a)
+  if c & 65535 == 0
+  ANDI rd=$t1 ra=$a imm=zext(c >> 16, 16)
+  XORI rd=$dst ra=$t1 imm=c
+
+select shlsats_xor
+  (shlsats #c $a)
+  if c == 0
+  XOR rd=$dst ra=$a rb=$a
+
+select shlsats_andi_xori
+  (shlsats #c $a)
+  if c & 65535 == 0
+  ANDI rd=$t1 ra=$a imm=zext(c >> 16, 16)
+  XORI rd=$dst ra=$t1 imm=c
+
+select cttznz_ff1_addi
+  (cttznz $a)
+  FF1 rd=$t1 ra=$a
+  ADDI rd=$dst ra=$t1 imm=-1
+
+select clmul_extws
+  (clmul $a #c)
+  if c == 1
+  EXTWS rd=$dst ra=$a
+
+select clmul_xor
+  (clmul $a #c)
+  if c == 0
+  XOR rd=$dst ra=$a rb=$a
+
+select clmul_slli
+  (clmul $a #c)
+  if c == 2
+  SLLI rd=$dst ra=$a shamt=1
+
+select clmul_slli.2
+  (clmul $a #c)
+  if c == 4
+  SLLI rd=$dst ra=$a shamt=2
+
+select clmul_slli.3
+  (clmul $a #c)
+  if c == 8
+  SLLI rd=$dst ra=$a shamt=3
+
+select clmul_slli.4
+  (clmul $a #c)
+  if c == 16
+  SLLI rd=$dst ra=$a shamt=4
+
+select clmul_slli.5
+  (clmul $a #c)
+  if c == 128
+  SLLI rd=$dst ra=$a shamt=7
+
+select clmul_slli.6
+  (clmul $a #c)
+  if c == 256
+  SLLI rd=$dst ra=$a shamt=8
+
+select clmul_slli.7
+  (clmul $a #c)
+  if c == 32768
+  SLLI rd=$dst ra=$a shamt=15
+
+select clmul_slli.8
+  (clmul $a #c)
+  if c == 65536
+  SLLI rd=$dst ra=$a shamt=16
+
+select clmul_slli.9
+  (clmul $a #c)
+  if c == -2147483648
+  SLLI rd=$dst ra=$a shamt=31
+
+select clmul_andi_xori
+  (clmul $a #c)
+  if c & 65535 == 0
+  ANDI rd=$t1 ra=$a imm=zext(c >> 16, 16)
+  XORI rd=$dst ra=$t1 imm=c
+
+select clmul_muli
+  (clmul $a #c)
+  if c == 32
+  MULI rd=$dst ra=$a imm=32
+
+select clmul_muli.2
+  (clmul $a #c)
+  if c == 64
+  MULI rd=$dst ra=$a imm=64
+
+select clmul_muli.3
+  (clmul $a #c)
+  if c == 512
+  MULI rd=$dst ra=$a imm=512
+
+select clmul_muli.4
+  (clmul $a #c)
+  if c == 1024
+  MULI rd=$dst ra=$a imm=1024
+
+select clmul_muli.5
+  (clmul $a #c)
+  if c == 2048
+  MULI rd=$dst ra=$a imm=2048
+
+select clmul_muli.6
+  (clmul $a #c)
+  if c == 4096
+  MULI rd=$dst ra=$a imm=4096
+
+select clmul_muli.7
+  (clmul $a #c)
+  if c == 8192
+  MULI rd=$dst ra=$a imm=8192
+
+select clmul_muli.8
+  (clmul $a #c)
+  if c == 16384
+  MULI rd=$dst ra=$a imm=16384
+
+select bfxu_or
+  (bfxu $a $b #c)
+  if c == 32
+  OR rd=$dst ra=$b rb=$a
+
+select bfxu_slli_srli
+  (bfxu $a #c #d)
+  SLLI rd=$t1 ra=$a shamt=32 - (c + d) & 31
+  SRLI rd=$dst ra=$t1 shamt=32 - d
+
+select bfxu_xori_andi
+  (bfxu #c $a #d)
+  if c & 65535 == 0
+  XORI rd=$t1 ra=$a imm=c + d
+  ANDI rd=$dst ra=$t1 imm=zext(c >> 16, 16)
+
+select bfxu_xori_andi.2
+  (bfxu #c #d $a)
+  if c & 65535 == 0
+  XORI rd=$t1 ra=$a imm=c + d
+  ANDI rd=$dst ra=$t1 imm=zext(c >> 16, 16)
+
+select bfxs_or
+  (bfxs $a $b #c)
+  if c == 32
+  OR rd=$dst ra=$b rb=$a
+
+select bfxs_slli_srai
+  (bfxs $a #c #d)
+  SLLI rd=$t1 ra=$a shamt=32 - (c + d) & 31
+  SRAI rd=$dst ra=$t1 shamt=32 - d
+
+select bfxs_xori_andi
+  (bfxs #c $a #d)
+  if c & 65535 == 0
+  XORI rd=$t1 ra=$a imm=c + d
+  ANDI rd=$dst ra=$t1 imm=zext(c >> 16, 16)
+
+select bfxs_xori_andi.2
+  (bfxs #c #d $a)
+  if c & 65535 == 0
+  XORI rd=$t1 ra=$a imm=c + d
+  ANDI rd=$dst ra=$t1 imm=zext(c >> 16, 16)
+
+select sext8_extbs
+  (sext8 $a)
+  EXTBS rd=$dst ra=$a
+
+select sext16_exths
+  (sext16 $a)
+  EXTHS rd=$dst ra=$a
+
+select ltu_andi_xori
+  (ltu $a #c)
+  if c & 65535 == 0
+  ANDI rd=$t1 ra=$a imm=zext(c >> 16, 16)
+  XORI rd=$dst ra=$t1 imm=c
+
+select leu_ori_andi
+  (leu $a #c)
+  if c & 65535 == 65535
+  ORI rd=$t1 ra=$a imm=zext(c >> 16, 16)
+  ANDI rd=$dst ra=$t1 imm=-c
+
+select gtu_srli
+  (gtu $a #c)
+  if c == 2147483647
+  SRLI rd=$dst ra=$a shamt=31
+
+select gtu_xori_andi
+  (gtu $a #c)
+  if c & 65535 == 65535
+  XORI rd=$t1 ra=$a imm=sext(c >> 16, 16)
+  ANDI rd=$dst ra=$t1 imm=~c
+
+select geu_srli
+  (geu $a #c)
+  if c == -2147483648
+  SRLI rd=$dst ra=$a shamt=31
+
+select geu_andi_xori
+  (geu $a #c)
+  if c & 65535 == 0
+  ANDI rd=$t1 ra=$a imm=zext(c >> 16, 16)
+  XORI rd=$dst ra=$t1 imm=c + 1
+
+select lts_xor
+  (lts $a #c)
+  if c == -2147483648
+  XOR rd=$dst ra=$a rb=$a
+
+select lts_srli
+  (lts $a 0)
+  SRLI rd=$dst ra=$a shamt=31
+
+select les_srli
+  (les $a -1)
+  SRLI rd=$dst ra=$a shamt=31
+
+select gts_xor
+  (gts $a #c)
+  if c == 2147483647
+  XOR rd=$dst ra=$a rb=$a
+
+select gts_srli_xori
+  (gts $a -1)
+  SRLI rd=$t1 ra=$a shamt=31
+  XORI rd=$dst ra=$t1 imm=1
+
+select ges_srli_xori
+  (ges $a 0)
+  SRLI rd=$t1 ra=$a shamt=31
+  XORI rd=$dst ra=$t1 imm=1
+
+select select_sfne_cmov
+  (select (eq $a $b) $c $d)
+  SFNE ra=$b rb=$a
+  CMOV rd=$dst ra=$d rb=$c
+
+select select_sfnei_cmov
+  (select (eq $a #c) $b $c)
+  SFNEI ra=$a imm=c
+  CMOV rd=$dst ra=$c rb=$b
+
+select select_sfnei_cmov.2
+  (select (eq $a 0) $b $c)
+  SFNEI ra=$a imm=0
+  CMOV rd=$dst ra=$c rb=$b
+
+select select_sfnei_cmov.3
+  (select (eq $a 1) $b $c)
+  SFNEI ra=$a imm=1
+  CMOV rd=$dst ra=$c rb=$b
+
+select select_sfnei_cmov.4
+  (select (eq $a -1) $b $c)
+  SFNEI ra=$a imm=-1
+  CMOV rd=$dst ra=$c rb=$b
+
+select select_sfeq_cmov
+  (select (ne $a $b) $c $d)
+  SFEQ ra=$b rb=$a
+  CMOV rd=$dst ra=$d rb=$c
+
+select select_sfeqi_cmov
+  (select (ne $a #c) $b $c)
+  SFEQI ra=$a imm=c
+  CMOV rd=$dst ra=$c rb=$b
+
+select select_sfeqi_cmov.2
+  (select (ne $a 0) $b $c)
+  SFEQI ra=$a imm=0
+  CMOV rd=$dst ra=$c rb=$b
+
+select select_sfeqi_cmov.3
+  (select (ne $a 1) $b $c)
+  SFEQI ra=$a imm=1
+  CMOV rd=$dst ra=$c rb=$b
+
+select select_sfeqi_cmov.4
+  (select (ne $a -1) $b $c)
+  SFEQI ra=$a imm=-1
+  CMOV rd=$dst ra=$c rb=$b
+
+select select_sfgeu_cmov
+  (select (ltu $a $b) $c $d)
+  SFGEU ra=$a rb=$b
+  CMOV rd=$dst ra=$d rb=$c
+
+select select_sfgtui_cmov
+  (select (ltu $a #c) $b $c)
+  if c != 0
+  SFGTUI ra=$a imm=c - 1
+  CMOV rd=$dst ra=$c rb=$b
+
+select select_sfgeui_cmov
+  (select (ltu $a #c) $b $c)
+  SFGEUI ra=$a imm=c
+  CMOV rd=$dst ra=$c rb=$b
+
+select select_sfnei_cmov.5
+  (select (ltu $a 1) $b $c)
+  SFNEI ra=$a imm=0
+  CMOV rd=$dst ra=$c rb=$b
+
+select select_sfeqi_cmov.5
+  (select (ltu $a -1) $b $c)
+  SFEQI ra=$a imm=-1
+  CMOV rd=$dst ra=$c rb=$b
+
+select select_sfgtu_cmov
+  (select (leu $a $b) $c $d)
+  SFGTU ra=$a rb=$b
+  CMOV rd=$dst ra=$d rb=$c
+
+select select_sfgtui_cmov.2
+  (select (leu $a #c) $b $c)
+  SFGTUI ra=$a imm=c
+  CMOV rd=$dst ra=$c rb=$b
+
+select select_sfgeui_cmov.2
+  (select (leu $a #c) $b $c)
+  if c != -1
+  SFGEUI ra=$a imm=c + 1
+  CMOV rd=$dst ra=$c rb=$b
+
+select select_sfnei_cmov.6
+  (select (leu $a 0) $b $c)
+  SFNEI ra=$a imm=0
+  CMOV rd=$dst ra=$c rb=$b
+
+select select_sfgtui_cmov.3
+  (select (leu $a 1) $b $c)
+  SFGTUI ra=$a imm=1
+  CMOV rd=$dst ra=$c rb=$b
+
+select select_sfgeu_cmov.2
+  (select (gtu $a $b) $c $d)
+  SFGEU ra=$b rb=$a
+  CMOV rd=$dst ra=$d rb=$c
+
+select select_sfltui_cmov
+  (select (gtu $a #c) $b $c)
+  if c != -1
+  SFLTUI ra=$a imm=c + 1
+  CMOV rd=$dst ra=$c rb=$b
+
+select select_sfleui_cmov
+  (select (gtu $a #c) $b $c)
+  SFLEUI ra=$a imm=c
+  CMOV rd=$dst ra=$c rb=$b
+
+select select_sfeqi_cmov.6
+  (select (gtu $a 0) $b $c)
+  SFEQI ra=$a imm=0
+  CMOV rd=$dst ra=$c rb=$b
+
+select select_sfltui_cmov.2
+  (select (gtu $a 1) $b $c)
+  SFLTUI ra=$a imm=2
+  CMOV rd=$dst ra=$c rb=$b
+
+select select_sfgtu_cmov.2
+  (select (geu $a $b) $c $d)
+  SFGTU ra=$b rb=$a
+  CMOV rd=$dst ra=$d rb=$c
+
+select select_sfltui_cmov.3
+  (select (geu $a #c) $b $c)
+  SFLTUI ra=$a imm=c
+  CMOV rd=$dst ra=$c rb=$b
+
+select select_sfleui_cmov.2
+  (select (geu $a #c) $b $c)
+  if c != 0
+  SFLEUI ra=$a imm=c - 1
+  CMOV rd=$dst ra=$c rb=$b
+
+select select_sfeqi_cmov.7
+  (select (geu $a 1) $b $c)
+  SFEQI ra=$a imm=0
+  CMOV rd=$dst ra=$c rb=$b
+
+select select_sfnei_cmov.7
+  (select (geu $a -1) $b $c)
+  SFNEI ra=$a imm=-1
+  CMOV rd=$dst ra=$c rb=$b
+
+select select_sfges_cmov
+  (select (lts $a $b) $c $d)
+  SFGES ra=$a rb=$b
+  CMOV rd=$dst ra=$d rb=$c
+
+select select_sfgtsi_cmov
+  (select (lts $a #c) $b $c)
+  SFGTSI ra=$a imm=c - 1
+  CMOV rd=$dst ra=$c rb=$b
+
+select select_sfgesi_cmov
+  (select (lts $a #c) $b $c)
+  SFGESI ra=$a imm=c
+  CMOV rd=$dst ra=$c rb=$b
+
+select select_sfgtsi_cmov.2
+  (select (lts $a 0) $b $c)
+  SFGTSI ra=$a imm=-1
+  CMOV rd=$dst ra=$c rb=$b
+
+select select_sfgtsi_cmov.3
+  (select (lts $a 1) $b $c)
+  SFGTSI ra=$a imm=0
+  CMOV rd=$dst ra=$c rb=$b
+
+select select_sfgtsi_cmov.4
+  (select (lts $a -1) $b $c)
+  SFGTSI ra=$a imm=-2
+  CMOV rd=$dst ra=$c rb=$b
+
+select select_sfgts_cmov
+  (select (les $a $b) $c $d)
+  SFGTS ra=$a rb=$b
+  CMOV rd=$dst ra=$d rb=$c
+
+select select_sfgtsi_cmov.5
+  (select (les $a #c) $b $c)
+  SFGTSI ra=$a imm=c
+  CMOV rd=$dst ra=$c rb=$b
+
+select select_sfgesi_cmov.2
+  (select (les $a #c) $b $c)
+  SFGESI ra=$a imm=c + 1
+  CMOV rd=$dst ra=$c rb=$b
+
+select select_sfgtsi_cmov.6
+  (select (les $a 0) $b $c)
+  SFGTSI ra=$a imm=0
+  CMOV rd=$dst ra=$c rb=$b
+
+select select_sfgtsi_cmov.7
+  (select (les $a 1) $b $c)
+  SFGTSI ra=$a imm=1
+  CMOV rd=$dst ra=$c rb=$b
+
+select select_sfgtsi_cmov.8
+  (select (les $a -1) $b $c)
+  SFGTSI ra=$a imm=-1
+  CMOV rd=$dst ra=$c rb=$b
+
+select select_sfges_cmov.2
+  (select (gts $a $b) $c $d)
+  SFGES ra=$b rb=$a
+  CMOV rd=$dst ra=$d rb=$c
+
+select select_sfltsi_cmov
+  (select (gts $a #c) $b $c)
+  SFLTSI ra=$a imm=c + 1
+  CMOV rd=$dst ra=$c rb=$b
+
+select select_sflesi_cmov
+  (select (gts $a #c) $b $c)
+  SFLESI ra=$a imm=c
+  CMOV rd=$dst ra=$c rb=$b
+
+select select_sfltsi_cmov.2
+  (select (gts $a 0) $b $c)
+  SFLTSI ra=$a imm=1
+  CMOV rd=$dst ra=$c rb=$b
+
+select select_sfltsi_cmov.3
+  (select (gts $a 1) $b $c)
+  SFLTSI ra=$a imm=2
+  CMOV rd=$dst ra=$c rb=$b
+
+select select_sfltsi_cmov.4
+  (select (gts $a -1) $b $c)
+  SFLTSI ra=$a imm=0
+  CMOV rd=$dst ra=$c rb=$b
+
+select select_sfgts_cmov.2
+  (select (ges $a $b) $c $d)
+  SFGTS ra=$b rb=$a
+  CMOV rd=$dst ra=$d rb=$c
+
+select select_sfltsi_cmov.5
+  (select (ges $a #c) $b $c)
+  SFLTSI ra=$a imm=c
+  CMOV rd=$dst ra=$c rb=$b
+
+select select_sflesi_cmov.2
+  (select (ges $a #c) $b $c)
+  SFLESI ra=$a imm=c - 1
+  CMOV rd=$dst ra=$c rb=$b
+
+select select_sfltsi_cmov.6
+  (select (ges $a 0) $b $c)
+  SFLTSI ra=$a imm=0
+  CMOV rd=$dst ra=$c rb=$b
+
+select select_sfltsi_cmov.7
+  (select (ges $a 1) $b $c)
+  SFLTSI ra=$a imm=1
+  CMOV rd=$dst ra=$c rb=$b
+
+select select_sfltsi_cmov.8
+  (select (ges $a -1) $b $c)
+  SFLTSI ra=$a imm=-1
+  CMOV rd=$dst ra=$c rb=$b
+
+select load8u_lbz
+  (load8u $a)
+  LBZ rd=$dst offset=0 ra=$a
+
+select load8s_lbs
+  (load8s $a)
+  LBS rd=$dst offset=0 ra=$a
+
+select load16u_lhz
+  (load16u $a)
+  LHZ rd=$dst offset=0 ra=$a
+
+select load16s_lhs
+  (load16s $a)
+  LHS rd=$dst offset=0 ra=$a
+
+select load32_lwz
+  (load32 $a)
+  LWZ rd=$dst offset=0 ra=$a
+
+select store8_sb
+  (store8 $a $b)
+  SB offset=0 ra=$a rb=$b
+
+select store8_movhi_sb
+  (store8 $a #c)
+  if c & 65535 == 0
+  MOVHI rd=$t1 imm=zext(c >> 16, 16)
+  SB offset=c ra=$a rb=$t1
+
+select store8_movhi_sb.2
+  (store8 $a #c)
+  if c & 65535 == 0
+  MOVHI rd=$t1 imm=zext(c >> 16, 16)
+  SB offset=c & 31 ra=$a rb=$t1
+
+select store8_ori_sb
+  (store8 $a #c)
+  if c & 65535 == 65535
+  ORI rd=$t1 ra=$a imm=zext(c >> 16, 16)
+  SB offset=~c ra=$a rb=$t1
+
+select store8_ori_sb.2
+  (store8 $a #c)
+  if c & 65535 == 65535
+  ORI rd=$t1 ra=$a imm=c
+  SB offset=sext(c >> 16, 16) ra=$a rb=$t1
+
+select store8_xor_sb
+  (store8 $a 0)
+  XOR rd=$t1 ra=$a rb=$a
+  SB offset=0 ra=$a rb=$t1
+
+select store8_ori_sb.3
+  (store8 $a -1)
+  ORI rd=$t1 ra=$a imm=255
+  SB offset=0 ra=$a rb=$t1
+
+select store16_sh
+  (store16 $a $b)
+  SH offset=0 ra=$a rb=$b
+
+select store16_movhi_sh
+  (store16 $a #c)
+  if c & 65535 == 0
+  MOVHI rd=$t1 imm=zext(c >> 16, 16)
+  SH offset=c & 31 ra=$a rb=$t1
+
+select store16_ori_sh
+  (store16 $a #c)
+  if c & 65535 == 65535
+  ORI rd=$t1 ra=$a imm=zext(c >> 16, 16)
+  SH offset=~c ra=$a rb=$t1
+
+select store16_ori_sh.2
+  (store16 $a #c)
+  if c & 65535 == 65535
+  ORI rd=$t1 ra=$a imm=c
+  SH offset=sext(c >> 16, 16) ra=$a rb=$t1
+
+select store16_xor_sh
+  (store16 $a 0)
+  XOR rd=$t1 ra=$a rb=$a
+  SH offset=0 ra=$a rb=$t1
+
+select store16_ori_sh.3
+  (store16 $a -1)
+  ORI rd=$t1 ra=$a imm=65535
+  SH offset=0 ra=$a rb=$t1
+
+select store32_sw
+  (store32 $a $b)
+  SW offset=0 ra=$a rb=$b
+
+select store32_movhi_sw
+  (store32 $a #c)
+  if c & 65535 == 0
+  MOVHI rd=$t1 imm=zext(c >> 16, 16)
+  SW offset=c & 31 ra=$a rb=$t1
+
+select store32_xor_sw
+  (store32 $a 0)
+  XOR rd=$t1 ra=$a rb=$a
+  SW offset=0 ra=$a rb=$t1
+
+select branch_sfeq_bf
+  (branch (eq $a $b) @l)
+  SFEQ ra=$b rb=$a
+  BF target=@l
+
+select branch_sfeqi_bf
+  (branch (eq $a #c) @l)
+  SFEQI ra=$a imm=c
+  BF target=@l
+
+select branch_sfeqi_bf.2
+  (branch (eq $a 0) @l)
+  SFEQI ra=$a imm=0
+  BF target=@l
+
+select branch_sfeqi_bf.3
+  (branch (eq $a 1) @l)
+  SFEQI ra=$a imm=1
+  BF target=@l
+
+select branch_sfeqi_bf.4
+  (branch (eq $a -1) @l)
+  SFEQI ra=$a imm=-1
+  BF target=@l
+
+select branch_sfne_bf
+  (branch (ne $a $b) @l)
+  SFNE ra=$b rb=$a
+  BF target=@l
+
+select branch_sfnei_bf
+  (branch (ne $a #c) @l)
+  SFNEI ra=$a imm=c
+  BF target=@l
+
+select branch_sfnei_bf.2
+  (branch (ne $a 0) @l)
+  SFNEI ra=$a imm=0
+  BF target=@l
+
+select branch_sfnei_bf.3
+  (branch (ne $a 1) @l)
+  SFNEI ra=$a imm=1
+  BF target=@l
+
+select branch_sfnei_bf.4
+  (branch (ne $a -1) @l)
+  SFNEI ra=$a imm=-1
+  BF target=@l
+
+select branch_sfgtu_bf
+  (branch (ltu $a $b) @l)
+  SFGTU ra=$b rb=$a
+  BF target=@l
+
+select branch_sfltui_bf
+  (branch (ltu $a #c) @l)
+  SFLTUI ra=$a imm=c
+  BF target=@l
+
+select branch_sfleui_bf
+  (branch (ltu $a #c) @l)
+  if c != 0
+  SFLEUI ra=$a imm=c - 1
+  BF target=@l
+
+select branch_sfeqi_bf.5
+  (branch (ltu $a 1) @l)
+  SFEQI ra=$a imm=0
+  BF target=@l
+
+select branch_sfnei_bf.5
+  (branch (ltu $a -1) @l)
+  SFNEI ra=$a imm=-1
+  BF target=@l
+
+select branch_sfgeu_bf
+  (branch (leu $a $b) @l)
+  SFGEU ra=$b rb=$a
+  BF target=@l
+
+select branch_sfltui_bf.2
+  (branch (leu $a #c) @l)
+  if c != -1
+  SFLTUI ra=$a imm=c + 1
+  BF target=@l
+
+select branch_sfleui_bf.2
+  (branch (leu $a #c) @l)
+  SFLEUI ra=$a imm=c
+  BF target=@l
+
+select branch_sfeqi_bf.6
+  (branch (leu $a 0) @l)
+  SFEQI ra=$a imm=0
+  BF target=@l
+
+select branch_sfltui_bf.3
+  (branch (leu $a 1) @l)
+  SFLTUI ra=$a imm=2
+  BF target=@l
+
+select branch_sfgtu_bf.2
+  (branch (gtu $a $b) @l)
+  SFGTU ra=$a rb=$b
+  BF target=@l
+
+select branch_sfgtui_bf
+  (branch (gtu $a #c) @l)
+  SFGTUI ra=$a imm=c
+  BF target=@l
+
+select branch_sfgeui_bf
+  (branch (gtu $a #c) @l)
+  if c != -1
+  SFGEUI ra=$a imm=c + 1
+  BF target=@l
+
+select branch_sfnei_bf.6
+  (branch (gtu $a 0) @l)
+  SFNEI ra=$a imm=0
+  BF target=@l
+
+select branch_sfgtui_bf.2
+  (branch (gtu $a 1) @l)
+  SFGTUI ra=$a imm=1
+  BF target=@l
+
+select branch_sfgeu_bf.2
+  (branch (geu $a $b) @l)
+  SFGEU ra=$a rb=$b
+  BF target=@l
+
+select branch_sfgtui_bf.3
+  (branch (geu $a #c) @l)
+  if c != 0
+  SFGTUI ra=$a imm=c - 1
+  BF target=@l
+
+select branch_sfgeui_bf.2
+  (branch (geu $a #c) @l)
+  SFGEUI ra=$a imm=c
+  BF target=@l
+
+select branch_sfnei_bf.7
+  (branch (geu $a 1) @l)
+  SFNEI ra=$a imm=0
+  BF target=@l
+
+select branch_sfeqi_bf.7
+  (branch (geu $a -1) @l)
+  SFEQI ra=$a imm=-1
+  BF target=@l
+
+select branch_sfgts_bf
+  (branch (lts $a $b) @l)
+  SFGTS ra=$b rb=$a
+  BF target=@l
+
+select branch_sfltsi_bf
+  (branch (lts $a #c) @l)
+  SFLTSI ra=$a imm=c
+  BF target=@l
+
+select branch_sflesi_bf
+  (branch (lts $a #c) @l)
+  SFLESI ra=$a imm=c - 1
+  BF target=@l
+
+select branch_sfltsi_bf.2
+  (branch (lts $a 0) @l)
+  SFLTSI ra=$a imm=0
+  BF target=@l
+
+select branch_sfltsi_bf.3
+  (branch (lts $a 1) @l)
+  SFLTSI ra=$a imm=1
+  BF target=@l
+
+select branch_sfltsi_bf.4
+  (branch (lts $a -1) @l)
+  SFLTSI ra=$a imm=-1
+  BF target=@l
+
+select branch_sfges_bf
+  (branch (les $a $b) @l)
+  SFGES ra=$b rb=$a
+  BF target=@l
+
+select branch_sfltsi_bf.5
+  (branch (les $a #c) @l)
+  SFLTSI ra=$a imm=c + 1
+  BF target=@l
+
+select branch_sflesi_bf.2
+  (branch (les $a #c) @l)
+  SFLESI ra=$a imm=c
+  BF target=@l
+
+select branch_sfltsi_bf.6
+  (branch (les $a 0) @l)
+  SFLTSI ra=$a imm=1
+  BF target=@l
+
+select branch_sfltsi_bf.7
+  (branch (les $a 1) @l)
+  SFLTSI ra=$a imm=2
+  BF target=@l
+
+select branch_sfltsi_bf.8
+  (branch (les $a -1) @l)
+  SFLTSI ra=$a imm=0
+  BF target=@l
+
+select branch_sfgts_bf.2
+  (branch (gts $a $b) @l)
+  SFGTS ra=$a rb=$b
+  BF target=@l
+
+select branch_sfgtsi_bf
+  (branch (gts $a #c) @l)
+  SFGTSI ra=$a imm=c
+  BF target=@l
+
+select branch_sfgesi_bf
+  (branch (gts $a #c) @l)
+  SFGESI ra=$a imm=c + 1
+  BF target=@l
+
+select branch_sfgtsi_bf.2
+  (branch (gts $a 0) @l)
+  SFGTSI ra=$a imm=0
+  BF target=@l
+
+select branch_sfgtsi_bf.3
+  (branch (gts $a 1) @l)
+  SFGTSI ra=$a imm=1
+  BF target=@l
+
+select branch_sfgtsi_bf.4
+  (branch (gts $a -1) @l)
+  SFGTSI ra=$a imm=-1
+  BF target=@l
+
+select branch_sfges_bf.2
+  (branch (ges $a $b) @l)
+  SFGES ra=$a rb=$b
+  BF target=@l
+
+select branch_sfgtsi_bf.5
+  (branch (ges $a #c) @l)
+  SFGTSI ra=$a imm=c - 1
+  BF target=@l
+
+select branch_sfgesi_bf.2
+  (branch (ges $a #c) @l)
+  SFGESI ra=$a imm=c
+  BF target=@l
+
+select branch_sfgtsi_bf.6
+  (branch (ges $a 0) @l)
+  SFGTSI ra=$a imm=-1
+  BF target=@l
+
+select branch_sfgtsi_bf.7
+  (branch (ges $a 1) @l)
+  SFGTSI ra=$a imm=0
+  BF target=@l
+
+select branch_sfgtsi_bf.8
+  (branch (ges $a -1) @l)
+  SFGTSI ra=$a imm=-2
+  BF target=@l
+
+select lhs_as_load16s
+  (load16s (add $a #c))
+  LHS rd=$dst offset=c ra=$a
+
+select lhz_as_load16u
+  (load16u (add $a #c))
+  LHZ rd=$dst offset=c ra=$a
+
+select lwz_as_load32
+  (load32 (add $a #c))
+  LWZ rd=$dst offset=c ra=$a
+
+select lbs_as_load8s
+  (load8s (add $a #c))
+  LBS rd=$dst offset=c ra=$a
+
+select lbz_as_load8u
+  (load8u (add $a #c))
+  LBZ rd=$dst offset=c ra=$a
+
+select sh_as_store16
+  (store16 (add $a #c) $b)
+  SH offset=c ra=$a rb=$b
+
+select sw_as_store32
+  (store32 (add $a #c) $b)
+  SW offset=c ra=$a rb=$b
+
+select sb_as_store8
+  (store8 (add $a #c) $b)
+  SB offset=c ra=$a rb=$b
+
+select ror_as_rotr
+  (rotr $a (and $b 31))
+  ROR rd=$dst ra=$a rb=$b
+
+select sll_as_shl
+  (shl $a (and $b 31))
+  SLL rd=$dst ra=$a rb=$b
+
+select sra_as_shrs
+  (shrs $a (and $b 31))
+  SRA rd=$dst ra=$a rb=$b
+
+select srl_as_shru
+  (shru $a (and $b 31))
+  SRL rd=$dst ra=$a rb=$b
