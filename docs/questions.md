@@ -22,7 +22,7 @@ The next question is Q581.
 
 **Q579: does one check get a time limit?** The run on Lanai should have the answer before it starts. Today only the single questions to the solver have a limit, and the steps of one search, but not the whole check (read in the code). So another submission can block a run in the same way, even if this case gets fast.
 
-- a) (recommended) Yes, 10 minutes, as a setting. Then the submission is refused, and its agent hears that the check took too long and that fewer rules, or fewer different conditions on constants, can help. Nothing is accepted without a complete check. The 10 minutes are a guess: the longest wait for an answer in this run was 9 minutes, except for this agent's. With this limit, its 16 rules, which were right and accepted, would have been refused, unless the faster calculation is in. On a busy computer, a right submission could be refused.
+- a) (recommended) Yes, 10 minutes, as a setting. Then the submission is refused, and its agent hears that the check took too long and that fewer rules, or fewer different conditions on constants, can help. Nothing is accepted without a complete check. The 10 minutes are a guess: the longest wait for an answer in this run was 9 minutes, except for this agent's. With this limit, its 16 rules, which were right and accepted, would have been refused. **The faster calculation alone does not change that:** a first version, not tested yet, needs 12.4 minutes for the whole list with them (measured on 1 January 2027, in one thread, with nothing kept from before and other programs running). The agent could submit them again in smaller groups, but the list gets slower with each group that is accepted. On a busy computer, a right submission could be refused.
 - b) A limit for the number of questions to the solver. It does not depend on how busy the computer is, but nobody knows a good number yet.
 - c) No limit, only the faster calculation.
 
@@ -33,6 +33,7 @@ The next question is Q581.
 - The one difference: today, such a repeated question can run out of time, and then the list has no answer and the rules are refused. That would not happen any more. So in rare cases, rules are accepted that are refused today, although nothing about them is unknown.
 - a) (recommended) Yes. A test asks the solver anyway and compares, for the hand-written rules of all public ISAs and for random rules. The review is strict.
 - b) No. Then the check stays slow, and only a limit (Q579) protects a run.
+- What it brings: with the 16 rules, the whole list takes 12.4 minutes instead of 73 in the run. The two numbers are not measured in the same way, and the version is not tested yet. Most of the questions that are left are new ones. Their answers could perhaps be used for more cases too, if Z3 names the conditions that it needed. Nobody has tried that.
 
 **Q571: may one half sentence that the designer has not seen stay in an explanation for agents?** Nothing waits for this any more: both ordered runs use it, because [what Claude may do while the designer cannot be reached](decisions.md#small-details-that-the-coordinator-may-settle) (Q550 a, points 2 and 3) covers it. The designer decides afterwards. If they decide otherwise, the results of the runs say so.
 
