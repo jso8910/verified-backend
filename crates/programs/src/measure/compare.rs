@@ -193,16 +193,40 @@ impl List {
     ///
     /// Fails if one of them was not measured with this list.
     pub fn only_with_results(&self, all: &[Measured]) -> Result<(Self, Vec<Measured>), String> {
-        let programs = named(&self.programs()?);
-        if all.iter().any(|measured| measured.programs != programs) {
-            return Err("the measurements have other programs than the list".into());
-        }
         let has_results = |outcomes: &[Outcome; 2]| {
             let mut outcomes = outcomes.iter();
             outcomes.all(|outcome| outcome.as_ref().is_ok_and(|l| l.numbers().is_ok()))
         };
-        let stays = |index: usize| all.iter().all(|m| has_results(&m.outcomes[index]));
-        let stays: Vec<_> = (0..programs.len()).map(stays).collect();
+        self.only(all, |index, _| {
+            all.iter().all(|m| has_results(&m.outcomes[index]))
+        })
+    }
+
+    /// The groups with these names, and the measurements of only their programs. Fails as
+    /// [`Self::only_with_results`] does.
+    pub fn only_groups(
+        &self,
+        names: &[String],
+        all: &[Measured],
+    ) -> Result<(Self, Vec<Measured>), String> {
+        let is_named = |group: &Group| names.contains(&group.name);
+        self.only(all, |_, group| group.is_some_and(is_named))
+    }
+
+    /// The programs for which `stays` is true, by their index and group.
+    fn only(
+        &self,
+        all: &[Measured],
+        stays: impl Fn(usize, Option<&Group>) -> bool,
+    ) -> Result<(Self, Vec<Measured>), String> {
+        let programs = named(&self.programs()?);
+        if all.iter().any(|measured| measured.programs != programs) {
+            return Err("the measurements have other programs than the list".into());
+        }
+        let numbered = programs.iter().enumerate();
+        let stays = numbered
+            .map(|(index, (group, _))| stays(index, group.map(|group| &self.groups[group])));
+        let stays: Vec<_> = stays.collect();
         let mut list = self.clone();
         // In the order of `programs`.
         let mut next = stays.iter().copied();

@@ -477,6 +477,15 @@ fn only_programs_with_all_results_stay() {
     is_near(p2.unwrap().ratios(0), 1.0, 2.0);
     let error = "the measurements have other programs than the list";
     assert_eq!(counted.only_with_results(&all).unwrap_err(), error);
+
+    // One group by its name, and nothing else.
+    let (pair, only) = limited.only_groups(&["pair".into()], &all).unwrap();
+    assert_eq!(names(&pair), names(&limited)[1..2]);
+    assert!(pair.others.is_empty());
+    let outcomes = [0, 1].map(|set| only[set].outcomes() == &all[set].outcomes()[3..5]);
+    assert_eq!(outcomes, [true; 2]);
+    assert!(Comparison::of(&pair, &only[0], &only[1], vec![]).is_ok());
+    assert_eq!(counted.only_groups(&[], &all).unwrap_err(), error);
 }
 
 /// Each failure is named, and no mean leaves out a program without a word.

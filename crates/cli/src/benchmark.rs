@@ -210,13 +210,25 @@ pub fn visible<'a>(list: &'a str, names: &str) -> Result<Vec<Group<'a>>, String>
             ));
         }
     }
+    groups.retain(|group| chosen.contains(group.name));
+    Ok(measurable(groups))
+}
+
+/// **All groups, visible and hidden,** with their programs that can be measured. Only for
+/// `vb hidden-half`, which measures all so that nothing can show which ones are hidden.
+pub fn all(list: &str) -> Result<Vec<Group<'_>>, String> {
+    Ok(measurable(read(list)?))
+}
+
+/// Without the programs that are not measured, and the groups that have no others.
+fn measurable(mut groups: Vec<Group>) -> Vec<Group> {
     groups.retain_mut(|group| {
         group
             .programs
             .retain(|program| why_not_measured(program).is_none());
-        chosen.contains(group.name) && !group.programs.is_empty()
+        !group.programs.is_empty()
     });
-    Ok(groups)
+    groups
 }
 
 /// The programs of the groups in `names` that [`visible`] leaves out, with the reason. This is
@@ -261,6 +273,10 @@ fn only_the_visible_groups_are_measured() {
     };
     assert_eq!(found("# x\n\nd\na\n"), Ok(vec![("a", vec!["a"])]));
     assert_eq!(found("b, too\nc\n"), Ok(vec![("b, too", vec!["b"])]));
+    let everything = all(list).unwrap();
+    let names: Vec<_> = everything.iter().map(|group| group.name).collect();
+    assert_eq!(names, ["a", "b, too"]);
+    assert_eq!(everything[0].programs.len(), 1);
     let long = |name| format!("Embench {name}: too long for the simulator on one of the ISAs");
     let short = "Embench short: too few instructions on one of the ISAs".to_owned();
     let left_out = |names: &str| not_measured(list, names);

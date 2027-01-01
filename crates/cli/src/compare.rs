@@ -15,6 +15,7 @@ use cli::{
     generate::read_rules,
     mature::Mature,
     rule_files::RuleSource,
+    secret::sha256,
     unseen::Scope,
 };
 use harness::{Compiler, Trials, built_with};
@@ -25,11 +26,10 @@ use programs::{
     is_from_outside,
     measure::{
         Comparison, LEVELS, List, Measure, Measured, OMIT_FRAME_POINTER, Problem, Ratios, Rules,
-        library,
+        Totals, library,
     },
 };
 use proofs::UNPROVED;
-use sha2::{Digest, Sha256};
 
 use super::{
     optimization::{ROOT, VISIBLE, programs_of, same_llvm, visible_programs},
@@ -61,20 +61,7 @@ struct Common {
 
 impl Options {
     pub fn parse(arguments: &[&str]) -> Result<Self, String> {
-        let mut versions = vec![];
-        for argument in arguments {
-            let version = argument.split_once('=');
-            let is_right = |(name, folder): &(&str, &str)| {
-                !name.is_empty() && !name.starts_with('-') && !folder.is_empty()
-            };
-            let Some((name, folder)) = version.filter(is_right) else {
-                return Err(format!("{argument} is not <name>=<directory>"));
-            };
-            if versions.iter().any(|(other, _)| other == name) {
-                return Err(format!("there are two versions {name}"));
-            }
-            versions.push((name.to_owned(), folder.into()));
-        }
+        let versions = versions(arguments)?;
         match versions.is_empty() {
             true => Err("there are no rules to compare".into()),
             false => Ok(Self { versions }),
@@ -109,18 +96,8 @@ impl Options {
         });
         let sets = sets.collect::<Result<Vec<_>>>()?;
 
-        let folder = Path::new(FOLDER).join(isa);
-        fs::create_dir_all(&folder)?;
-        let folder = folder.canonicalize()?;
-        let lock = File::create(folder.join("lock.txt"))?;
-        lock.try_lock()
-            .map_err(|error| anyhow!("another comparison uses {}: {error}", folder.display()))?;
         // An earlier build could be of another LLVM. What is still right is not built again.
-        for old in ["compiler", "files"].map(|name| folder.join(name)) {
-            if old.exists() {
-                fs::remove_dir_all(&old).with_context(|| old.display().to_string())?;
-            }
-        }
+        let (folder, _lock) = take_folder(&Path::new(FOLDER).join(isa), &["compiler", "files"])?;
         let files = folder.join("files");
         let visible = visible_programs(Path::new(VISIBLE)).map_err(Error::msg)?;
         let too_long = not_measured(LIST, &fs::read_to_string(VISIBLE)?).map_err(Error::msg)?;
@@ -128,10 +105,7 @@ impl Options {
         let (list, mut left_out) = programs_of(model, &visible, &[], &host).map_err(Error::msg)?;
         left_out.extend(too_long);
 
-        // Each worktree has a build of its own.
-        let worktree = Path::new(ROOT).canonicalize()?;
-        let worktree = worktree.file_name().unwrap_or_default().to_string_lossy();
-        let build = format!("{isa}.compare-{worktree}");
+        let build = build_name(isa, "compare")?;
         let compiler = Compiler::of_run(&folder, &build, machine_number).map_err(Error::msg)?;
         let abi = compiler.abi(model);
         let ours = compiler.build.join("bin");
@@ -171,6 +145,48 @@ impl Options {
     }
 }
 
+/// The name of each version, and the folder of its rules.
+pub fn versions(arguments: &[&str]) -> Result<Vec<(String, PathBuf)>, String> {
+    let mut versions = vec![];
+    for argument in arguments {
+        let version = argument.split_once('=');
+        let is_right = |(name, folder): &(&str, &str)| {
+            !name.is_empty() && !name.starts_with('-') && !folder.is_empty()
+        };
+        let Some((name, folder)) = version.filter(is_right) else {
+            return Err(format!("{argument} is not <name>=<directory>"));
+        };
+        if versions.iter().any(|(other, _)| other == name) {
+            return Err(format!("there are two versions {name}"));
+        }
+        versions.push((name.to_owned(), folder.into()));
+    }
+    Ok(versions)
+}
+
+/// Makes a folder for one comparison at a time, and gives its full path and the lock, which
+/// ends with the file. Deletes the folders in it with these names.
+pub fn take_folder(folder: &Path, old: &[&str]) -> Result<(PathBuf, File)> {
+    fs::create_dir_all(folder)?;
+    let folder = folder.canonicalize()?;
+    let lock = File::create(folder.join("lock.txt"))?;
+    lock.try_lock()
+        .map_err(|error| anyhow!("another comparison uses {}: {error}", folder.display()))?;
+    for old in old.iter().map(|name| folder.join(name)) {
+        if old.exists() {
+            fs::remove_dir_all(&old).with_context(|| old.display().to_string())?;
+        }
+    }
+    Ok((folder, lock))
+}
+
+/// The name of a build of LLVM for `what`. Each worktree has its own.
+pub fn build_name(isa: &str, what: &str) -> Result<String> {
+    let worktree = Path::new(ROOT).canonicalize()?;
+    let worktree = worktree.file_name().unwrap_or_default().to_string_lossy();
+    Ok(format!("{isa}.{what}-{worktree}"))
+}
+
 /// Compiles the library functions and all programs, and runs these. The numbers stay in the
 /// file `results`, so that a second comparison does not run the same linked program again.
 fn measure(
@@ -207,7 +223,7 @@ fn measure(
 
 /// Names the library functions that do not compile. A program that needs one cannot be linked,
 /// and is left out. Fails if a time limit or something else stopped the compiler.
-fn check_library(name: &str, failed: &[(String, String)]) -> Result<()> {
+pub fn check_library(name: &str, failed: &[(String, String)]) -> Result<()> {
     for (function, error) in failed {
         if is_from_outside(error) {
             bail!("{name}: {function}: {error}");
@@ -221,8 +237,7 @@ fn check_library(name: &str, failed: &[(String, String)]) -> Result<()> {
 /// [`read_rules`] says about them.
 fn about_rules(name: &str, file: &Path, text: &str, note: &str) -> String {
     // As `sha256sum` gives it.
-    let hash = Sha256::digest(text);
-    let hash: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
+    let hash = sha256(text);
     let mut about = format!("- {name}: {}, SHA-256 {hash}\n", file.display());
     for line in note.lines().filter(|line| line.starts_with(UNPROVED)) {
         about.push_str(&format!("- {name}: {line}\n"));
@@ -257,6 +272,36 @@ fn failures(name: &str, measured: &Measured) -> Vec<String> {
     failures.collect()
 }
 
+/// The first lines of a table of means.
+pub const HEADER: &str = "\
+    | Rules | Groups | Cycles -O2 | Bytes -Os | Cycles -Os | Bytes -O2 |\n\
+    |---|---|---|---|---|---|";
+
+/// The means of one set of rules at `-O2` and `-Os`, with so many digits after the point: a row
+/// for all groups, for integer groups and for floating-point groups.
+pub fn rows(name: &str, [speed, size]: [&Totals; 2], digits: usize) -> [String; 3] {
+    [
+        ("all", [speed.all, size.all]),
+        ("integer", [speed.integer, size.integer]),
+        (
+            "floating point",
+            [speed.floating_point, size.floating_point],
+        ),
+    ]
+    .map(|(groups, means)| {
+        let number = |level: usize, of: fn(Ratios) -> f64| {
+            means[level].map_or("none".into(), |means| format!("{:.digits$}", of(means)))
+        };
+        format!(
+            "| {name} | {groups} | {} | {} | {} | {} |",
+            number(0, |means| means.cycles),
+            number(1, |means| means.size),
+            number(1, |means| means.cycles),
+            number(0, |means| means.size),
+        )
+    })
+}
+
 /// The table, and which programs are not in it. `measured` has the versions with these names,
 /// and then the mature compiler, by which all are divided. **It has only means,** and no number
 /// of a single program (Q403).
@@ -286,32 +331,15 @@ fn report(
         return Err("there is no version".into());
     };
     line("Geometric means over the groups, divided by the mature compiler (below 1 is better):\n");
-    line("| Rules | Groups | Cycles -O2 | Bytes -Os | Cycles -Os | Bytes -O2 |");
-    line("|---|---|---|---|---|---|");
+    line(HEADER);
     for (name, ours) in names.iter().zip(ours) {
         let comparison = Comparison::of(&counted, mature, ours, vec![])?;
         let [Some(speed), Some(size)] = comparison.totals else {
             return Err("a program without a result counts".into());
         };
-        for (groups, means) in [
-            ("all", [speed.all, size.all]),
-            ("integer", [speed.integer, size.integer]),
-            (
-                "floating point",
-                [speed.floating_point, size.floating_point],
-            ),
-        ] {
-            let number = |level: usize, of: fn(Ratios) -> f64| {
-                means[level].map_or("none".into(), |means| format!("{:.2}", of(means)))
-            };
-            line(&format!(
-                "| {name} | {groups} | {} | {} | {} | {} |",
-                number(0, |means| means.cycles),
-                number(1, |means| means.size),
-                number(1, |means| means.cycles),
-                number(0, |means| means.size),
-            ));
-        }
+        rows(name, [&speed, &size], 2)
+            .iter()
+            .for_each(|row| line(row));
     }
     let count = |list: &List| list.groups.iter().map(|g| g.programs.len()).sum::<usize>();
     line(&format!(

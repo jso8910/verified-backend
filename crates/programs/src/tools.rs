@@ -202,14 +202,20 @@ impl Tools {
 
     /// The same tools, but with another Clang and a directory of its own.
     pub fn with_clang(&self, path: &Path, target: &str, directory: &str) -> Result<Self, String> {
-        let directory = self.directory.join(directory);
-        create(&directory)?;
         Ok(Self {
             other_clang: Some(OtherClang {
                 path: path.to_owned(),
                 target: target.to_owned(),
             }),
-            directory,
+            ..self.in_directory(self.directory.join(directory))?
+        })
+    }
+
+    /// The same tools, but with another directory, as for [`Self::new`].
+    pub fn in_directory(&self, directory: PathBuf) -> Result<Self, String> {
+        let new = Self::new(self.bin.clone(), self.triple.clone(), directory)?;
+        Ok(Self {
+            directory: new.directory,
             ..self.clone()
         })
     }
