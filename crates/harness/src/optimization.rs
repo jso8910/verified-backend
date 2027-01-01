@@ -2618,8 +2618,13 @@ impl<'m> Optimization<'m> {
                     .map(|change| limit.within(move |cases| cost_objections(cases, &change)));
                 Ok((list, objections.transpose()?))
             });
-            let (list, objections) =
-                looked.map_err(|(_, why)| refuse((Reason::ToolFailed, why)))?;
+            let (list, objections) = looked.map_err(|(reason, why)| {
+                let reason = match reason {
+                    Reason::NoAnswer => reason,
+                    _ => Reason::ToolFailed,
+                };
+                refuse((reason, why))
+            })?;
             self.reach(Step::Described);
             let mut state = self
                 .working(agent)
@@ -5155,7 +5160,7 @@ fn not_accepted(
 mod tests {
     use std::{
         fs,
-        sync::atomic::{AtomicBool, Ordering},
+        sync::atomic::{AtomicUsize, Ordering},
         thread,
     };
 
@@ -6448,23 +6453,26 @@ mod tests {
         assert!(run.work().unwrap_err().contains("cannot measure"));
     }
 
-    /// With its line in the log, which a change needs.
-    /// Calculations of which the first one can be held, as if it took very long.
+    /// Calculations of which one can be held, as if it took very long.
     struct Slow {
         calculations: Arc<Calculations<'static>>,
         gate: Arc<Mutex<()>>,
-        holds_next: Arc<AtomicBool>,
+        /// Which one is held, counted from now on. Zero is none.
+        held: Arc<AtomicUsize>,
+        started: Arc<AtomicUsize>,
     }
 
     impl Slow {
         fn new(run: &mut Optimization<'static>) -> Self {
             let gate = Arc::new(Mutex::new(()));
-            let holds_next = Arc::new(AtomicBool::new(false));
-            let (own_gate, own_holds) = (Arc::clone(&gate), Arc::clone(&holds_next));
+            let [held, started] = [0, 0].map(|number| Arc::new(AtomicUsize::new(number)));
+            let (own_gate, own_held) = (Arc::clone(&gate), Arc::clone(&held));
+            let own_started = Arc::clone(&started);
             let calculations = Calculations::new(move |job| {
-                let gate = own_holds
-                    .swap(false, Ordering::SeqCst)
-                    .then(|| Arc::clone(&own_gate));
+                own_started.fetch_add(1, Ordering::SeqCst);
+                let next = |left: usize| left.checked_sub(1);
+                let left = own_held.fetch_update(Ordering::SeqCst, Ordering::SeqCst, next);
+                let gate = (left == Ok(1)).then(|| Arc::clone(&own_gate));
                 thread::spawn(move || {
                     if let Some(gate) = gate {
                         drop(gate.lock().unwrap());
@@ -6476,15 +6484,33 @@ mod tests {
             Self {
                 calculations,
                 gate,
-                holds_next,
+                held,
+                started,
             }
         }
 
         /// The next calculation goes on until this is dropped, and has a short limit.
         fn hold(&self, run: &mut Optimization) -> MutexGuard<'_, ()> {
-            run.settings.check_limit = Duration::from_millis(50);
-            self.holds_next.store(true, Ordering::SeqCst);
+            self.hold_number(1, Duration::from_millis(50), run)
+        }
+
+        /// The same for a later one. Those before it must end within the limit.
+        fn hold_number(
+            &self,
+            number: usize,
+            limit: Duration,
+            run: &mut Optimization,
+        ) -> MutexGuard<'_, ()> {
+            run.settings.check_limit = limit;
+            self.started.store(0, Ordering::SeqCst);
+            self.held.store(number, Ordering::SeqCst);
             self.gate.lock().unwrap()
+        }
+
+        /// The one with this number was held and given up, and nothing has started after it.
+        fn assert_last(&self, number: usize) {
+            assert_eq!(self.calculations.given_up(), 1);
+            assert_eq!(self.started.load(Ordering::SeqCst), number);
         }
 
         fn wait_for(&self, given_up: usize) {
@@ -6515,10 +6541,8 @@ mod tests {
 
         // The same again, while that goes on. Nothing starts, however much time there is.
         run.settings.check_limit = NO_LIMIT;
-        slow.holds_next.store(true, Ordering::SeqCst);
         assert_eq!(submit(&run), SubmissionState::Refused);
-        assert!(slow.holds_next.swap(false, Ordering::SeqCst));
-        assert_eq!(slow.calculations.given_up(), 1);
+        slow.assert_last(1);
         assert!(last_line(&folder).contains(text("check too long")));
         // Another change does not wait for it.
         let other = submit_as_first(&run, OWN, json!([]));
@@ -6537,6 +6561,24 @@ mod tests {
         assert_eq!(submit(&run), SubmissionState::WaitsForProof);
         while run.work().unwrap() {}
         assert_eq!(state(&run), SubmissionState::Proved);
+    }
+
+    /// Each calculation of a check must refuse, not only the work list, which is the first one.
+    #[test]
+    fn a_later_calculation_that_takes_too_long_refuses_too() {
+        for (what, number) in [("cycles", 2), ("costs", 3)] {
+            let (mut run, folder) = start(&format!("optimization-long-{what}"));
+            let slow = Slow::new(&mut run);
+            let held = slow.hold_number(number, Duration::from_secs(3), &mut run);
+            assert_eq!(submit(&run), SubmissionState::Refused, "{what}");
+            // Otherwise, the next one would refuse, because no time is left for it.
+            slow.assert_last(number);
+            assert!(log_of(&folder).contains("\"refused\":[\"no_answer\"]"));
+            drop(held);
+            slow.wait_for(0);
+            run.settings.check_limit = NO_LIMIT;
+            assert_eq!(submit(&run), SubmissionState::WaitsForProof, "{what}");
+        }
     }
 
     /// Whatever was answered before the limit counts, so nobody asks for it again.
@@ -6567,7 +6609,7 @@ mod tests {
         let held = slow.hold(&mut run);
         thread::scope(|scope| {
             let first = scope.spawn(|| submit(&run));
-            while slow.holds_next.load(Ordering::SeqCst) {
+            while slow.held.load(Ordering::SeqCst) > 0 {
                 thread::sleep(Duration::from_millis(1));
             }
             let state = run.state().unwrap();
@@ -6619,35 +6661,41 @@ mod tests {
         assert_eq!(state_of(&run, 1), SubmissionState::WaitsForProof);
     }
 
-    /// Then nothing is accepted, also not later, until the agent calls `accept` again.
+    /// Then nothing is accepted, also not later, until the agent calls `accept` again. The second
+    /// calculation is about the costs, and only for a change that no program notices.
     #[test]
     fn nothing_is_accepted_if_the_last_check_takes_too_long() {
-        let (mut run, folder) = start_complete("optimization-accept-long");
-        let before = state_of(&run, 1);
-        let slow = Slow::new(&mut run);
-        let held = slow.hold(&mut run);
-        let accept = |run: &Optimization| {
-            let answer = run.call_json("a", "accept", &json!({ "submission": 1 }));
-            answer
-                .map(|answer| json!(answer))
-                .map_err(|error| error.to_string())
-        };
-        let late = |run: &Optimization| {
-            let error = accept(run).unwrap_err();
-            assert!(error.contains(text("accept too long")), "{error}");
-            assert_eq!(state_of(run, 1), before);
+        for (name, number, cycles) in [
+            ("optimization-accept-long", 1, [2, 1]),
+            ("optimization-accept-long-costs", 2, [2, 2]),
+        ] {
+            let (mut run, folder) = start_complete(name);
+            measured_as(&run, 1, 0, cycles);
+            let before = state_of(&run, 1);
+            let slow = Slow::new(&mut run);
+            let held = slow.hold_number(number, Duration::from_secs(3), &mut run);
+            let late = |run: &Optimization| {
+                let error = run.call_json("a", "accept", &json!({ "submission": 1 }));
+                let error = error.unwrap_err();
+                assert!(error.contains(text("accept too long")), "{error}");
+                slow.assert_last(number);
+                assert!(last_line(&folder).contains("\"refused\":[\"no_answer\"]"));
+                assert_eq!(state_of(run, 1), before);
+                assert!(!log_of(&folder).contains("\"changed\":{\""));
+            };
+            late(&run);
+            run.settings.check_limit = NO_LIMIT;
+            late(&run);
+            drop(held);
+            slow.wait_for(0);
+            assert_eq!(state_of(&run, 1), before);
             assert!(!log_of(&folder).contains("\"changed\":{\""));
-        };
-        late(&run);
-        run.settings.check_limit = NO_LIMIT;
-        late(&run);
-        drop(held);
-        slow.wait_for(0);
-        assert_eq!(state_of(&run, 1), before);
-        assert!(!log_of(&folder).contains("\"changed\":{\""));
-        assert_eq!(accept(&run).unwrap()["is_accepted"], true);
+            // Nothing compares the costs of its `rewrite` rule.
+            assert_eq!(accept_first(&run)["is_accepted"], cycles == [2, 1]);
+        }
     }
 
+    /// With its line in the log, which a change needs.
     fn accept_first(run: &Optimization) -> Value {
         let answer = run.call_json("a", "accept", &json!({ "submission": 1 }));
         json!(answer.unwrap())
