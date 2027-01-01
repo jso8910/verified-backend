@@ -618,6 +618,14 @@ LLVM asks each backend questions about its processor, for example which addresse
 - **It is not in the version of the first real runs.** It is merged after them.
 - The answers and the pass only choose between equivalent programs, so no proof depends on them. But they change the code of every program.
 
+### LLVM's other steps
+
+Decided on 31 December 2026 (passed on by vb-advisor: "yes" to "Should I tell vb-build to build the first two steps after the current work on LLVM's questions, leave tail calls for later, and measure now how much of our gap comes from LLVM's newer way of picking instructions?"). Before, the steps of LLVM's own backends for RV32IM and ARM were switched off one at a time, to see what each is worth.
+
+- **Merging globals and type promotion are built,** after the answers about the processor. Both are passes of LLVM. The numbers that they need are worked out from the ISA description. Not built.
+- **Tail calls come later.** Until then, `musttail` is refused and all other calls are normal calls.
+- **How much of our distance to Clang comes from GlobalISel is measured now,** by comparing Clang with itself, with and without `-fglobal-isel`.
+
 ## A number inside a name
 
 Decided on 30 December 2026 (Q257, passed on by vb-advisor). On ARM, `add` can shift an operand first, and the kind of the shift and its distance are one operand, whose names are texts such as `lsl #5`. A rule cannot calculate such a name.
