@@ -3,8 +3,9 @@
 use std::{
     collections::BTreeMap,
     fs,
+    num::NonZero,
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard, OnceLock, PoisonError},
+    sync::{Condvar, Mutex, OnceLock, PoisonError},
 };
 
 use harness::{Optimization, Options, Run, Settings};
@@ -26,7 +27,10 @@ pub const COMMENT: &str = "; a comment of its author";
 const STEPS: &str = "  fact same $x\n    (eq $x $x)\n  use same $a\n";
 
 pub fn settings() -> Settings {
-    Settings::new(LIMIT)
+    Settings {
+        proofs_at_once: NonZero::new(4).expect("it is not 0"),
+        ..Settings::new(LIMIT)
+    }
 }
 
 pub fn options() -> Options {
@@ -46,13 +50,31 @@ pub fn options() -> Options {
 /// What Clang wrote when it reached the limit in a real run, only with other paths.
 pub const CLANG_AT_THE_LIMIT: &str = include_str!("clang-at-the-limit.txt");
 
+/// How many tests can start or continue an optimization at the same time.
+const STARTS: usize = 3;
+
+static STARTING: Mutex<usize> = Mutex::new(0);
+static HAS_STARTED: Condvar = Condvar::new();
+
 /// Whoever starts or continues an optimization holds this meanwhile. Each start proves all
-/// accepted rules again, with one thread for each processor. Many tests at once would need
-/// more memory than one process gets from `scripts/heavy.sh`. A test that failed meanwhile
-/// changes nothing for the others.
-pub fn only_start() -> MutexGuard<'static, ()> {
-    static LOCK: Mutex<()> = Mutex::new(());
-    LOCK.lock().unwrap_or_else(PoisonError::into_inner)
+/// accepted rules again, as many at once as [`settings`] says. With every test at once, this
+/// would need more memory than one process gets from `scripts/heavy.sh`. It protects nothing
+/// else: each test has its own folder. Two test programs do not know of each other.
+pub struct Starting(());
+
+pub fn one_start() -> Starting {
+    let starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
+    let starting = HAS_STARTED.wait_while(starting, |starting| *starting == STARTS);
+    *starting.unwrap_or_else(PoisonError::into_inner) += 1;
+    Starting(())
+}
+
+impl Drop for Starting {
+    /// Also if the test fails, which changes nothing for the others.
+    fn drop(&mut self) {
+        *STARTING.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
+        HAS_STARTED.notify_one();
+    }
 }
 
 /// Which rules a finished run has.
@@ -92,7 +114,7 @@ pub fn finished_run() -> &'static Path {
 }
 
 fn finish_run(name: &str, accepted: Accepted) -> PathBuf {
-    let _only = only_start();
+    let _starting = one_start();
     let model = model("toymin");
     let folder = folder(name);
     let run = Run::start(model, &folder, RUN, settings()).unwrap();
@@ -132,12 +154,16 @@ pub fn base(name: &str) -> PathBuf {
     copy(finished_run(), name)
 }
 
-/// The same with fewer rules, for a test of what happens after the start. Each start and each
-/// continuation proves all rules of the run again, which is most of the time of such a test.
+/// The same with fewer rules, for every test that needs none of the others. Each start and each
+/// continuation proves all rules of the run again, which is most of the time of these tests.
 pub fn small_base(name: &str) -> PathBuf {
+    copy(small_finished_run(), name)
+}
+
+/// [`finished_run`] for [`small_base`].
+pub fn small_finished_run() -> &'static Path {
     static FOLDER: OnceLock<PathBuf> = OnceLock::new();
-    let finished = FOLDER.get_or_init(|| finish_run("optimization-small-base", Accepted::Few));
-    copy(finished, name)
+    FOLDER.get_or_init(|| finish_run("optimization-small-base", Accepted::Few))
 }
 
 fn copy(finished: &Path, name: &str) -> PathBuf {
@@ -154,7 +180,7 @@ pub fn try_start(
     names: (&str, &str),
     options: Options,
 ) -> Result<Optimization<'static>, String> {
-    let _only = only_start();
+    let _starting = one_start();
     let finished = folder.join("rules");
     Optimization::start(model, folder, names, &finished, settings(), options)
 }
@@ -174,7 +200,7 @@ pub fn try_resume_with(
     names: (&str, &str),
     (settings, options): (Settings, Options),
 ) -> Result<Optimization<'static>, String> {
-    let _only = only_start();
+    let _starting = one_start();
     let finished = folder.join("rules");
     Optimization::resume(model, folder, names, &finished, settings, options)
 }
