@@ -20,8 +20,8 @@ use crate::{
     tools::{ElfFile, Tools, decode},
 };
 
-fn option(tools: &Tools) -> String {
-    format!("-{}-test-rule-marks", tools.triple())
+fn option(model: &TargetModel) -> String {
+    format!("-{}-test-rule-marks", model.names.triple)
 }
 
 /// The rules of the compiler by their names.
@@ -82,6 +82,7 @@ fn is_in_slot(model: &TargetModel, before: &[u8]) -> bool {
 
 /// The linked program of a C file, for the normal compiler and with marks.
 fn both(
+    model: &TargetModel,
     tools: &Tools,
     name: &str,
     file: &Path,
@@ -89,7 +90,7 @@ fn both(
     libraries: &[Vec<PathBuf>; 2],
 ) -> [PathBuf; 2] {
     let options = [options, options_of(file)].concat();
-    let mark = option(tools);
+    let mark = option(model);
     let marked = [&options[..], &["-mllvm", &mark]].concat();
     [
         ("", &options, &libraries[0]),
@@ -117,12 +118,12 @@ fn library(tools: &Tools, prefix: &str, options: &[&str]) -> Vec<PathBuf> {
 /// All programs of `tests/c`, with the library, at the levels that are measured.
 pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
     let names = Names::new(isa, model);
-    let mark = option(tools);
+    let mark = option(model);
     let libraries = [
         library(tools, "marks-library-", &[]),
         library(tools, "marks-library-marked-", &["-mllvm", &mark]),
     ];
-    let far = format!("-{}-test-reach=256", tools.triple());
+    let far = format!("-{}-test-reach=256", model.names.triple);
     let mut cases = vec![];
     for file in programs().unwrap() {
         for level in LEVELS {
@@ -134,7 +135,7 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
         }
     }
     let seen = in_parallel(&cases, |(file, name, options)| {
-        let programs = both(tools, name, file, options, &libraries);
+        let programs = both(model, tools, name, file, options, &libraries);
         let [normal, marked] = programs.each_ref().map(|file| fs::read(file).unwrap());
         let is_same = loads_the_same(&normal, &marked).unwrap();
         assert!(is_same, "{name}: the marks change the program");
@@ -199,7 +200,7 @@ pub fn check_own_accesses(isa: &str, model: &TargetModel, tools: &Tools) {
     let file = tools.write("marks-own.ll", &ir);
     let object = tools.path("marks-own.o");
     let output = ["-filetype=obj", "-o", object.to_str().unwrap()];
-    let mark = option(tools);
+    let mark = option(model);
     let options = [&["-O2", &mark], &output[..]].concat();
     tools.llc(&options, &file).succeeded();
 
