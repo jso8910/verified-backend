@@ -2257,7 +2257,7 @@ void RuleSelector::emit(const Rule &R, const Match &M,
     *Next++ = MachineOperand::CreateImm(Constant);
   for (Node Symbol : concat<const Node>(M.Symbols, M.Labels))
     *Next++ = *Symbol->Target;
-  insert(Desc, Operands, M.Memory, R.Changes);
+  insert(Desc, Operands, M.Memory, R.Changes, {});
 }
 
 void RuleSelector::emitStep(const RuleStep &Step, ArrayRef<Register> Slots,
@@ -2312,7 +2312,7 @@ void RuleSelector::emitStep(const RuleStep &Step, ArrayRef<Register> Slots,
   });
   insert(Desc, Operands,
          LoadsWord ? ArrayRef<MachineMemOperand *>() : ArrayRef(M.Memory),
-         Step.Unread);
+         Step.Unread, Step.NeverRead);
 }
 
 /// Tells LLVM that nobody reads what MI writes to these registers. Otherwise it
@@ -2323,10 +2323,21 @@ static void markDead(MachineInstr &MI, ArrayRef<MCPhysReg> Unread) {
       Operand.setIsDead();
 }
 
+/// Tells LLVM that MI does not need what is in these registers. LLVM's description of the
+/// instruction says for all operators that it reads them. Without this, LLVM would expect
+/// an earlier instruction to write them. A wrong mark is dangerous: LLVM could then remove
+/// that instruction.
+static void markUndefined(MachineInstr &MI, ArrayRef<MCPhysReg> NeverRead) {
+  for (MachineOperand &Operand : MI.implicit_operands())
+    if (Operand.isUse() && is_contained(NeverRead, Operand.getReg().id()))
+      Operand.setIsUndef();
+}
+
 void RuleSelector::insert(const MCInstrDesc &Desc,
                           SmallVectorImpl<MachineOperand> &Operands,
                           ArrayRef<MachineMemOperand *> Memory,
-                          ArrayRef<MCPhysReg> Unread) {
+                          ArrayRef<MCPhysReg> Unread,
+                          ArrayRef<MCPhysReg> NeverRead) {
   MachineFunction &MF = *MBB.getParent();
   const TargetSubtargetInfo &STI = MF.getSubtarget();
   // LLVM makes tied operands the same register before register allocation.
@@ -2360,6 +2371,7 @@ void RuleSelector::insert(const MCInstrDesc &Desc,
   for (const MachineOperand &Operand : Operands)
     MI.add(Operand);
   markDead(*MI, Unread);
+  markUndefined(*MI, NeverRead);
   // A load can be any of the pattern's loads, and a store any of its stores. The
   // proof shows that there are no others. With several, LLVM expects each of them,
   // and with none anything.

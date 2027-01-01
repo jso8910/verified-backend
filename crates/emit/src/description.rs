@@ -272,7 +272,7 @@ fn properties(
     layout: &Layout,
 ) -> Result<String, String> {
     let mut registers = Sequence::default();
-    registers.add(model, index, [], []);
+    registers.add(model, &facts.implicit, [], []);
     let form = &model.syntax.forms[index];
     let has_list = layout
         .operands

@@ -793,11 +793,11 @@ impl<'r> Run<'r> {
             // Nothing is known about a register that only other instructions read.
             // LLVM can move those, or copy the value earlier, and then use the
             // register for something else.
-            let implicit = facts.implicit.iter();
+            let implicit = step.implicit(model).into_iter();
             for (register, _) in implicit.filter(|(_, access)| access.needs_old_value()) {
-                let place = Place::Fixed(*register);
+                let place = Place::Fixed(register);
                 let held = self.held.iter().find(|(known, _)| *known == place);
-                placed.extend(held.map(|(_, value)| (number(*register), value.clone())));
+                placed.extend(held.map(|(_, value)| (number(register), value.clone())));
             }
         }
         // Of these, only the copies that it changes move the stack pointer. If it

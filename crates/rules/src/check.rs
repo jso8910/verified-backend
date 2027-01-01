@@ -446,9 +446,8 @@ fn check_steps(
             Ok(false) => return error(NUMBERS.into()),
             Err(reason) => return error(reason),
         }
-        for (register, access) in &facts.implicit {
+        for (register, access) in step.implicit(model) {
             if access.read {
-                let register = *register;
                 if holds_result && Some(register) == return_address {
                     return error(in_between(register));
                 }

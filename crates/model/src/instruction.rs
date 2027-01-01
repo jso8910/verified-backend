@@ -51,10 +51,11 @@ impl<'a> Facts<'a> {
                 undefined.push(case.reason.clone());
             }
         }
-        let model = InstructionModel {
+        let mut model = InstructionModel {
             size: (form.syntax.pattern.len() / 8) as u8,
             operands,
             implicit: accesses.implicit()?,
+            reads_no_flag: vec![],
             reads_pc: accesses
                 .any_possible(&accesses.reads, Named::Fixed(context.machine.isa.pc))?,
             undefined,
@@ -62,6 +63,9 @@ impl<'a> Facts<'a> {
             transfer,
             delay_slots: form.delay_slots()?,
         };
+        if model.can_read_flag() {
+            model.reads_no_flag = reads_no_flag(&form);
+        }
         Ok(Self { form, model, taken })
     }
 
@@ -165,6 +169,31 @@ impl<'a> Facts<'a> {
         self.form
             .equivalent(&others(&self.form), &[], &others(&other.form))
     }
+}
+
+/// See [`InstructionModel::reads_no_flag`]. A value counts if the description has no read
+/// of a flag any more after it is simplified for this value. This never asks the solver:
+/// its time limit would make the answer, and so which rules are accepted, depend on how
+/// busy the computer is. Whatever cannot be simplified reads a flag.
+fn reads_no_flag(form: &Form) -> Vec<(usize, i64)> {
+    let mut found = vec![];
+    for (index, operand) in form.syntax.operands.iter().enumerate() {
+        let OperandKind::Names(names) = &operand.operand.kind else {
+            continue;
+        };
+        for (value, _) in names {
+            let value = i64::from(*value);
+            let mut chosen = vec![None; form.syntax.operands.len()];
+            chosen[index] = operand.encode(value).ok();
+            if chosen[index].is_some()
+                && let Ok(Some(form)) = form.with_operands(&chosen)
+                && !form.mentions_flag()
+            {
+                found.push((index, value));
+            }
+        }
+    }
+    found
 }
 
 fn base(named: Named) -> Base {
@@ -727,4 +756,194 @@ fn destination(
         }
     }
     Ok(Destination::Other)
+}
+
+#[cfg(test)]
+mod tests {
+    use isa_abi::Abi;
+    use isa_spec::{
+        instruction_semantics::{and_expr, field_is, or_expr, zero_extend},
+        isa_specification::Undefined,
+        machine::Machine,
+    };
+
+    use super::*;
+    use crate::{TargetModel, form::Read};
+
+    fn public() -> Vec<(Machine, Abi)> {
+        let mut all = toy_isas::all();
+        all.extend([
+            (isa_riscv::machine(), isa_riscv::abi::ilp32()),
+            (isa_or1k::machine(), isa_or1k::abi::abi()),
+            (isa_lanai::machine(), isa_lanai::abi::abi()),
+            (isa_arm::machine(), isa_arm::abi::aapcs32()),
+        ]);
+        all
+    }
+
+    /// The operators of each instruction that reads no flag with them, by their names.
+    fn without_flag(model: &TargetModel) -> Vec<(String, Vec<String>)> {
+        let forms = model.syntax.forms.iter().zip(&model.instructions);
+        let forms = forms.filter(|(_, facts)| !facts.reads_no_flag.is_empty());
+        let forms = forms.map(|(form, facts)| {
+            let names = facts.reads_no_flag.iter().map(|(operand, value)| {
+                let OperandKind::Names(names) = &form.operands[*operand].operand.kind else {
+                    panic!("only operands with names count");
+                };
+                let mut names = names.iter();
+                let named = names.find(|(known, _)| i64::from(*known) == *value);
+                named.expect("it has a name").1.clone()
+            });
+            (form.form.name.clone(), names.collect())
+        });
+        forms.collect()
+    }
+
+    /// For every other name, a flag is read in some case, and the solver knows it. So no name
+    /// counts as a reader only because nobody could decide it.
+    #[test]
+    fn every_name_is_decided() {
+        for (machine, abi) in public() {
+            let model = TargetModel::derive(&machine, &abi).unwrap();
+            let context = Context::new(&machine, &abi, model.question_limit);
+            let mut readers = 0;
+            let forms = model.syntax.forms.iter().zip(&model.instructions);
+            for (syntax, facts) in forms.filter(|(_, facts)| facts.can_read_flag()) {
+                let form = Form::new(&context, syntax).unwrap();
+                for (index, operand) in syntax.operands.iter().enumerate() {
+                    let OperandKind::Names(names) = &operand.operand.kind else {
+                        continue;
+                    };
+                    for (value, name) in names {
+                        let value = i64::from(*value);
+                        if facts.reads_no_flag.contains(&(index, value)) {
+                            continue;
+                        }
+                        let mut chosen = vec![None; syntax.operands.len()];
+                        chosen[index] = Some(operand.encode(value).unwrap());
+                        let Some(form) = form.with_operands(&chosen).unwrap() else {
+                            continue;
+                        };
+                        let reads = reads(&context, &form.effects, &form.undefined);
+                        let mut flags = reads.iter().filter(|reached| {
+                            matches!(reached.read, Read::Register { width: 1, .. })
+                        });
+                        let happens = flags.any(|reached| form.possible(&reached.path).unwrap());
+                        assert!(happens, "{}: {} {name}", machine.name, syntax.form.name);
+                        readers += 1;
+                    }
+                }
+            }
+            println!("{}: {readers} names read a flag", machine.name);
+        }
+    }
+
+    #[test]
+    fn only_lanai_has_operators_that_decide_it() {
+        for (machine, abi) in public() {
+            let model = TargetModel::derive(&machine, &abi).unwrap();
+            let found = without_flag(&model);
+            if machine.name != "lanai" {
+                assert_eq!(found, [], "{}", machine.name);
+                continue;
+            }
+            for (form, names) in &found {
+                assert!(form.contains("_RRM"), "{form}");
+                assert_eq!(names, &["add", "sub", "and", "or", "xor"], "{form}");
+            }
+            let forms = model.syntax.forms.iter();
+            let forms = forms.filter(|form| form.form.name.contains("_RRM"));
+            let forms = forms.filter(|form| !form.form.name.contains("_RRM_SH"));
+            assert_eq!(found.len(), forms.count());
+        }
+    }
+
+    /// Wherever the description reads the flag for `add`, `add` counts as a reader, and
+    /// nothing changes for the other operators.
+    #[test]
+    fn a_flag_counts_wherever_it_is_read() {
+        let abi = isa_lanai::abi::abi();
+        let usual = isa_lanai::machine();
+        let names = |machine: &Machine| {
+            let model = TargetModel::derive(machine, &abi).unwrap();
+            let mut found = without_flag(&model).into_iter();
+            found.find(|(form, _)| form == "ST_RRM").unwrap().1
+        };
+        assert_eq!(names(&usual), ["add", "sub", "and", "or", "xor"]);
+
+        let model = TargetModel::derive(&usual, &abi).unwrap();
+        let store = model.syntax.forms.iter().zip(&model.instructions);
+        let (_, facts) = store
+            .clone()
+            .find(|(form, _)| form.form.name == "ST_RRM")
+            .unwrap();
+        let [(carry, _)] = facts.implicit[..] else {
+            panic!("it reads only the carry flag");
+        };
+        let flag = || Expr::ReadRegister {
+            register: Box::new(number(carry)),
+            width: 1,
+        };
+        let is_add = || field_is("bbb", 0, 3);
+        let changes: [(&str, fn(&mut Effect, Expr, Expr)); 3] = [
+            ("guard", |effect, is_add, flag| {
+                let (Effect::WriteMemory { guard, .. } | Effect::WriteRegister { guard, .. }) =
+                    effect;
+                *guard = and_expr(guard.clone(), or_expr(not_expr(is_add), flag));
+            }),
+            ("address", |effect, is_add, flag| {
+                if let Effect::WriteMemory { address, .. } = effect {
+                    let moved = add(address.clone(), zero_extend(flag, 32));
+                    *address = select(is_add, moved, address.clone());
+                }
+            }),
+            ("value", |effect, is_add, flag| {
+                if let Effect::WriteMemory { value, width, .. } = effect
+                    && *width == 32
+                {
+                    *value = select(is_add, zero_extend(flag, 32), value.clone());
+                }
+            }),
+        ];
+        for (place, change) in changes {
+            let mut machine = usual.clone();
+            let mut all = machine.isa.instructions.iter_mut();
+            let store = all.find(|i| i.name == "rrm_store").unwrap();
+            for effect in &mut store.effects {
+                change(effect, is_add(), flag());
+            }
+            assert_eq!(names(&machine), ["sub", "and", "or", "xor"], "{place}");
+        }
+        let mut machine = usual.clone();
+        let mut all = machine.isa.instructions.iter_mut();
+        let store = all.find(|i| i.name == "rrm_store").unwrap();
+        for form in &mut store.forms {
+            form.undefined.push(Undefined {
+                condition: and_expr(is_add(), flag()),
+                reason: "the flag is set".into(),
+            });
+        }
+        assert_eq!(names(&machine), ["sub", "and", "or", "xor"]);
+    }
+
+    /// A flag that may keep its old value is needed, whatever reads it.
+    #[test]
+    fn a_write_that_may_not_happen_needs_the_old_flag() {
+        let (machine, abi) = (isa_lanai::machine(), isa_lanai::abi::abi());
+        let mut model = TargetModel::derive(&machine, &abi).unwrap();
+        let mut all = model.instructions.iter_mut();
+        let facts = all.find(|facts| !facts.reads_no_flag.is_empty()).unwrap();
+        let (operand, value) = facts.reads_no_flag[0];
+        let chosen = |index| (index == operand).then_some(value);
+        assert_eq!(facts.implicit_with(chosen), []);
+        assert_eq!(facts.implicit_with(|_| None), facts.implicit);
+        // The same number for another operand says nothing.
+        let other = |index| (index != operand).then_some(value);
+        assert_eq!(facts.implicit_with(other), facts.implicit);
+        facts.implicit[0].1.write = Write::Sometimes;
+        let [(_, access)] = facts.implicit_with(chosen)[..] else {
+            panic!("the flag is still there");
+        };
+        assert!(!access.read && access.needs_old_value());
+    }
 }

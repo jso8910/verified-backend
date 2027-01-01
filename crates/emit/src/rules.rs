@@ -682,7 +682,11 @@ fn emit_rule(
         }
         let operands = arrays.add("StepOperand", operands);
         let unread = registers(unread, arrays)?;
-        steps.push(format!("{{{}, {operands}, {unread}}}", step.form));
+        let never_read = registers(step.never_read(model), arrays)?;
+        steps.push(format!(
+            "{{{}, {operands}, {unread}, {never_read}}}",
+            step.form
+        ));
     }
     let steps = arrays.add("RuleStep", steps);
     let (is_rewrite, replacement) = match &rule.action {

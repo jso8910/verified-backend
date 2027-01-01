@@ -1,8 +1,11 @@
 //! Which registers instructions use besides those that LLVM chooses.
 use isa_spec::isa_specification::ArchitecturalRegister;
-use model::{TargetModel, Write};
+use model::{Access, TargetModel, Write};
 
-use crate::{Node, Operand, Place, Rule, Step, operation::Operation};
+use crate::{
+    Node, Operand, Place, Rule, Step, number::Constants, operation::Operation,
+    select::operand_value,
+};
 
 /// What instructions in a row do with registers that LLVM does not choose.
 /// Registers with a hard-wired value don't count.
@@ -16,15 +19,15 @@ pub struct Sequence {
 }
 
 impl Sequence {
-    /// Adds an instruction of a form whose operands name `reads` and `writes`.
+    /// Adds an instruction whose operands name `reads` and `writes`, and which does this
+    /// with registers that no operand names.
     pub fn add(
         &mut self,
         model: &TargetModel,
-        form: usize,
+        implicit: &[(ArchitecturalRegister, Access)],
         reads: impl IntoIterator<Item = ArchitecturalRegister>,
         writes: impl IntoIterator<Item = ArchitecturalRegister>,
     ) {
-        let implicit = &model.instructions[form].implicit;
         let is_variable = |r: &ArchitecturalRegister| model.abi.registers.constant(*r).is_none();
         let read = implicit.iter().filter(|(_, a)| a.needs_old_value());
         for register in reads.into_iter().chain(read.map(|(r, _)| *r)) {
@@ -40,6 +43,40 @@ impl Sequence {
                 self.defs.push(register);
             }
         }
+    }
+}
+
+impl Step {
+    /// What the instruction does with registers that none of its operands names, such as
+    /// flags. Everything that decides whether a rule can be used must take it from here,
+    /// and so must everything that tells LLVM which flags are read.
+    ///
+    /// The name of an operator can decide that the instruction reads no flag. That counts
+    /// only if the rule fixes the name. If it depends on a constant of the pattern, the
+    /// instruction reads all flags that it can read.
+    pub fn implicit(&self, model: &TargetModel) -> Vec<(ArchitecturalRegister, Access)> {
+        model.instructions[self.form].implicit_with(|index| {
+            let operand = &self.operands[index];
+            let (Operand::Number(number) | Operand::Named(number)) = operand else {
+                return None;
+            };
+            let is_fixed = !number.has_constants();
+            let value = || operand_value(model, self.form, index, operand, &Constants::new());
+            is_fixed.then(value)?.ok()?
+        })
+    }
+
+    /// The registers that LLVM's description of the instruction says it reads, but that it
+    /// does not read with these operands.
+    pub fn never_read(&self, model: &TargetModel) -> Vec<ArchitecturalRegister> {
+        let needed =
+            |(register, access): &(_, Access)| access.needs_old_value().then_some(*register);
+        let ours: Vec<_> = self.implicit(model).iter().filter_map(needed).collect();
+        let described = model.instructions[self.form].implicit.iter();
+        let described = described.filter_map(needed);
+        described
+            .filter(|register| !ours.contains(register))
+            .collect()
     }
 }
 
@@ -64,7 +101,7 @@ impl Rule {
         let mut sequence = Sequence::default();
         for step in self.steps() {
             let [reads, writes] = named(step);
-            sequence.add(model, step.form, reads, writes);
+            sequence.add(model, &step.implicit(model), reads, writes);
         }
         sequence
     }
@@ -81,7 +118,7 @@ impl Rule {
             let is_constant = |r: &_| model.abi.registers.constant(*r).is_some();
             let mut unread: Vec<_> = writes.iter().copied().filter(is_constant).collect();
             let mut alone = Sequence::default();
-            alone.add(model, step.form, reads, writes);
+            alone.add(model, &step.implicit(model), reads, writes);
             let written = alone.defs.iter().copied();
             unread.extend(written.filter(|register| !read_later.contains(register)));
             read_later.retain(|register| !alone.defs.contains(register));

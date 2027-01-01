@@ -9,7 +9,7 @@ use emit::names;
 use isa_abi::Abi;
 use model::TargetModel;
 
-use crate::{codegen::fixture, run, tools::Tools};
+use crate::{codegen::fixture, rules::only_required, run, tools::Tools};
 
 /// What the audit knows about a basic block.
 #[derive(Default)]
@@ -270,6 +270,79 @@ pub fn check(model: &TargetModel, tools: &Tools) {
         }
     }
     println!("registers that nobody reads are marked, and additions leave a loop");
+}
+
+/// The ISA whose hand-written rules have the loads for [`check_operators`].
+const WITH_OPERATORS: &str = "lanai";
+
+/// A load whose operator decides whether it reads the carry flag. An earlier instruction
+/// that sets the flag must stay if the load adds it, and can go if not.
+pub fn check_operators(isa: &str, model: &TargetModel, tools: &Tools) {
+    if isa != WITH_OPERATORS || only_required() {
+        println!("only {WITH_OPERATORS} has rules for this");
+        return;
+    }
+    let ir = |offset: u32| {
+        format!(
+            "@words = global [4 x i32] [i32 5, i32 6, i32 7, i32 8]\n\
+             define ptr @address() {{\n  ret ptr @words\n}}\n\
+             define i32 @read(ptr %p, i32 %i) {{\n  \
+               %q = getelementptr i8, ptr %p, i32 %i\n  \
+               %r = getelementptr i8, ptr %q, i32 {offset}\n  \
+               %x = load i32, ptr %r\n  ret i32 %x\n}}\n"
+        )
+    };
+    let library = run::library(tools);
+    // The rule, what it adds, the setter that must stay, and whether the load needs its flag.
+    let cases = [
+        ("load32_sum", 0, None, false),
+        ("load32_sum_after_flags", 0, None, false),
+        ("load32_sum_and_1", 1, Some("I_SUBS_R"), true),
+    ];
+    for (rule, offset, setter, needs_flag) in cases {
+        let source = ir(offset);
+        let input = tools.write(&format!("{rule}.ll"), &source);
+        let rule = format!("-{}-test-preferred-rule={rule}", model.names.triple);
+        let options = ["-O2", "-verify-machineinstrs", &rule];
+        let print = tools.print_stages();
+        let stages = ["-o", "-", &print[0], &print[1], &print[2]];
+        let printed = tools.llc(&[&options[..], &stages].concat(), &input);
+        printed.succeeded();
+        let problems = wrong_marks(model.abi, &printed.errors);
+        assert!(problems.is_empty(), "{rule}: {}", problems.join("\n"));
+
+        // After the last stage, the compiler does not change the instructions any more.
+        let (_, last) = printed.errors.rsplit_once("function read").unwrap();
+        let lines = |opcode: &str| -> Vec<&str> {
+            let lines = last.lines();
+            lines.filter(|line| line.contains(opcode)).collect()
+        };
+        let [load] = lines("I_LD_RRM ")[..] else {
+            panic!("{rule}: one load is expected:\n{last}");
+        };
+        assert_eq!(!load.contains("undef $r_c"), needs_flag, "{rule}: {load}");
+        let setters: Vec<_> = ["I_SUBS_R ", "I_ADDS_R "].map(lines).concat();
+        assert_eq!(
+            setters.len(),
+            usize::from(setter.is_some()),
+            "{rule}:\n{last}"
+        );
+        for (found, expected) in setters.iter().zip(setter) {
+            assert!(found.contains(expected), "{rule}: {found}");
+            assert!(!found.contains("dead $r_c"), "{rule}: {found}");
+        }
+
+        let name = format!("{rule}-run.ll");
+        let program = run::compile(tools, &name, &source, &options, &library);
+        let mut caller = program.caller();
+        let address = run::call(&program, &mut caller, "address", &[])[0];
+        for (index, expected) in (0..).zip([5, 6, 7, 8]) {
+            let distance = (4 * index as u32).wrapping_sub(offset);
+            let found = run::call(&program, &mut caller, "read", &[address, distance]);
+            assert_eq!(found[0], expected, "{rule}: {index}");
+        }
+    }
+    println!("a setter of a flag stays exactly if the operator of a load reads the flag");
 }
 
 /// The check must notice each kind of mistake.

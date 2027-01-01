@@ -118,6 +118,14 @@ impl<'a> Form<'a> {
         self.context.operand(index, self.operand(index).bits.len())
     }
 
+    /// Whether the effects or the undefined cases have a read of a flag anywhere, also one
+    /// that never happens.
+    pub fn mentions_flag(&self) -> bool {
+        let reads = reads(self.context, &self.effects, &self.undefined);
+        let mut reads = reads.iter().map(|reached| &reached.read);
+        reads.any(|read| matches!(read, Read::Register { width: 1, .. }))
+    }
+
     /// Whether the premises imply the conclusion for every allowed operand
     /// value and every state.
     pub fn implies(&self, premises: &[Expr], conclusion: &Expr) -> Result<bool, String> {

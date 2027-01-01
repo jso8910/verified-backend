@@ -35,7 +35,8 @@ pub fn sequence(model: &TargetModel, steps: &[Idiom]) -> Result<Sequence, String
             reads.extend(register.filter(|_| facts.access.needs_old_value()));
             writes.extend(register.filter(|_| facts.access.write != Write::Never));
         }
-        sequence.add(model, idiom.form, reads, writes);
+        let implicit = &model.instructions[idiom.form].implicit;
+        sequence.add(model, implicit, reads, writes);
     }
     Ok(sequence)
 }
