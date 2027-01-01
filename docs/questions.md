@@ -6,7 +6,7 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-The next question is Q598.
+The next question is Q599.
 
 **Q596: how does `vb breakdown` show the `combine` rules of an optimization?** `combine` rules change operations before instructions are chosen. Today `vb breakdown RUN/NAME` ends with an error if an optimization has accepted one. So the origins of its rules are never compared with the log, and by [Q574](decisions.md#starting-and-continuing-an-optimization) its result can never be final. The comparison itself works with them. The open part is only the tables with lengths and entries, which are made for rules that choose instructions.
 
@@ -30,3 +30,15 @@ The next question is Q598.
 **Source:** the strict review of #163, which tried it: with a deliberately wrong list, the prover accepted three wrong rules, and the random tester refused all three.
 
 **Waits:** nothing. #163 is merged with the documents corrected.
+
+**Q598: does `work_list` show the same warning once for many rules?** The new warning of [Q592](decisions.md#details-of-the-pass-for-combine-rules) says that LLVM replaces an operation before rules see it, so the rule is never used. Many rules of the search get it: 126 on ARM, 94 on Lanai and 28 on OpenRISC with the rules of stage 4. `work_list` shows all warnings each time an agent calls it. That adds about 20,000 to 30,000 characters to each answer on ARM and Lanai. In the run on ARM, these answers had 24,000 to 31,000 characters, and long answers were probably [a reason for its high cost](harnesses.md).
+
+- a) As now: one text for each rule.
+- b) One text for all rules with the same reason, with the list of their names.
+- c) Warnings only for rules that an agent wrote, and the number of the others.
+
+**Recommended:** b, by the writer and the coordinator. It hides nothing and is much shorter. It is a small change of its own, and you see the new text before the next run.
+
+**Source:** the writer counted the warnings with the rules in `rules/ISA/stage4-ISA`. The size is calculated from about 220 characters for each. The lengths on ARM are in [the analysis of its run](harnesses.md).
+
+**Waits:** nothing now. It should be decided before the next run with an LLM that writes selection rules. Answers about a submission and the optimization harness are not affected.
