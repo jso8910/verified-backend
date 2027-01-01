@@ -6,7 +6,25 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-The next question is Q621.
+The next question is Q622.
+
+**Q621: may LLVM also move floating-point constants that are loaded from memory to their uses?** This is about Q610, calculating constants again. You chose the variant DFk, in which `Localizer` moves constants to their uses, "except those that are loaded from memory". But the trial only made this exception for whole numbers and addresses, not for floating-point constants. Nobody noticed this before you decided. So the numbers that you saw include moved floating-point constants, and the text that you approved says that they stay. Of the real ISAs, this matters only on ARM, because the others do not load constants.
+
+| ARM, change against today's compiler | Cycles at `-O2` | Bytes at `-Os` |
+|---|---|---|
+| a) all programs | -3.5% | -4.5% |
+| b) all programs | -3.7% | -4.9% |
+| a) only floating point | -3.7% | -1.4% |
+| b) only floating point | -4.8% | -3.6% |
+
+- a) No constant that is loaded moves, as the text of Q610 says. This is what is built now.
+- b) Floating-point constants always move, as in the trial. A load can then end up inside a loop.
+
+**Recommended:** b. It is better in both numbers, and it is what the approved numbers were measured with. It is a small change.
+
+**Source:** the author's measurements with the rules of stage 4. I have read in both versions of the code that they differ in this way. That this is the only reason for the different numbers is not shown yet: a run on ARM that changes only this is on the server.
+
+**Waits:** the strict review and the merge of this change. Everything else about it goes on, and the nine runs do not wait.
 
 **Q619 and Q620: two points from the strict review of [#172](https://github.com/jso8910/verified-backend/pull/172)** (three gaps about rules that were called proved and later wrong, Q604 to Q606). Nothing waits for them: #172 can be merged without the answers. None of the nine runs is affected, because they do not use `--from`, and so far nobody has found a contradiction in one of them.
 
