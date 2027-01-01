@@ -182,7 +182,8 @@ impl<'m> Marked<'m> {
     }
 }
 
-/// Two rules are the same one if this is equal, whatever their names and marks are.
+/// The rule without its own name and its mark. The names of its values still count, unlike in
+/// [`Rule::without_names`].
 pub fn nameless(rule: &Rule) -> Rule {
     Rule {
         name: String::new(),

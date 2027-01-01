@@ -436,8 +436,11 @@ fn nothing_is_written_if_another_optimization_has_a_contradiction() {
             assert!(error.contains(part), "{error}");
         }
     }
+    // It continues before the log is damaged, because it does not do so afterwards (Q605).
+    fs::write(&other, &right).unwrap();
+    let run = at_end(&test, NAME).unwrap();
     fs::write(&other, format!("damaged\n{right}")).unwrap();
-    for error in refused(&test, at_end(&test, NAME).unwrap()) {
+    for error in refused(&test, run) {
         let place = format!("{}: line 1: ", other.display());
         let next = "What to do next: repair or move this log, and then use `vb final-rules \
                     run/faster` or `--continue`";
@@ -448,6 +451,7 @@ fn nothing_is_written_if_another_optimization_has_a_contradiction() {
     }
 
     // What a killed program leaves, and a rule that nobody would write.
+    fs::write(&other, &right).unwrap();
     let run = at_end(&test, NAME).unwrap();
     let versions = versions(model("toymin"));
     let write = || run.write_unfinished(&finished(&test), &versions);

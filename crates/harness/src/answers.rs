@@ -91,7 +91,10 @@ pub struct Answers {
 
 #[derive(Clone)]
 struct Answer {
-    /// Without its name, see [`nameless`].
+    /// See [`Rule::without_names`]: answers about equal ones are compared.
+    same: Rule,
+    /// With the names of its values, see [`nameless`]. Only for [`Answers::proved_by`] and
+    /// [`Answers::without_refused`], which are about exactly one rule.
     rule: Rule,
     text: String,
     said: Said,
@@ -158,10 +161,12 @@ impl Answers {
         let rules = rules.iter().map(|rule| {
             let known = answers.rule(&rule.text).cloned();
             let read = known.or_else(|| read_rule(model, &rule.text));
-            read.ok_or_else(|| format!("cannot read this rule of the run {run}: {}", rule.text))
+            let read = read
+                .ok_or_else(|| format!("cannot read this rule of the run {run}: {}", rule.text))?;
+            Ok(read.without_names())
         });
-        let rules = rules.collect::<Result<Vec<_>, _>>()?;
-        answers.all.retain(|answer| rules.contains(&answer.rule));
+        let rules = rules.collect::<Result<Vec<_>, String>>()?;
+        answers.all.retain(|answer| rules.contains(&answer.same));
         for answer in &mut answers.all {
             answer.run = Some(run.into());
         }
@@ -224,7 +229,7 @@ impl Answers {
     /// The answers in another log that contradict these ones.
     pub fn contradictions(&self, model: &TargetModel, log: &Self) -> Vec<Contradiction> {
         let found = log.all.iter().filter_map(|answer| {
-            self.opposite(&answer.rule, &answer.said)?;
+            self.opposite(&answer.same, &answer.said)?;
             let logged = answer.logged.as_ref()?;
             let named = RuleSet::parse(model, &answer.text).ok()?;
             let mut why = self.against(&New {
@@ -302,6 +307,7 @@ impl Answers {
         let rule = self.rules.entry(text.clone()).or_insert_with_key(read);
         // Nobody can submit a rule again that this version cannot read.
         self.all.extend(rule.clone().map(|rule| Answer {
+            same: rule.without_names(),
             rule,
             text,
             said,
@@ -314,7 +320,7 @@ impl Answers {
     /// without an answer in time between the two changes nothing. It names the last such line
     /// of the log, if there is one.
     pub fn against(&self, new: &New) -> Option<Contradiction> {
-        let old = self.opposite(&nameless(new.rule), &new.said)?;
+        let old = self.opposite(&new.rule.without_names(), &new.said)?;
         let (about, question) = match new.said {
             Said::Rule(_) => (About::Rule, "whether it is right"),
             Said::StackPointer(_) => (
@@ -336,16 +342,16 @@ impl Answers {
 
     /// Adds where a log has an answer that cannot be right if this one is.
     pub fn explain(&self, new: &New, why: Contradiction) -> Contradiction {
-        match self.opposite(&nameless(new.rule), &new.said) {
+        match self.opposite(&new.rule.without_names(), &new.said) {
             Some(old) => old.explain(why),
             None => why,
         }
     }
 
-    /// The last such answer, if possible in the own log.
-    fn opposite(&self, rule: &Rule, said: &Said) -> Option<&Answer> {
+    /// The last such answer about the same rule, if possible in the own log.
+    fn opposite(&self, same: &Rule, said: &Said) -> Option<&Answer> {
         let others = self.all.iter();
-        let others = others.filter(|old| old.rule == *rule && old.said.contradicts(said));
+        let others = others.filter(|old| old.same == *same && old.said.contradicts(said));
         others.max_by_key(|old| {
             let line = old.logged.as_ref().map(|logged| logged.line);
             (line.is_some(), old.run.is_none(), line)
@@ -359,6 +365,7 @@ impl Answers {
         let rule = nameless(new.rule);
         self.rules.insert(new.text.into(), Some(rule.clone()));
         self.all.push(Answer {
+            same: rule.without_names(),
             rule,
             text: new.text.into(),
             said: new.said.clone(),
@@ -501,12 +508,62 @@ mod tests {
         assert_eq!(of_run.all[0].run.as_deref(), Some("run"));
     }
 
+    /// Q606: the names of the values do not count either, in the log of one run and in two logs.
+    #[test]
+    fn answers_about_a_rule_with_other_names_are_compared() {
+        let model = model("toymin");
+        let long = "select long\n  (sub (sub $a $b) $c)\n  SUB rd=$t ra=$a rb=$b\n  \
+                    SUB rd=$dst ra=$t rb=$c";
+        let renamed = "select long\n  (sub (sub $t $c) $x)\n  SUB rd=$a ra=$t rb=$c\n  \
+                       SUB rd=$dst ra=$a rb=$x";
+        let swapped = long.replace("SUB rd=$t ra=$a rb=$b", "SUB rd=$t ra=$b rb=$a");
+        for (first, other, is_same) in [
+            (long, renamed, true),
+            (long, &*swapped, false),
+            (renamed, &*swapped, false),
+            (
+                "rewrite x\n  (sub $a (sub $b $c))\n  (add (sub $a $b) $c)",
+                "rewrite y\n  (sub $c (sub $a $b))\n  (add (sub $c $a) $b)",
+                true,
+            ),
+            (
+                "combine x\n  (add (sub $a $b) $b)\n  $a",
+                "combine x\n  (add (sub $b $a) $a)\n  $b",
+                true,
+            ),
+            (
+                "combine x\n  (add (sub $a $b) $b)\n  $a",
+                "combine x\n  (add (sub $a $b) $b)\n  $b",
+                false,
+            ),
+        ] {
+            let change = || {
+                let change = json!({ "call": 0, "removed": [], "added": [first] });
+                Event::Changed(serde_json::from_value(change).unwrap())
+            };
+            let lines = log(vec![change(), proved(&[first])]);
+            let of_run = Answers::of_run(model, "run", &lines).unwrap();
+            let rule = &RuleSet::parse(model, other).unwrap().rules[0];
+            let wrong = Err::<(), _>(NotProved::Wrong("an example".into()));
+            let new = New::rule(rule, other, &wrong).unwrap();
+            for known in [Answers::read(model, &lines), of_run] {
+                assert_eq!(known.against(&new).is_some(), is_same, "{other}");
+                assert_eq!(known.clone().add_new(&new).is_some(), is_same, "{other}");
+            }
+            // The run still has the rule of this answer.
+            let lines = log(vec![change(), proved(&[other])]);
+            let of_run = Answers::of_run(model, "run", &lines).unwrap();
+            assert_eq!(texts(&of_run).len(), usize::from(is_same), "{other}");
+        }
+    }
+
     /// Q570: only a "proved" of another version about exactly the replaced rule.
     #[test]
     fn only_an_old_proof_of_the_replaced_rule_does_not_count() {
         let model = model("toymin");
         let wrong = "select add\n  (add $a $b)\n  SUB rd=$dst ra=$a rb=$b";
         let renamed = wrong.replace("select add\n", "select plus\n");
+        let other_names = wrong.replace("$a", "$x");
         let version = |tool: &str| json!({ "specification": "s", "tool": tool, "z3": "1" });
         let again: SearchedAgain = serde_json::from_value(json!({
             "optimization": "first", "old_name": "add", "old": { "text": wrong, "line": 0 },
@@ -518,6 +575,8 @@ mod tests {
             (wrong, "proved", Some("old"), false),
             (wrong, "proved", Some("another"), false),
             (&*renamed, "proved", Some("old"), false),
+            // The names of its values still count here (Q613 is open).
+            (&*other_names, "proved", Some("old"), true),
             (wrong, "proved", Some("now"), true),
             (wrong, "proved", None, true),
             (wrong, "wrong", Some("old"), true),
