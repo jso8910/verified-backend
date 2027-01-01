@@ -399,6 +399,8 @@ fn values(example: &Example) -> Constants {
 
 #[cfg(test)]
 mod tests {
+    use std::{sync::Mutex, thread};
+
     use isa_spec::instruction_semantics::equal;
     use model::TargetModel;
 
@@ -545,5 +547,59 @@ mod tests {
         );
         // No other compiler gets one of these answers.
         assert_eq!((cases.asked(), cases.answered()), (3, 0));
+    }
+
+    /// Without the first known condition, another answer is right.
+    #[test]
+    fn every_known_condition_is_in_the_key() {
+        let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let cases = KnownCases::new(&model);
+        let solver = Solver::new(Arc::clone(&cases));
+        let [a, b, c, d] = [0x1234567, 0x1234568, 0x1234569, 0x1234570];
+        assert_eq!(ask(&solver, &[a, b, c], a), Ok([None, None]));
+        assert_eq!(ask(&solver, &[d, b, c], a), Ok([Some(a as i64), Some(0)]));
+    }
+
+    /// Whether a condition can hold and whether it can fail have different answers.
+    #[test]
+    fn the_opposite_is_another_question() {
+        let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let cases = KnownCases::new(&model);
+        let solver = Solver::new(Arc::clone(&cases));
+        let value = 0x1234567;
+        let unknown = unknowns(1)[&name(0)].clone();
+        let condition = solver.condition(equal(unknown, constant(value, 32)));
+        let holds = |example: &Constants| example[&name(0)] == value as i64;
+        let parts = solver.split(everything(1), &condition, holds, "a test");
+        let [Some(mut path), Some(_)] = parts.unwrap() else {
+            panic!("both are possible");
+        };
+        // All of its examples have this value, and nothing is known.
+        path.conditions.clear();
+        let parts = solver.split(path, &condition, holds, "a test").unwrap();
+        assert!(parts.iter().all(Option::is_some));
+        assert_eq!(cases.asked(), 2);
+    }
+
+    /// Otherwise, one expression would get the answers about another one.
+    #[test]
+    fn threads_get_different_numbers() {
+        let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let cases = KnownCases::new(&model);
+        let all = Mutex::new(HashSet::new());
+        thread::scope(|scope| {
+            for thread in 0..4u128 {
+                let (cases, all) = (&cases, &all);
+                scope.spawn(move || {
+                    let number = |i| cases.number_of(&Arc::new(constant(thread << 16 | i, 32)));
+                    let own: Vec<_> = (0..5000).map(number).collect();
+                    all.lock().unwrap().extend(own);
+                });
+            }
+        });
+        assert_eq!(all.into_inner().unwrap().len(), 20_000);
     }
 }
