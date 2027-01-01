@@ -112,10 +112,12 @@ fn problem(is_contradicted: bool, origins: &Origins) -> Option<String> {
             "{does_not_count}: two answers about a rule contradict each other"
         )),
         Origins::Mismatch(_) => Some(format!("{does_not_count}: its files do not match its log")),
-        Origins::NotDecided(why) => Some(format!(
-            "whether the result of this run counts is not decided yet (Q567): {why}"
-        )),
-        Origins::Same => None,
+        Origins::NoFiles => Some(
+            "the origins of the rules were not checked, because files of the run are missing. Its \
+             result does not count as final until they are"
+                .into(),
+        ),
+        Origins::NothingWritten | Origins::Same => None,
     }
 }
 

@@ -48,11 +48,29 @@ pub enum Origins {
     Same,
     /// The differences. The result of the run does not count (Q220).
     Mismatch(Vec<String>),
-    /// Nobody has decided yet what this case means (Q567). It is an error until then.
-    NotDecided(&'static str),
+    /// The run wrote files, or has finished, but one of them is not there. That is an error.
+    NoFiles,
+    /// The run has not finished and has written no files, so there is nothing to compare.
+    NothingWritten,
 }
 
-/// Compares the origins in the files of a run with its log. `files` are the rule file and the
+impl Origins {
+    /// Why the origins were not checked, if they were not. The result of the run does not count
+    /// as final until they are (Q567).
+    pub fn not_checked(&self) -> Option<&'static str> {
+        match self {
+            Self::Same | Self::Mismatch(_) => None,
+            Self::NoFiles => {
+                Some("the rule file of the run or its file with the proofs is not there")
+            }
+            Self::NothingWritten => Some("the run has not finished and has written no files yet"),
+        }
+    }
+}
+
+/// Compares the origins in the files of a run with its log, up to the line where the run wrote
+/// them last. Other answers and versions are no difference, because somebody can have used
+/// `vb prove` later (Q567). `files` are the rule file and the
 /// file with the proofs, or `None` if one of them is not there.
 pub fn origins(
     model: &TargetModel,
@@ -64,37 +82,21 @@ pub fn origins(
     if matches!(events().next(), Some(Event::Optimizes(_))) {
         return Ok(Origins::Same);
     }
-    // All open cases of Q567 are in this function.
-    if !events().any(|event| matches!(event, Event::Finished)) {
-        return Ok(Origins::NotDecided("the run is not finished"));
-    }
-    let Some((rules, proofs)) = files else {
-        return Ok(Origins::NotDecided(
-            "the rule file of the run or its file with the proofs is not there",
-        ));
+    // A run that is stopped writes its files too. What it changed later is not in them.
+    let is_writing = |line: &Line| matches!(line.event, Event::Writing { .. });
+    let is_finished = events().any(|event| matches!(event, Event::Finished));
+    let end = match lines.iter().rposition(is_writing) {
+        _ if is_finished => lines.len(),
+        Some(written) => written + 1,
+        None => return Ok(Origins::NothingWritten),
     };
-    let found = origin_mismatches(model, run, lines, rules, proofs)?;
-    if !found.is_empty() {
-        return Ok(Origins::Mismatch(found));
-    }
-    let isa = &model.machine.name;
-    let written = events().rev().find_map(|event| match event {
-        Event::Writing { files } => Some(files),
-        _ => None,
-    });
-    let is_as_written = written.is_some_and(|written| {
-        let is = |end: &str, text| {
-            written
-                .get(&format!("{isa}.{end}"))
-                .is_some_and(|t| t == text)
-        };
-        is("rules", rules) && is("proofs", proofs)
-    });
-    Ok(match is_as_written {
+    let Some((rules, proofs)) = files else {
+        return Ok(Origins::NoFiles);
+    };
+    let found = origin_mismatches(model, run, &lines[..end], rules, proofs)?;
+    Ok(match found.is_empty() {
         true => Origins::Same,
-        false => Origins::NotDecided(
-            "the files of the run are not those that it wrote, although the origins are the same",
-        ),
+        false => Origins::Mismatch(found),
     })
 }
 

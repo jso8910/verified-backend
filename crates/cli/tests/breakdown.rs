@@ -423,7 +423,7 @@ fn with_files(folder: &Path, rules: &Path) -> (String, String) {
 }
 
 const DOES_NOT_COUNT: &str = "the result of this run does not count: its files do not match";
-const NOT_DECIDED: &str = "is not decided yet (Q567)";
+const NOT_CHECKED: &str = "**The origins of its rules were not checked,**";
 
 /// Q220. `swarm/breakdown.rs` of the runner has the kinds of differences.
 #[test]
@@ -461,10 +461,23 @@ fn a_run_whose_files_do_not_match_its_log_does_not_count() {
         // Everything else is still there.
         assert!(text.contains("\n## "), "{text}");
 
-        // Open: Q567.
+        // Q567: also without one of the files.
         fs::remove_file(&path).unwrap();
         let (text, error) = with_files(&folder, &rules);
-        assert!(error.contains(NOT_DECIDED), "{error}");
-        assert!(text.contains("is not there"), "{text}");
+        assert!(error.contains("does not count as final"), "{error}");
+        assert!(text.contains(NOT_CHECKED) && text.contains("is not there"));
+        assert!(text.contains("does not count as final"), "{text}");
+        assert!(text.contains("\n## "), "{text}");
     }
+}
+
+/// Q567: there is nothing to compare yet, which is no error.
+#[test]
+fn a_run_that_has_written_no_files_says_so() {
+    let folder = run_until("origin-nothing-written", &[], false);
+    let (text, error) = with_files(&folder, &folder.join("rules"));
+    assert!(!error.contains("Error"), "{error}");
+    assert!(text.contains(NOT_CHECKED), "{text}");
+    assert!(text.contains("has written no files yet"), "{text}");
+    assert!(text.contains("does not count as final"), "{text}");
 }

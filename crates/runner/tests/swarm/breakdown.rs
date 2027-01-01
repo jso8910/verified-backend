@@ -999,7 +999,7 @@ fn the_files_of_a_run_must_have_the_origins_of_its_log() {
     mismatch(
         &more,
         &proofs,
-        &["the log does not have these rules at its end: `more`"],
+        &["the log does not have these rules: `more`"],
     );
     let changed = rules.replacen("ADD rd=$dst ra=$a rb=$b", "ADD rd=$dst ra=$b rb=$a", 1);
     assert_ne!(changed, rules);
@@ -1019,15 +1019,63 @@ fn the_files_of_a_run_must_have_the_origins_of_its_log() {
     let cut = format!("{log}{{\"number\":");
     assert_eq!(compare(&cut, RUN, &rules, &proofs), Origins::Same);
 
-    // Open: Q567.
-    let end = log.trim_end().rfind('\n').unwrap() + 1;
-    assert!(log[end..].contains("finished"), "{}", &log[end..]);
-    let is_open = |found| assert!(matches!(found, Origins::NotDecided(_)), "{found:?}");
-    is_open(compare(&log[..end], RUN, &rules, &proofs));
-    is_open(compare(&log[..end + 9], RUN, &rules, &proofs));
-    let later = proofs.replacen("prover ", "prover 0", 1);
-    let later = later.replacen(&later[7..72], &later[7..71], 1);
-    is_open(compare(&log, RUN, &rules, &later));
+    // A later `vb prove` can change versions and answers (Q567).
+    let first = proofs.lines().next().unwrap();
+    let prover = first.split(' ').nth(1).unwrap();
+    let later = proofs.replacen(prover, &"0".repeat(64), 1);
+    let later = later.replacen(" proved bits ", " unknown ", 1);
+    assert!(later != proofs && later.contains(" unknown "), "{later}");
+    assert_eq!(compare(&log, RUN, &rules, &later), Origins::Same);
+
+    // Without one of the files.
+    let without_files = |log: &str| {
+        let lines = parse(complete(log.as_bytes())).unwrap();
+        origins(model, RUN, &lines, None).unwrap()
+    };
+    assert_eq!(without_files(&log), Origins::NoFiles);
+    // The log ends at any place. After the line about the files, they are compared.
+    let ends: Vec<_> = log.match_indices('\n').map(|(end, _)| end + 1).collect();
+    let writing = log.lines().position(|line| line.contains("\"writing\""));
+    let writing = writing.unwrap();
+    assert!(writing + 1 < ends.len());
+    for (number, end) in ends.iter().enumerate() {
+        let (with, without) = match number < writing {
+            true => (Origins::NothingWritten, Origins::NothingWritten),
+            false => (Origins::Same, Origins::NoFiles),
+        };
+        // Also if a part of the next line is there.
+        let next = (end + 9).min(log.len());
+        for cut in [&log[..*end], &log[..next]] {
+            assert_eq!(compare(cut, RUN, &rules, &proofs), with, "{number}");
+            assert_eq!(without_files(cut), without, "{number}");
+        }
+    }
+}
+
+/// Q567: what a run changed after it wrote its files is not in them, and that is no mistake.
+#[test]
+fn a_run_that_was_killed_is_compared_with_the_log_up_to_its_files() {
+    let test = Test::new("breakdown_origins_killed", 1);
+    let model = model("toymin");
+    let run = harness::Run::start(model, &test.folder, RUN, test.harness.clone()).unwrap();
+    run.assign("a", &["`add`".into(), "`sub`".into()]).unwrap();
+    let submit = |name: &str, instruction: &str| {
+        let rule = format!("select {name}\n  ({name} $a $b)\n  {instruction} rd=$dst ra=$a rb=$b");
+        run.call_json("a", "submit_rule", &json!({ "rules": rule }))
+            .unwrap();
+    };
+    submit("add", "ADD");
+    let all = test.folder.join("rules");
+    run.write_unfinished(&all, &versions(model)).unwrap();
+    submit("sub", "SUB");
+    let files = harness::files_of(&all, "toymin", RUN);
+    let read = |name: &str| fs::read_to_string(files.join(name)).unwrap();
+    let (rules, proofs) = (read("toymin.rules"), read("toymin.proofs"));
+    let log = test.log();
     let lines = parse(log.as_bytes()).unwrap();
-    is_open(origins(model, RUN, &lines, None).unwrap());
+    assert!(!rules.contains("select sub") && log.contains("select sub"));
+    let compare = |proofs: &str| origins(model, RUN, &lines, Some((&rules, proofs))).unwrap();
+    assert_eq!(compare(&proofs), Origins::Same);
+    let wrong = proofs.replace(" llm:", " search:");
+    assert!(matches!(compare(&wrong), Origins::Mismatch(_)));
 }

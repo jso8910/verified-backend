@@ -39,8 +39,8 @@ pub(crate) fn no_source(number: u64) -> String {
     )
 }
 
-/// Compares the rule file and the file with the proofs of a selection run with the end of its
-/// log. Says for each kind of difference which rules have it, and nothing if there is none.
+/// Compares the rule file and the file with the proofs of a selection run with the rules after
+/// these lines of its log. Says for each kind of difference which rules have it, and nothing if there is none.
 /// Answers and versions are not compared.
 ///
 /// Nothing is proved here. It is an error if the log itself has a mistake.
@@ -82,7 +82,7 @@ pub fn origin_mismatches(
     for rule in &set.rules {
         // The hash in the entry says that its origin is about exactly this rule.
         let what = match (logged.get(&rule.name), file.entry(model, rule)?) {
-            (None, _) => "the log does not have these rules at its end".into(),
+            (None, _) => "the log does not have these rules".into(),
             (Some((same, _)), _) if *same != [rule.clone()] => {
                 "the log has other rules with these names".into()
             }

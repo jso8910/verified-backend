@@ -141,26 +141,26 @@ impl<'a> Text<'a> {
                  contradict each other. The numbers are only here to find the mistake.\n",
             );
         }
-        match self.options.origins {
-            Origins::Same => {}
-            Origins::Mismatch(found) => {
-                self.say(
-                    "**The result of this run does not count,** because its files do not match \
+        if let Origins::Mismatch(found) = self.options.origins {
+            self.say(
+                "**The result of this run does not count,** because its files do not match \
                      its log:\n",
-                );
-                for what in found {
-                    // It has names of rules.
-                    let what = match (self.options.may_show)(what) {
-                        true => cell(what),
-                        false => "(withheld)".into(),
-                    };
-                    self.say(&format!("- {what}"));
-                }
-                self.say("");
+            );
+            for what in found {
+                // It has names of rules.
+                let what = match (self.options.may_show)(what) {
+                    true => cell(what),
+                    false => "(withheld)".into(),
+                };
+                self.say(&format!("- {what}"));
             }
-            Origins::NotDecided(why) => self.say(&format!(
-                "**Nobody has decided yet whether the result of this run counts (Q567):** {why}.\n"
-            )),
+            self.say("");
+        }
+        if let Some(why) = self.options.origins.not_checked() {
+            self.say(&format!(
+                "**The origins of its rules were not checked,** because {why}. The result of this \
+                 run does not count as final until they are.\n"
+            ));
         }
         for (line, program) in &self.run.wrong_measured {
             self.say(&format!(
