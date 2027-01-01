@@ -605,6 +605,17 @@ Chosen by Claude, and open to change.
 - A stack object that needs more alignment than the stack has is an error.
 - Delay slots get the instructions from right before the branch, if they are independent of it. An instruction from the target of the branch or after it is never used. Instructions that read the PC, transfer control or are not the size of a no-operation stay out.
 
+### What LLVM asks about the processor
+
+LLVM asks each backend questions about its processor, for example which addresses a load can use. Its general passes choose by the answers, above all for loops, before any rule is applied. The generated compilers give LLVM's default answers, and some are wrong for them.
+
+- **The generator works these answers out from the ISA description** (31 December 2026, passed on by vb-advisor: "let's do 2 right now"). Nothing is written by hand for one ISA, and no LLM is needed. The first four are the addresses of loads and stores, the constants of additions and of comparisons, and the number of registers. A plan for the order of instructions (scheduling) follows later.
+- **The answers come from the ISA description and the ABI,** not from the rules of a compiler (Q556, 31 December 2026, passed on by vb-advisor). So they are the same for every set of rules. If a rule is missing for an address that LLVM chooses, the program needs one more instruction.
+- **For loops, fewer instructions count first and then fewer registers,** for all ISAs (Q555, same day). Both orders are measured on all four real ISAs. If this one is slower on average than LLVM's default on any of them, the designer hears about it before the merge.
+- **LLVM's pass LoopTermFold is switched on for all ISAs** if the benchmark gets faster on average with it, and on none of the four real ISAs slower (Q557, same day). It removes the counter of a loop and compares with the address of the end instead.
+- **It is not in the version of the first real runs.** It is merged after them.
+- The answers and the pass only choose between equivalent programs, so no proof depends on them. But they change the code of every program.
+
 ## A number inside a name
 
 Decided on 30 December 2026 (Q257, passed on by vb-advisor). On ARM, `add` can shift an operand first, and the kind of the shift and its distance are one operand, whose names are texts such as `lsl #5`. A rule cannot calculate such a name.
@@ -1060,7 +1071,7 @@ Combining replaces operations by better ones before instructions are chosen. For
 | What for | Improvements for any ISA | Improvements that depend on the ISA, or that LLVM lacks |
 | Written in | LLVM's `Combine.td` | Rule files |
 | Trust | Trusted and tested, not proved | Used only after a proof |
-| State | **Built** | **Only in a compiler for tests** |
+| State | **Built** | **Built** |
 
 **LLVM's rules.** Two passes apply them, one before the legalizer and one after it. The details are chosen by Claude, and open to change. `Combiner.td` lists the rules, which are the same for every ISA:
 
@@ -2100,8 +2111,9 @@ Decided on 30 December 2026, passed on by vb-advisor. The designer's reason: suc
 
 ### One full run
 
-Decided on 29 December 2026. Not run yet. All the files above are checked once with cargo-mutants, for at most 10 hours of running time.
+Decided on 29 December 2026. Started on 31 December 2026 at 16:51, in two background jobs on the server. All the files above are checked once with cargo-mutants.
 
+- **It may go on until all mistakes are tried** (31 December 2026, passed on by vb-advisor; before, at most 10 hours of running time). The designer's words: "we can allow the deliberate mistakes to run indefinitely as long as they don't block any work and they don't take all the compute on the server". So it stops for a while if other work has to wait because of it. The limits for the server stay as they are.
 - **It starts as soon as the prover is final,** which means reviewed and with all fixes in. It blocks nothing: no merge, no other work, and not the start of phase B. Only the first full run with an LLM waits for [its important part](#order-of-the-work-and-long-tests).
 - **Before it starts,** Claude lists the mistakes, times a few, and tells the designer how long all of them would take.
 - **It runs in the background,** with low priority, few jobs at once and the normal memory limits. It has a small fixed share of the computer, or is paused, so that it never blocks the queue for heavy jobs.
