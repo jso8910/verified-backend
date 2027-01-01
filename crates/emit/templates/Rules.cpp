@@ -2399,7 +2399,8 @@ void RuleSelector::emitStep(const RuleStep &Step, ArrayRef<Register> Slots,
   // has no other access, so it gets no memory operand: then LLVM assumes that it
   // may access anything.
   insert(Desc, Operands,
-         stepLoadsWord(Step) ? ArrayRef<MachineMemOperand *>() : ArrayRef(M.Memory),
+         stepLoadsWord(Step) ? ArrayRef<MachineMemOperand *>()
+                             : ArrayRef(M.Memory),
          Step.Unread, Step.NeverRead);
 }
 
