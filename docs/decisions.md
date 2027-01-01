@@ -654,7 +654,7 @@ LLVM asks each backend questions about its processor, for example which addresse
 - **It is not in the version of the first real runs.** It is merged after them.
 - The answers and the pass only choose between equivalent programs, so no proof depends on them. But they change the code of every program.
 - **The better check of flags holds for every operand that has names** (Q589, first part, option a, 1 January 2027, passed on by vb-advisor), and not only for the operators of loads and stores (Q559 c). If the description of an instruction reads no flag with this name, it needs no earlier instruction that sets the flag. An example is Lanai's `SEL` with the condition `t` (always). Nothing is special for one ISA, and every rule still needs its proof. The prover gives a flag that nothing has set any value.
-  - Its merge waits for the second part of [Q589](questions.md).
+- **A test may allow exactly one kind of undefined value** (Q589, second part, option a, 1 January 2027, passed on by vb-advisor): the mark `undef` for a flag, in an instruction whose printed operator reads no flag according to the ISA description. Every other `undef` still fails, also this one in an instruction that adds with carry. Two deliberate mistakes must show this.
 
 ### LLVM's other steps
 

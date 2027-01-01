@@ -169,10 +169,9 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-- [Q589, second part](questions.md): may a test allow one exact kind of undefined value? The merge of the better check of flags waits.
 - **Not a design question, asked in the chat on 1 January 2027, 9:24:** may the agent that corrects the slow checks add two comparison tests to `work_list.rs` in its own working copy, and build and run the tests of `rules`? The permission check refused this. The correction of Q580 waits for the answer.
 
-Q402 to Q532, Q534 to Q577 and Q579 to Q592 are answered, except for the second part of Q589, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q593.
+Q402 to Q532, Q534 to Q577 and Q579 to Q592 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q593.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
@@ -1371,6 +1370,7 @@ In the order in which the designer made them, since this work began:
   - Q589, first part, a: [the better check of flags](decisions.md#what-llvm-asks-about-the-processor)
   - Q591 a for both parts: [a rule that overwrites an operand is worse](decisions.md#rules-that-change-less)
   - Q592 a, and a small trial of c, only as a measurement: [rules for library calls](decisions.md#details-of-the-pass-for-combine-rules)
+- 1 January 2027, recorded at 11:16, passed on by vb-advisor ("sure" to "Should I tell vb-build to go with a for the second part of Q589, so the test allows this one harmless mark?"): [the better check of flags](decisions.md#what-llvm-asks-about-the-processor)
 
 ## 5. Merged pull requests
 
