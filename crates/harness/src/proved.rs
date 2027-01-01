@@ -18,7 +18,7 @@ use std::{
     fmt,
     panic::{AssertUnwindSafe, catch_unwind},
     ptr,
-    sync::{Mutex, PoisonError},
+    sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -26,7 +26,9 @@ use model::TargetModel;
 use proofs::{Entry, Origin, Steps, rule_hash};
 use prover::{Answer, Asked, Decision, Open, StepSettings, Times};
 use rules::{
-    Rule, RuleSet, refuse_combines,
+    Rule, RuleSet,
+    cases::KnownCases,
+    refuse_combines,
     stack_pointer::StackPointer as Known,
     steps,
     test::{About, Inputs},
@@ -398,13 +400,16 @@ fn unproved_again(answers: &Answers, rule: &Rule, text: &str, why: NotProved) ->
 /// Why a run does not continue if the solver still has no answer about the stack pointer
 /// for some rules, and an entry depends on it (Q184 and Q198). An entry that was covered
 /// could be open otherwise, only because the computer is busy.
-fn no_answer_again(rules: &[Marked]) -> Option<String> {
+fn no_answer_again(cases: &Arc<KnownCases>, rules: &[Marked]) -> Option<String> {
     let late = rules.iter().filter(|marked| marked.is_late());
     let mut late: BTreeSet<_> = late.map(|marked| marked.rule.name.clone()).collect();
-    let model = rules.first().filter(|_| !late.is_empty())?.model;
-    let entries = WorkList::decided(model, &set_of(rules)).map_err(|why| no_list(model, why));
+    if late.is_empty() {
+        return None;
+    }
+    let entries = WorkList::decided_with(cases, &set_of(rules));
+    let entries = entries.map_err(|why| no_list(cases.model, why));
     let entries = entries.and_then(|list| {
-        let (indices, names): (Vec<_>, Vec<_>) = waiting(model, rules, &list)?.into_iter().unzip();
+        let (indices, names): (Vec<_>, Vec<_>) = waiting(cases, rules, &list)?.into_iter().unzip();
         let entries = indices.into_iter().map(|index| &*list.entries[index].name);
         Ok((Vec::from_iter(entries).join(", "), names.concat()))
     });
@@ -666,23 +671,25 @@ impl<'m> Rules<'m> {
     /// of the rules. An error if one contradicts another one, or an answer in the log.
     /// `answers` has those in the log, and gets the new ones.
     pub fn restore(
-        model: &'m TargetModel<'m>,
+        cases: &Arc<KnownCases<'m>>,
         lines: &[Line],
         answers: &mut Answers,
         settings: &Settings,
     ) -> Result<(Self, Questions), NotAgain> {
-        Self::restore_with(model, lines, answers, settings, |text, steps, limit| {
+        let model = cases.model;
+        Self::restore_with(cases, lines, answers, settings, |text, steps, limit| {
             Marked::in_steps(model, text, steps, limit)
         })
     }
 
     fn restore_with(
-        model: &'m TargetModel<'m>,
+        cases: &Arc<KnownCases<'m>>,
         lines: &[Line],
         answers: &mut Answers,
         settings: &Settings,
         mark: impl Fn(&str, Option<InSteps>, Duration) -> Result<Marked<'m>, NotProved> + Sync,
     ) -> Result<(Self, Questions), NotAgain> {
+        let model = cases.model;
         let texts = rules_after(model, lines).map_err(NotAgain::Unproved)?;
         if !is_optimization(lines) {
             let read = |rule: &Logged| RuleSet::parse(model, &rule.text);
@@ -766,7 +773,7 @@ impl<'m> Rules<'m> {
             let added = rules.replace(*number, &[], vec![rule]);
             added.map_err(NotAgain::Unproved)?;
         }
-        if let Some(reason) = no_answer_again(&rules.marked()) {
+        if let Some(reason) = no_answer_again(cases, &rules.marked()) {
             return Err(NotAgain::Unproved(reason));
         }
         rules.version = version;
@@ -1356,7 +1363,7 @@ pub(crate) mod tests {
         let restore = |other: Answer| {
             let mut answers = Answers::default();
             let restored = Rules::restore_with(
-                model,
+                &KnownCases::new(model),
                 slice::from_ref(&line),
                 &mut answers,
                 &settings(LIMIT),
@@ -1425,7 +1432,7 @@ pub(crate) mod tests {
             let count = AtOnce::default();
             let lines = slice::from_ref(&line);
             let restored = Rules::restore_with(
-                model,
+                &KnownCases::new(model),
                 lines,
                 &mut Answers::default(),
                 &settings,
@@ -1459,7 +1466,7 @@ pub(crate) mod tests {
                 change.added[1] = sub.into();
             }
             let rules = Rules::restore_with(
-                model,
+                &KnownCases::new(model),
                 &[line],
                 &mut Answers::default(),
                 &settings,
@@ -1591,8 +1598,13 @@ pub(crate) mod tests {
         drop(log);
         let (_, lines) = Log::open(&folder).unwrap();
         assert_eq!(lines.len(), 2);
-        let (restored, _) =
-            Rules::restore(model, &lines, &mut Answers::default(), &settings(LIMIT)).unwrap();
+        let (restored, _) = Rules::restore(
+            &KnownCases::new(model),
+            &lines,
+            &mut Answers::default(),
+            &settings(LIMIT),
+        )
+        .unwrap();
         assert_eq!(
             (texts(&restored), restored.version()),
             (vec![SUB.to_owned()], 2)
@@ -1625,7 +1637,7 @@ pub(crate) mod tests {
         };
         let restore = |added: &[&str], limit| {
             Rules::restore(
-                model,
+                &KnownCases::new(model),
                 &[line(added)],
                 &mut Answers::default(),
                 &settings(limit),
@@ -1689,7 +1701,7 @@ pub(crate) mod tests {
                 }),
             };
             Rules::restore_with(
-                model,
+                &KnownCases::new(model),
                 &[line],
                 &mut Answers::default(),
                 &settings(LIMIT),
@@ -1752,7 +1764,7 @@ pub(crate) mod tests {
         };
         // Random inputs show that it is wrong, so it needs no time of the solver.
         let restored = Rules::restore(
-            model,
+            &KnownCases::new(model),
             &[line],
             &mut Answers::default(),
             &settings(Duration::ZERO),
@@ -1796,12 +1808,16 @@ pub(crate) mod tests {
         let or = "select or\n  (or $a $b)\n  OR rd=$dst ra=$a rb=$b";
         let model = model("toymin");
         assert_eq!(
-            no_answer_again(&[marked(model, ADD), late(model, or)]),
+            no_answer_again(
+                &KnownCases::new(model),
+                &[marked(model, ADD), late(model, or)]
+            ),
             None
         );
 
         let both = [late(model, or), late(model, named)];
-        let error = no_answer_again(&both).expect("an entry needs `named`");
+        let error =
+            no_answer_again(&KnownCases::new(model), &both).expect("an entry needs `named`");
         assert!(
             error.contains(LOWER) && error.contains("`named`"),
             "{error}"
@@ -1812,7 +1828,8 @@ pub(crate) mod tests {
         let rewrite = "rewrite by_sub\n  (add $a #c)\n  (sub $a #(-c))";
         let sub = "select lower\n  (sub sp #c) -> sp\n  ADDI rd=sp ra=sp imm=-c";
         let through = [marked(model, rewrite), late(model, sub)];
-        let error = no_answer_again(&through).expect("an entry needs `lower`");
+        let error =
+            no_answer_again(&KnownCases::new(model), &through).expect("an entry needs `lower`");
         assert!(
             error.contains(LOWER) && error.contains("`lower`"),
             "{error}"
@@ -1826,7 +1843,8 @@ pub(crate) mod tests {
         let constant = "select constant\n  (value #c)\n  LUI rd=$high imm=zext(c >> 16, 16)\n  \
                         ORI rd=$dst ra=$high imm=c & 0xffff";
         let rules = [marked(model, constant), late(model, ADD)];
-        let error = no_answer_again(&rules).expect("the list is not known");
+        let error =
+            no_answer_again(&KnownCases::new(model), &rules).expect("the list is not known");
         assert!(error.contains("cannot say which entries"), "{error}");
     }
 

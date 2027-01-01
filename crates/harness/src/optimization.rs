@@ -21,7 +21,7 @@ use std::{
 
 use model::TargetModel;
 use proofs::Origin;
-use rules::{Rule, RuleSet, outline::Outline, steps, work_list::WorkList};
+use rules::{Rule, RuleSet, cases::KnownCases, outline::Outline, steps, work_list::WorkList};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -300,12 +300,12 @@ impl Spent {
     /// Compares these rules with these selection rules.
     fn compare(
         &mut self,
-        model: &TargetModel,
+        cases: &Arc<KnownCases>,
         selection: &RuleSet,
         rules: &[&Rule],
     ) -> Result<Vec<ComparedSides>, (Reason, String)> {
         let start = Instant::now();
-        let compared = compare(model, selection, rules);
+        let compared = compare(cases, selection, rules);
         self.time += start.elapsed();
         self.comparisons += rules.iter().filter(|rule| !is_rewrite(rule)).count();
         compared
@@ -453,14 +453,14 @@ impl<'m> Harness<'m> for Improvement<'m> {
     const TAKES_COMBINES: bool = true;
     type Own = Work<'m>;
 
-    fn own(model: &TargetModel, rules: &Rules) -> Result<Work<'m>, String> {
-        let (list, _) = review(model, &rules.marked()).map_err(|(_, error)| error)?;
+    fn own(cases: &Arc<KnownCases>, rules: &Rules) -> Result<Work<'m>, String> {
+        let (list, _) = review(cases, &rules.marked()).map_err(|(_, error)| error)?;
         if let Some(reason) = &list.refused {
             return Err(format!("`vb generate` refuses these rules: {reason}"));
         }
         Ok(Work {
             list: Arc::new(list),
-            areas: Areas::new(model, true, vec![])?,
+            areas: Areas::new(cases.model, true, vec![])?,
             generation: 0,
             agents: BTreeMap::new(),
             notes: BTreeMap::new(),
@@ -1064,12 +1064,13 @@ fn lines_of(folder: &Path, log: &[u8]) -> Result<Vec<Line>, String> {
 
 /// The rules that an optimization starts with, proved again.
 fn start_from<'m>(
-    model: &'m TargetModel<'m>,
+    cases: &Arc<KnownCases<'m>>,
     base: &Base,
     settings: &Settings,
     options: &Options,
     others: &Answers,
 ) -> Result<(Event, Rules<'m>), String> {
+    let model = cases.model;
     let isa = &model.machine.name;
     let &Base {
         runs, run, from, ..
@@ -1125,7 +1126,7 @@ fn start_from<'m>(
     if from.is_some() {
         answers.extend(others.clone());
     }
-    let restored = Rules::restore(model, &[line], &mut answers, settings);
+    let restored = Rules::restore(cases, &[line], &mut answers, settings);
     let (rules, questions) = restored.map_err(|why| {
         let (Some((mut log, _)), Some(from)) = (stopped, from) else {
             let proofs = proofs_in(&files_of(base.finished, isa, run), isa);
@@ -1140,7 +1141,7 @@ fn start_from<'m>(
         let told = base.place(from).tell(model, &[from.into()], &found);
         also(reason, problem.into_iter().chain(told.problems))
     })?;
-    let (list, _) = review(model, &rules.marked()).map_err(|(_, error)| error)?;
+    let (list, _) = review(cases, &rules.marked()).map_err(|(_, error)| error)?;
     let missing = missing(&list);
     if !missing.is_empty() {
         return Err(format!(
@@ -1392,8 +1393,8 @@ impl<'m> Optimization<'m> {
         let of_run = base.place(name).answers_of_run(model, told.answers)?;
         let mut measuring = None;
         let mut notes = vec![];
-        let begin = || {
-            let (mut first, rules) = start_from(model, base, &settings, &options, &of_run)?;
+        let begin = |cases: &Arc<KnownCases<'m>>| {
+            let (mut first, rules) = start_from(cases, base, &settings, &options, &of_run)?;
             if let Some(chosen) = &options.measuring {
                 let (trials, measurer) = measuring.insert(measure_in(model, &folder, chosen)?);
                 let numbers = measurer.start(trials, &rules, &mut notes)?;
@@ -2046,7 +2047,7 @@ impl<'m> Optimization<'m> {
             .sides
             .look(COSTS_IN_A_LIST, rules, |(rules, rule)| {
                 let selection = set_of(&selection(&rules.marked()));
-                let costs = costs_of_sides(self.model, &selection, rule);
+                let costs = costs_of_sides(&self.cases, &selection, rule);
                 costs.unwrap_or_else(|| UNKNOWN.into())
             })
     }
@@ -2455,9 +2456,9 @@ impl<'m> Optimization<'m> {
                 }
             };
             // This can take a moment, so nothing is locked.
-            let (list, _) =
-                review(self.model, &after).map_err(|(_, why)| refuse((Reason::ToolFailed, why)))?;
-            let objections = unnoticed.map(|change| cost_objections(self.model, &change));
+            let (list, _) = review(&self.cases, &after)
+                .map_err(|(_, why)| refuse((Reason::ToolFailed, why)))?;
+            let objections = unnoticed.map(|change| cost_objections(&self.cases, &change));
             let objections = objections
                 .transpose()
                 .map_err(|(_, why)| refuse((Reason::ToolFailed, why)))?;
@@ -2984,11 +2985,11 @@ impl<'m> Optimization<'m> {
         let check = || {
             let all = preview(rules.marked(), &removed, marked.clone())
                 .map_err(|error| (Reason::Names, error))?;
-            let (after, reason) = review(self.model, &all)?;
+            let (after, reason) = review(&self.cases, &all)?;
             let new = set_of(marked).rules;
             let number_of = |name: &str| rules.number_of(name);
             let set = set_of(&selection(&all));
-            let mut reasons = endless(self.model, &set, &new, number_of)?;
+            let mut reasons = endless(&self.cases, &set, &new, number_of)?;
             // An agent may leave an optional entry open again.
             let counts = |entry: &rules::work_list::Entry| entry.is_required || entry.is_error();
             reasons.extend(objections(list, (&after, reason), counts));
@@ -3003,7 +3004,7 @@ impl<'m> Optimization<'m> {
         let all = preview(rules.marked(), &removed, marked.clone());
         let all = all.expect("the same worked before");
         let own: Vec<_> = new.iter().map(|(_, rule)| rule).collect();
-        let costs = match spent.compare(self.model, &set_of(&selection(&all)), &own) {
+        let costs = match spent.compare(&self.cases, &set_of(&selection(&all)), &own) {
             Ok(costs) => costs,
             Err(why) => return Ok(refusal([why])),
         };
@@ -3097,7 +3098,7 @@ impl<'m> Optimization<'m> {
             let without = set_of(&selection(&without));
             let others = combining.iter().filter(|other| other.name != rule);
             let others: Vec<_> = others.copied().collect();
-            for without in spent.compare(self.model, &without, &others)? {
+            for without in spent.compare(&self.cases, &without, &others)? {
                 let by = without.rule.clone();
                 let mut with = costs.iter().filter(|one| one.rule == by);
                 match with.next().map(|with| need(with, &without)) {
@@ -3137,7 +3138,7 @@ impl<'m> Optimization<'m> {
         let left: Vec<_> = left.collect();
         let sets = [before, after].map(|rules| set_of(&selection(rules)));
         let compare =
-            |rules: &RuleSet, combines: &[&Rule]| spent.compare(self.model, rules, combines);
+            |rules: &RuleSet, combines: &[&Rule]| spent.compare(&self.cases, rules, combines);
         lost_costs(compare, [&sets[0], &sets[1]], &left)
     }
 
@@ -5037,9 +5038,14 @@ mod tests {
             milliseconds: 0,
             event: first.clone(),
         };
-        let rules = Rules::restore(model, &[line], &mut Answers::default(), &settings);
+        let rules = Rules::restore(
+            &KnownCases::new(model),
+            &[line],
+            &mut Answers::default(),
+            &settings,
+        );
         let (rules, _) = rules.unwrap_or_else(|why| panic!("{why:?}"));
-        let begin = || Ok((first, rules));
+        let begin = |_: &_| Ok((first, rules));
         let run = Optimization::open_with(model, folder.into(), name, settings, begin);
         let mut run = run.unwrap();
         run.harness.options = Some(options);
@@ -5905,13 +5911,13 @@ mod tests {
         });
         commit_other(&run);
         let model = run.model;
-        run.model = model_within("toymin", Duration::ZERO);
+        run.change_model(model_within("toymin", Duration::ZERO));
         while run.work().unwrap() {}
         let why = why_it_waits_now(&run, 1);
         assert!(why.contains("the solver has no answer"), "{why}");
         assert!(!log_of(&folder).contains("[\"no_answer\"]"));
         // The next change.
-        run.model = model;
+        run.change_model(model);
         run.change_areas(areas(&["(sub _ _)"])).unwrap();
         while run.work().unwrap() {}
         assert_eq!(state_of(&run, 1), SubmissionState::Proved);
@@ -5969,7 +5975,7 @@ mod tests {
         let name = "optimization-new-rule-hides";
         let folder = folder(name);
         let mut run = start_in(&folder, name, rules.into());
-        run.model = model_within("toymin", Duration::ZERO);
+        run.change_model(model_within("toymin", Duration::ZERO));
         let new = "select new\n  (and (xor $a $a) #c)\n  if c * 3 == 9\n  \
                    XOR rd=$dst ra=$a rb=$a";
         submit_as_first(&run, new, json!([]));
@@ -6251,7 +6257,7 @@ mod tests {
         let (run, _) = start_complete("optimization-accept-list");
         let lists = || {
             let state = run.state().unwrap();
-            let (list, _) = review(run.model, &state.rules.marked()).unwrap();
+            let (list, _) = review(&run.cases, &state.rules.marked()).unwrap();
             [&state.own.list, &list].map(|list| json!(list.entries))
         };
         let [before, expected] = lists();
@@ -6261,6 +6267,22 @@ mod tests {
         assert_eq!(after, expected);
         // `rotl` is covered now. Otherwise this would show nothing.
         assert_ne!(after, before);
+    }
+
+    /// The start, the check of a submission, `accept` and the costs share the answers.
+    #[test]
+    fn an_optimization_asks_the_solver_nothing_twice() {
+        let (run, _) = start_complete("optimization-known-cases");
+        assert_eq!(accept_first(&run)["is_accepted"], true);
+        let asked = run.cases.asked();
+        assert_eq!(run.cases.answered(), asked);
+        let rules = run.state().unwrap().rules.marked();
+        let list_with = |cases: &Arc<KnownCases>| json!(review(cases, &rules).unwrap().0);
+        // The list after the change needs the solver, but the run has its answers.
+        let alone = KnownCases::new(run.model);
+        assert_eq!(list_with(&run.cases), list_with(&alone));
+        assert!(alone.asked() > 0);
+        assert_eq!(run.cases.asked(), asked);
     }
 
     /// The rules have changed, so the agent must hear that, and not only that the round is over.

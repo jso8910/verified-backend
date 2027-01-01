@@ -24,6 +24,7 @@ use model::TargetModel;
 use proofs::Versions;
 use rules::{
     Node, Rule, RuleSet,
+    cases::KnownCases,
     operation::Operation,
     test::About,
     work_list::{Search, SearchState, State as EntryState, WorkList},
@@ -198,7 +199,7 @@ impl<'m> Run<'m> {
             mut left_out,
             questions,
         } = self.prove_found(&texts, &proofs)?;
-        let (proved, after) = together(self.model, &list, proved, &mut left_out)?;
+        let (proved, after) = together(&self.cases, &list, proved, &mut left_out)?;
         // Whoever makes a list after the change must find this. The proofs cannot change it.
         let _ = self.harness.searches.set(usable);
         let after = self.with_searches(after);
@@ -486,7 +487,7 @@ impl<'m> Run<'m> {
 /// The rules that `vb generate` accepts together, and their work list. The others go to
 /// `left_out`, with the reason.
 fn together<'m>(
-    model: &TargetModel,
+    cases: &Arc<KnownCases>,
     before: &WorkList,
     rules: Vec<ProvedRule<'m>>,
     left_out: &mut Vec<LeftOut>,
@@ -501,7 +502,7 @@ fn together<'m>(
     };
     let try_with = |chosen: &[usize]| -> Result<Result<WorkList, String>, String> {
         let marked: Vec<Marked> = sorted(chosen).map(|rule| rule.marked().clone()).collect();
-        let (after, reason) = match review(model, &marked) {
+        let (after, reason) = match review(cases, &marked) {
             Err((Reason::RuleSet, error)) => return Ok(Err(error)),
             result => result.map_err(|(_, error)| error)?,
         };

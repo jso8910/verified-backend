@@ -9,6 +9,7 @@ use model::TargetModel;
 use prover::{Answer, NEVER, Times, solve_with};
 use rules::{
     Action, Rule, RuleSet,
+    cases::KnownCases,
     compiler::Compiler,
     test::{About, Failure},
     work_list::{NoList, WorkList, cycles},
@@ -346,7 +347,7 @@ fn everything_about_the_compiler_refuses_them() {
         assert_eq!(WorkList::new(model, &both).unwrap_err(), error);
         let refused = Err(NoList::Refused(error.into()));
         assert_eq!(WorkList::decided(model, &both).map(|_| ()), refused);
-        assert_eq!(cycles(model, &both).map(|_| ()), refused);
+        assert_eq!(cycles(&KnownCases::new(model), &both).map(|_| ()), refused);
         assert_eq!(both.only_required(model).unwrap_err(), error);
         let cost = both.rules[0].cost(model).unwrap_err();
         assert_eq!(cost, "`combine` rules are not allowed here: first");

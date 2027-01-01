@@ -4,6 +4,7 @@ use std::{
     collections::{BTreeSet, HashMap, HashSet},
     hash::{Hash, Hasher},
     rc::Rc,
+    sync::Arc,
     time::Duration,
 };
 
@@ -14,13 +15,13 @@ use isa_spec::{
     semantic_matching::BitWord,
 };
 use model::{
-    TargetModel,
     conditions::{both, negate},
     no_answer,
 };
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 
 use crate::{
+    cases::{KnownCases, Question},
     number::{Constants, Unknowns},
     test::random_word,
 };
@@ -31,11 +32,11 @@ const WIDTH: u16 = 16;
 /// An expression that a [`Solver`] keeps once. These can be huge, so everything else shares
 /// it. Two of the same solver are equal exactly if they are in the same place.
 #[derive(Clone, Debug)]
-pub struct Kept(Rc<Expr>);
+pub struct Kept(Arc<Expr>);
 
 impl PartialEq for Kept {
     fn eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.0, &other.0)
+        Arc::ptr_eq(&self.0, &other.0)
     }
 }
 
@@ -43,7 +44,7 @@ impl Eq for Kept {}
 
 impl Hash for Kept {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        Rc::as_ptr(&self.0).hash(state);
+        Arc::as_ptr(&self.0).hash(state);
     }
 }
 
@@ -91,23 +92,19 @@ impl Path {
     }
 }
 
-/// What is known, and what is asked.
-type Question = (Vec<Kept>, Kept);
-
-/// Asks Z3 about cases. Keeps the answers, because removing one rule from a set
+/// Asks Z3 about cases. Keeps the answers in [`KnownCases`], because another set of rules
 /// changes few questions.
-pub struct Solver {
-    /// For errors.
-    isa: String,
+pub struct Solver<'a> {
+    cases: Arc<KnownCases<'a>>,
     /// Bounds one question. No answer in time is an error, never an answer.
     limit: Duration,
     /// Every expression that a question or a path has. None is ever removed, so an address
     /// always stands for the same one.
-    kept: RefCell<HashSet<Rc<Expr>>>,
+    kept: RefCell<HashSet<Arc<Expr>>>,
     /// See [`Solver::constants`].
     constants: RefCell<HashMap<Kept, Rc<BTreeSet<String>>>>,
-    /// A case without any example has the example `None`.
-    answers: RefCell<HashMap<Question, Option<Constants>>>,
+    /// See [`KnownCases::number_of`].
+    numbers: RefCell<HashMap<Kept, u32>>,
     /// See [`Solver::failure`].
     failure: RefCell<Option<Failure>>,
 }
@@ -168,14 +165,14 @@ pub fn everything(count: usize) -> Path {
     }
 }
 
-impl Solver {
-    pub fn new(model: &TargetModel) -> Self {
+impl<'a> Solver<'a> {
+    pub fn new(cases: Arc<KnownCases<'a>>) -> Self {
         Self {
-            isa: model.machine.name.clone(),
-            limit: model.question_limit,
+            limit: cases.model.question_limit,
+            cases,
             kept: RefCell::default(),
             constants: RefCell::default(),
-            answers: RefCell::default(),
+            numbers: RefCell::default(),
             failure: RefCell::default(),
         }
     }
@@ -210,7 +207,7 @@ impl Solver {
         if let Some(old) = kept.get(&expr) {
             return Kept(old.clone());
         }
-        let new = Rc::new(expr);
+        let new = Arc::new(expr);
         kept.insert(new.clone());
         Kept(new)
     }
@@ -246,17 +243,27 @@ impl Solver {
                     true => self.related(&path.conditions, condition),
                     false => path.conditions.clone(),
                 };
-                let Some(mut example) = self.example(&known, condition, question)? else {
+                let asked = self.question(&known, condition);
+                let answer = match self.cases.answer(&asked) {
+                    Some(answer) => answer,
+                    None => {
+                        let answer = self.ask(&known, condition, question);
+                        answer.map_err(|failure| self.fail(failure))?
+                    }
+                };
+                let Some(found) = answer else {
+                    self.cases.keep(asked, None);
                     return Ok(None);
                 };
+                let mut example = found.clone();
                 // It has only the constants that matter. Conditions that were left out hold for
                 // the other constants together, as they did before.
-                let asked = known.iter().chain([condition]);
-                let asked: HashSet<_> = asked
+                let names = known.iter().chain([condition]);
+                let names: HashSet<_> = names
                     .flat_map(|one| (*self.constants(one)).clone())
                     .collect();
                 for (name, value) in path.example() {
-                    let is_other = path.is_brief && !asked.contains(name);
+                    let is_other = path.is_brief && !names.contains(name);
                     let value = if is_other { *value } else { 0 };
                     example.entry(name.clone()).or_insert(value);
                 }
@@ -266,6 +273,8 @@ impl Solver {
                         is_late: false,
                     }));
                 }
+                // Only now, so that no other compiler gets an example that is wrong.
+                self.cases.keep(asked, Some(found));
                 examples.push(example.into());
             }
             let mut conditions = path.conditions.clone();
@@ -319,17 +328,18 @@ impl Solver {
         related.map(|(condition, _)| condition.clone()).collect()
     }
 
-    /// Values for which these conditions hold.
-    fn example(
-        &self,
-        known: &[Kept],
-        condition: &Kept,
-        question: &str,
-    ) -> Result<Option<Constants>, String> {
-        let answer = self.ask(known, condition, question);
-        answer.map_err(|failure| self.fail(failure))
+    /// The same one for every compiler that shares the answers.
+    fn question(&self, known: &[Kept], condition: &Kept) -> Question {
+        let mut numbers = self.numbers.borrow_mut();
+        let mut number = |kept: &Kept| {
+            let number = || self.cases.number_of(&kept.0);
+            *numbers.entry(kept.clone()).or_insert_with(number)
+        };
+        let condition = number(condition);
+        Question::new(known.iter().map(number), condition)
     }
 
+    /// Asks Z3 for values for which these conditions hold.
     fn ask(
         &self,
         known: &[Kept],
@@ -340,10 +350,6 @@ impl Solver {
             error,
             is_late: false,
         };
-        let key = (known.to_vec(), condition.clone());
-        if let Some(answer) = self.answers.borrow().get(&key) {
-            return Ok(answer.clone());
-        }
         let known: Vec<Expr> = known.iter().map(|kept| (*kept.0).clone()).collect();
         let condition = &*condition.0;
         let claim = Claim {
@@ -352,23 +358,23 @@ impl Solver {
             conclusion: &negate(condition.clone()),
             data_endianness: Endianness::Little,
         };
-        let answer = match claim
+        self.cases.count_question();
+        match claim
             .check(self.limit)
             .map_err(|error| broken(error.to_string()))?
         {
-            Answer::AlwaysTrue => None,
-            Answer::Counterexample(example) => Some(values(&example)),
-            Answer::Contradiction => return Err(broken("a case without any constants".into())),
+            Answer::AlwaysTrue => Ok(None),
+            Answer::Counterexample(example) => Ok(Some(values(&example))),
+            Answer::Contradiction => Err(broken("a case without any constants".into())),
             Answer::Unknown(Unknown::Conclusion(reason) | Unknown::Assumptions(reason)) => {
                 let all = known.into_iter().fold(condition.clone(), both);
-                return Err(Failure {
-                    error: no_answer(&self.isa, &reason, question, &all),
+                let isa = &self.cases.model.machine.name;
+                Err(Failure {
+                    error: no_answer(isa, &reason, question, &all),
                     is_late: matches!(reason, Reason::TimeLimit(_)),
-                });
+                })
             }
-        };
-        self.answers.borrow_mut().insert(key, answer.clone());
-        Ok(answer)
+        }
     }
 }
 
@@ -393,44 +399,117 @@ fn values(example: &Example) -> Constants {
 
 #[cfg(test)]
 mod tests {
+    use isa_spec::instruction_semantics::equal;
+    use model::TargetModel;
+
     use super::*;
+
+    /// What `c0` and another constant are, if `c0` has this value and all of these.
+    fn ask(solver: &Solver, known: &[u128], value: u128) -> Result<[Option<i64>; 2], String> {
+        let unknown = &unknowns(1)[&name(0)];
+        let not = |value: &u128| negate(equal(unknown.clone(), constant(*value, 32)));
+        let mut path = everything(2);
+        // They hold for all of its examples. None of these has the value, so the solver is asked.
+        path.conditions = known.iter().map(|value| solver.keep(not(value))).collect();
+        let condition = solver.condition(equal(unknown.clone(), constant(value, 32)));
+        let holds = |example: &Constants| example[&name(0)] == value as i64;
+        let [path, _] = solver.split(path, &condition, holds, "a test")?;
+        let path = path.as_ref().map(Path::example);
+        Ok([0, 1].map(|index| path.map(|path| path[&name(index)])))
+    }
 
     /// Otherwise, a busy computer would decide what the rules cover.
     #[test]
     fn a_late_answer_is_asked_for_again() {
         let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
         let model = TargetModel::derive(&machine, &abi).unwrap();
-        let mut solver = Solver::new(&model);
-        let unknown = &unknowns(1)[&name(0)];
-        let is =
-            |value| isa_spec::instruction_semantics::equal(unknown.clone(), constant(value, 32));
-        let ask = |solver: &Solver, value: u128| {
-            let condition = solver.condition(is(value));
-            let holds = |example: &Constants| example[&name(0)] == value as i64;
-            let parts = solver.split(everything(1), &condition, holds, "a test")?;
-            Ok::<_, String>(parts.map(|part| part.map(|path| path.example()[&name(0)])))
+        let cases = KnownCases::new(&model);
+        let solver = |limit| {
+            let mut solver = Solver::new(Arc::clone(&cases));
+            solver.limit = limit;
+            solver
         };
-        solver.limit = Duration::ZERO;
-        assert!(ask(&solver, 0x1234567).is_err());
-        assert!(solver.answers.borrow().is_empty());
-        solver.limit = Duration::from_secs(60);
-        assert_eq!(ask(&solver, 0x1234567).unwrap()[0], Some(0x1234567));
-        assert_eq!(solver.answers.borrow().len(), 1);
-        // The same question has its answer already, and another one does not.
-        solver.limit = Duration::ZERO;
-        assert_eq!(ask(&solver, 0x1234567).unwrap()[0], Some(0x1234567));
-        assert!(ask(&solver, 0x1234568).is_err());
+        let (late, long) = (Duration::ZERO, Duration::from_secs(60));
+        let found = Ok([Some(0x1234567), Some(0)]);
+        let counts = || (cases.asked(), cases.answered());
+
+        let first = solver(late);
+        assert!(ask(&first, &[], 0x1234567).is_err());
+        assert!(ask(&first, &[], 0x1234567).is_err());
+        assert!(first.failure().is_some_and(|failure| failure.is_late));
+        assert_eq!(counts(), (2, 0));
+        // For another compiler, and for the same one.
+        let second = solver(long);
+        assert_eq!(ask(&second, &[], 0x1234567), found);
+        assert_eq!(counts(), (3, 1));
+        assert_eq!(ask(&first, &[], 0x1234567), found);
+        // The answer does not undo that the first one had none.
+        assert!(first.failure().is_some_and(|failure| failure.is_late));
+        assert_eq!(second.failure(), None);
+        assert_eq!(counts(), (3, 1));
+    }
+
+    /// Otherwise, a mistake in one list would be in all later ones.
+    #[test]
+    fn a_wrong_example_is_not_kept() {
+        let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let cases = KnownCases::new(&model);
+        let solver = Solver::new(Arc::clone(&cases));
+        let condition = equal(unknowns(1)[&name(0)].clone(), constant(0x1234567, 32));
+        let condition = solver.condition(condition);
+        // As if the evaluator and Z3 disagree about the example.
+        let split = solver.split(everything(1), &condition, |_| false, "a test");
+        assert!(split.is_err());
+        assert_eq!((cases.asked(), cases.answered()), (1, 0));
+        let other = Solver::new(Arc::clone(&cases));
+        assert_eq!(ask(&other, &[], 0x1234567), Ok([Some(0x1234567), Some(0)]));
+        assert_eq!((cases.asked(), cases.answered()), (2, 1));
+    }
+
+    /// Everything that a question has is in its key, and nothing else is.
+    #[test]
+    fn only_the_same_question_has_the_same_answer() {
+        let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let cases = KnownCases::new(&model);
+        let solver = || Solver::new(Arc::clone(&cases));
+        let [one, other] = [0x1234567, 0x1234568];
+        let yes = |value: u128| Ok([Some(value as i64), Some(0)]);
+        let no = Ok([None, None]);
+        // Each solver keeps the expressions at other addresses.
+        for asked in [5, 5] {
+            assert_eq!(ask(&solver(), &[], one), yes(one));
+            assert_eq!(ask(&solver(), &[], other), yes(other));
+            assert_eq!(ask(&solver(), &[one], one), no);
+            assert_eq!(ask(&solver(), &[one], other), yes(other));
+            assert_eq!(ask(&solver(), &[one, other], other), no);
+            assert_eq!((cases.asked(), cases.answered()), (asked, 5));
+        }
+        // The same expressions for another number of constants.
+        let solver = solver();
+        let unknown = unknowns(1)[&name(0)].clone();
+        let condition = solver.condition(equal(unknown, constant(one, 32)));
+        for count in [1, 3] {
+            let holds = |example: &Constants| example[&name(0)] == one as i64;
+            let parts = solver.split(everything(count), &condition, holds, "a test");
+            let [Some(path), Some(_)] = parts.unwrap() else {
+                panic!("both are possible");
+            };
+            assert_eq!(path.example().len(), count);
+        }
+        assert_eq!(cases.asked(), 5);
     }
 
     #[test]
     fn only_time_makes_a_question_late() {
         let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
         let model = TargetModel::derive(&machine, &abi).unwrap();
-        let mut solver = Solver::new(&model);
+        let cases = KnownCases::new(&model);
+        let mut solver = Solver::new(Arc::clone(&cases));
         solver.limit = Duration::ZERO;
         let unknown = &unknowns(1)[&name(0)];
-        let is =
-            |value| isa_spec::instruction_semantics::equal(unknown.clone(), constant(value, 32));
+        let is = |value| equal(unknown.clone(), constant(value, 32));
         // Nobody has an example for this value, so the solver has to find one.
         let split = |solver: &Solver, path: Path, value: u128| {
             let holds = |example: &Constants| example[&name(0)] == value as i64;
@@ -451,7 +530,7 @@ mod tests {
         assert_eq!((failure.is_late, &failure.error), (false, &error));
 
         // And so it is if the solver and the rules answer differently.
-        let solver = Solver::new(&model);
+        let solver = Solver::new(Arc::clone(&cases));
         let never = |_: &Constants| false;
         let error = solver.split(
             everything(1),
@@ -464,5 +543,7 @@ mod tests {
             (failure.is_late, failure.error),
             (false, error.err().unwrap())
         );
+        // No other compiler gets one of these answers.
+        assert_eq!((cases.asked(), cases.answered()), (3, 0));
     }
 }

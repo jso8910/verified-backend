@@ -126,6 +126,8 @@ Built, in `crates/harness`. `Run` in `run.rs` answers the calls of all agents, f
 
 Steps 5 and 6 ask the solver for which constants the rules apply. Each question has the limit that `question_limit` of the target's model sets, 60 seconds by default. If one has no answer, nothing changes, and the answer says that the time ran out. The tool never calls an entry open or broken for this reason.
 
+**A run asks each of these questions only once** ([decided](decisions.md#the-search-inside-a-run), Q268). `Shared` keeps [the answers](work-list.md#how-it-is-decided) while the program runs, for the submissions, the work list and the costs of both harnesses. A late answer is not kept. Nothing of this is in the log, so a run that continues asks again. `a_run_asks_the_solver_only_what_is_new` and `an_optimization_asks_the_solver_nothing_twice` test it.
+
 **Limits,** all settings of a run ([decided](decisions.md#attacks-on-the-harness)): all arguments of a call have at most 128 KiB together, with the name of the tool, a submission or a `check` has at most 64 KiB, with the names of the rules that it replaces, and 50 rules, a `check` with `run` 64 KiB and 50 instructions, a report 10,000 characters, and an agent 4 calls at once. A call over a limit gets an error at once, which says what the limit is. The line in the log has its name as `limit`, for every tool: `call_bytes`, `submission_bytes`, `submission_rules`, `run_instructions`, `report_characters`, `note_characters`, `question_characters`, `submissions` or `calls_at_once` ([decided](decisions.md#harnesses-for-the-llm)).
 
 **[A refusal names all problems](decisions.md#details-of-the-selection-harness), as far as they are known then:**

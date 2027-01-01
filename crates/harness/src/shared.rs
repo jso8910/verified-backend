@@ -16,6 +16,7 @@ use proofs::{Origin, ProofFile, Versions, store_contradictions};
 use prover::{STACK_POINTER_LIMIT, StepSettings};
 use rules::{
     Rule, RuleSet,
+    cases::KnownCases,
     test::{
         About, Failure,
         given::{self, Values},
@@ -156,6 +157,9 @@ impl Settings {
 /// Many threads can call the tools of one run at the same time.
 pub struct Shared<'m, H: Harness<'m>> {
     pub(crate) model: &'m TargetModel<'m>,
+    /// What the solver has said about work lists and costs, until the program ends. No file
+    /// has it.
+    pub(crate) cases: Arc<KnownCases<'m>>,
     pub(crate) name: String,
     /// Where the log is.
     pub(crate) folder: PathBuf,
@@ -192,7 +196,7 @@ pub trait Harness<'m>: Default {
     const TAKES_COMBINES: bool;
 
     /// For the rules of a run, before any line of the log. An error if it cannot have them.
-    fn own(model: &TargetModel, rules: &Rules) -> Result<Self::Own, String>;
+    fn own(cases: &Arc<KnownCases>, rules: &Rules) -> Result<Self::Own, String>;
 
     /// Remembers what follows from a line of the log.
     fn add(own: &mut Self::Own, model: &TargetModel, number: u64, event: &Event);
@@ -312,7 +316,7 @@ impl<'m, H: Harness<'m>> Shared<'m, H> {
         settings: Settings,
     ) -> Result<Self, String> {
         let folder = folder_of(folder, name)?;
-        Self::open_with(model, folder, name, settings.clone(), || {
+        Self::open_with(model, folder, name, settings.clone(), |_| {
             let started = Event::Started {
                 isa: model.machine.name.clone(),
                 proof_seconds: settings.proof_limit.as_secs_f64(),
@@ -324,25 +328,26 @@ impl<'m, H: Harness<'m>> Shared<'m, H> {
     }
 
     /// The same in this folder, with the first line of the log, and the rules after it.
-    /// `begin` is only called if the run is new.
+    /// `begin` is only called if the run is new. What it asks the solver, the run knows.
     pub(crate) fn open_with(
         model: &'m TargetModel<'m>,
         folder: PathBuf,
         name: &str,
         settings: Settings,
-        begin: impl FnOnce() -> Result<(Event, Rules<'m>), String>,
+        begin: impl FnOnce(&Arc<KnownCases<'m>>) -> Result<(Event, Rules<'m>), String>,
     ) -> Result<Self, String> {
         let (mut log, lines) = Log::open(&folder)?;
         if !lines.is_empty() {
             return Err(format!("the run {name} has already started"));
         }
-        let (first, rules) = begin()?;
+        let cases = KnownCases::new(model);
+        let (first, rules) = begin(&cases)?;
         let number = log.append(first.clone())?;
         let mut answers = Answers::default();
         answers.add(model, number, &first);
-        let mut state = State::new(model, log, rules, answers)?;
+        let mut state = State::new(&cases, log, rules, answers)?;
         state.follow(model, number, &first);
-        Ok(Self::with(model, name, folder, settings, state, vec![]))
+        Ok(Self::with(cases, name, folder, settings, state, vec![]))
     }
 
     /// Continues a run from its log, whenever it stopped. All of its rules are proved
@@ -413,7 +418,8 @@ impl<'m, H: Harness<'m>> Shared<'m, H> {
         }
         let mut answers = others.read_another(model, &lines);
         answers.extend(others);
-        let rules = Rules::restore(model, &lines, &mut answers, &settings);
+        let cases = KnownCases::new(model);
+        let rules = Rules::restore(&cases, &lines, &mut answers, &settings);
         let (rules, questions) = rules.map_err(|why| {
             let found = why.contradictions().to_vec();
             let (reason, problem) = not_again(model, &mut log, proofs.as_deref(), why);
@@ -428,9 +434,9 @@ impl<'m, H: Harness<'m>> Shared<'m, H> {
         let number = log.append(continued.clone())?;
         answers.add(model, number, &continued);
         let unanswered = unanswered(&lines);
-        let mut state = State::new(model, log, rules, answers)?;
+        let mut state = State::new(&cases, log, rules, answers)?;
         state.proofs = proofs;
-        let run = Self::with(model, name, folder, settings, state, lines);
+        let run = Self::with(cases, name, folder, settings, state, lines);
         Ok((run, unanswered))
     }
 
@@ -454,18 +460,20 @@ impl<'m, H: Harness<'m>> Shared<'m, H> {
     }
 
     fn with(
-        model: &'m TargetModel<'m>,
+        cases: Arc<KnownCases<'m>>,
         name: &str,
         folder: PathBuf,
         settings: Settings,
         mut state: State<'m, H>,
         lines: Vec<Line>,
     ) -> Self {
+        let model = cases.model;
         for Line { number, event, .. } in lines {
             state.follow(model, number, &event);
         }
         Self {
             model,
+            cases,
             name: name.into(),
             folder,
             settings,
@@ -485,6 +493,13 @@ impl<'m, H: Harness<'m>> Shared<'m, H> {
 
     pub fn model(&self) -> &'m TargetModel<'m> {
         self.model
+    }
+
+    /// Together with its answers, because those of another limit or ISA do not count.
+    #[cfg(test)]
+    pub(crate) fn change_model(&mut self, model: &'m TargetModel<'m>) {
+        self.model = model;
+        self.cases = KnownCases::new(model);
     }
 
     /// Where the log is.
@@ -1401,12 +1416,12 @@ impl<'m, H: Harness<'m>> State<'m, H> {
 
     /// Without the history, and without files.
     fn new(
-        model: &'m TargetModel<'m>,
+        cases: &Arc<KnownCases<'m>>,
         log: Log,
         rules: Rules<'m>,
         answers: Answers,
     ) -> Result<Self, String> {
-        let own = H::own(model, &rules)?;
+        let own = H::own(cases, &rules)?;
         Ok(Self {
             log,
             rules,
