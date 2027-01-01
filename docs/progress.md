@@ -172,9 +172,9 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-Q619 and Q620 are open: two points from the review of #172. Nothing waits for them. Q621 is open too: floating-point constants in Q610. The review of that change waits for it. Q622 is about the limit of steps in the search for circles, Q623 to Q625 about how a finished run takes the rules of a new search, and Q626 about flags that a function must restore.
+Q626 is open: may a rule change a flag that a function must restore? No ISA of today has such a flag, and nothing waits for it.
 
-Q402 to Q532, Q534 to Q577 and Q579 to Q618 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q627.
+Q402 to Q532, Q534 to Q577 and Q579 to Q625 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q627.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
@@ -1411,6 +1411,11 @@ In the order in which the designer made them, since this work began:
   - Q613 b, Q614 a: [contradictions that another optimization finds](decisions.md#starting-and-continuing-an-optimization)
   - Q615 a, Q616 a, Q617 a, Q618 a: [where the time goes](decisions.md#harnesses-for-the-llm)
 - 1 January 2027, recorded at 14:21, from the designer in the coordinator's chat: "I have seen the changed prompts for the nine runs on RV32IM, and all six changes are fine, including the new sentence about warnings (text 2). You may start as soon as the other conditions of my order hold." So [the nine runs](#the-nine-runs-that-compare-three-models) wait only for the tests, the merge and a start with the fake client.
+- 1 January 2027, recorded at 16:00, passed on by vb-advisor ("ok all good." to "Should I tell vb-build to go with b for Q621 and Q624, and a for Q619, Q620, Q622, Q623 and Q625?"):
+  - Q619 a, Q620 a: [contradictions that another optimization finds](decisions.md#starting-and-continuing-an-optimization)
+  - Q621 b: [constants that are calculated again](decisions.md#undefined-values). Before answering, the designer heard what "moving" means: the load goes to the use, so it can end up inside a loop.
+  - Q622 a: [the search for circles](decisions.md#choosing-by-the-cost-of-whole-expressions). The designer heard that 3,000 steps missed 2 circles in the measurement and 10,000 none.
+  - Q623 a, Q624 b, Q625 a: [the rules of the new search on Lanai and ARM](decisions.md#rules-that-change-less)
 
 ## 5. Merged pull requests
 
