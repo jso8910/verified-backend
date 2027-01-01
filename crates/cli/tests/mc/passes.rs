@@ -180,11 +180,10 @@ pub fn check_merged(isa: &str, model: &TargetModel, tools: &Tools) {
         assert!(!run.output.contains("_MergedGlobals"), "{option}");
     }
 
-    let code = "_Thread_local int a = 1, b = 2;\nint c = 3, d = 4;\n\
-                int f(void) { return a++ + b++ + c++ + d++; }\n";
-    let object = tools.path("merged-thread-local.o");
-    let options = ["-O2", "-c", "-o", object.to_str().unwrap()];
-    let run = tools.clang(&options, &tools.write("merged-thread-local.c", code));
+    // Clang refuses thread-local variables, and the backend those in LLVM IR.
+    let code = "@a = thread_local global i32 1\n@b = thread_local global i32 2\n\
+                define void @f() {\n  store i32 3, ptr @a\n  store i32 4, ptr @b\n  ret void\n}\n";
+    let run = tools.llc(&["-o", "-"], &tools.write("merged-thread-local.ll", code));
     assert_clear_error(&run, "thread-local variables are not supported: a");
     assert_clear_error(&run, "thread-local variables are not supported: b");
 
