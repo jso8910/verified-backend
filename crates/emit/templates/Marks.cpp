@@ -89,7 +89,7 @@ llvm::@ID@::takeMarks(MachineFunction &MF) {
       // Only rules write these. Jumps, calls and returns are not among them.
       if (!formOf(MI.getOpcode()))
         continue;
-      StringRef Name = Mark ? textOf(*Mark) : Prefix;
+      StringRef Name = Mark ? textOf(*Mark) : StringRef(Prefix);
       if (Name.find_first_of(".$", Prefix.size()) == Prefix.size() ||
           Name == Prefix)
         internalError("an instruction does not say which rule wrote it",
