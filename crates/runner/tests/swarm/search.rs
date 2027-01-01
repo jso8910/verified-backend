@@ -402,8 +402,9 @@ fn ctrl_c_during_the_search_starts_no_agent() {
 #[test]
 fn a_second_ctrl_c_during_a_proof_does_not_hide_a_contradiction() {
     let wrong = "select or\n  (or $a $b)\n  ADD rd=$dst ra=$a rb=$b\n";
-    let mut search = found(model("toymin"), wrong);
-    search.larger = vec![larger("slow", SLOW)];
+    let mut search = found(model("toymin"), "");
+    // In this order: after a contradiction, only the proofs of earlier rules still start.
+    search.larger = vec![larger("slow", SLOW), larger("wrong", wrong)];
     let test = with_search(CONTRADICTED, &search);
     check_contradiction_at_second_ctrl_c(&test, CONTRADICTED, || true);
     assert!(test.agents().is_empty());

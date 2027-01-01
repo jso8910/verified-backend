@@ -2137,12 +2137,14 @@ fn a_second_ctrl_c_during_the_proof_of_an_agent_does_not_hide_a_contradiction() 
     let path = test.folder.join(RUN).join("log.jsonl");
     fs::write(path, log.replace(proved, wrong)).unwrap();
 
-    // The slow proof must have begun before the run stops, and nothing in the log says it.
+    // The slow proof must have begun before the run stops, and nothing in the log says it. The
+    // runner hears of the contradiction with the next message.
     let slow = submit_text(SLOW);
     test.default_step(&format!(
-        "{}{{ {slow}}} &\nsleep 3\n({})\nhang\n",
+        "{}{{ {slow}}} &\nsleep 3\n({})\n{}hang\n",
         print(&[begun("session")]),
-        check.trim_end()
+        check.trim_end(),
+        print(&answer("b", 100, 10))
     ));
     let agents = test.folder.join(RUN).join("agents");
     check_contradiction_at_second_ctrl_c(&test, &name, || !agents.exists());
