@@ -1026,9 +1026,15 @@ impl<'q> Question<'q> {
     ) -> Failure {
         match self.input(sequences, &example, case) {
             Ok(case) => match case.clone().mistake(self.model, self.rule) {
-                Ok(Some(mistake)) => Failure::Wrong(match self.needs_flags(case) {
-                    true => format!("{mistake}. {READS_A_FLAG}"),
-                    false => mistake,
+                Ok(Some(mistake)) => Failure::Wrong(match self.unlisted_reads(case) {
+                    // A reader of the example would not find the reason, because the
+                    // example names no flag that should not matter.
+                    Some(reads) => format!(
+                        "{mistake}. This goes wrong only because an instruction reads a flag \
+                         after other instructions have changed it: {reads}. The target model \
+                         does not say so, so the model has a mistake"
+                    ),
+                    None => mistake,
                 }),
                 Err(error) => Failure::Error(format!(
                     "the evaluator cannot run a counterexample: {error}"
@@ -1045,20 +1051,37 @@ impl<'q> Question<'q> {
         }
     }
 
-    /// Whether an example shows a mistake only with the flags of its instructions, see
+    /// Which instructions read which flags although the target model does not say so, if an
+    /// example shows a mistake only because of that. See
     /// [`Placement::flags`](rules::test::Placement::flags).
-    fn needs_flags(&self, mut case: Case) -> bool {
-        let placements = case.placements.iter_mut();
+    fn unlisted_reads(&self, mut case: Case) -> Option<String> {
+        let mistake = |case: &Case| case.clone().mistake(self.model, self.rule);
+        let mut without = case.clone();
+        let placements = without.placements.iter_mut();
         placements.for_each(|placement| placement.flags.clear());
-        matches!(case.mistake(self.model, self.rule), Ok(None))
+        if !matches!(mistake(&without), Ok(None)) {
+            return None;
+        }
+        // Leaves out each flag that the mistake does not need. The first instruction comes
+        // first: while later ones still have their own values, its value reaches no other.
+        let mut reads = vec![];
+        for (index, step) in self.rule.steps().iter().enumerate() {
+            for flag in case.placements[index].flags.clone() {
+                let mut without = case.clone();
+                without.placements[index].flags.retain(|one| *one != flag);
+                if matches!(mistake(&without), Ok(Some(_))) {
+                    case = without;
+                    continue;
+                }
+                let form = &self.model.syntax.forms[step.form].form.name;
+                let role = self.model.abi.registers.get(flag.0);
+                let flag = role.map_or("a flag".into(), |role| format!("`{}`", role.name));
+                reads.push(format!("instruction {}, `{form}`, reads {flag}", index + 1));
+            }
+        }
+        Some(reads.join(", and "))
     }
 }
-
-/// A reader of the example would not find the reason: it is a flag that the example does not
-/// name, because the target model says that it does not matter.
-const READS_A_FLAG: &str = "This goes wrong only because an instruction reads a flag after \
-                            other instructions have changed it. The target model does not say \
-                            that it reads this flag, so the model has a mistake";
 
 /// What the instructions of these sequences leave in registers in an example, where the
 /// manual does not say it. Only the last sequence has instructions.

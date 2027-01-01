@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use common::{LIMIT, RUNS, Toy, fails, passes};
 use isa_spec::syntax::OperandKind;
-use model::{TargetModel, Write, is_flag};
+use model::{Access, TargetModel, Write, is_flag};
 use prover::{Answer, Method, solve_with};
 use rules::{
     RuleSet,
@@ -151,15 +151,26 @@ fn without_the_check_the_prover_refuses_an_unknown_flag() {
 
 const COMPARE: &str = "SUBS_R rs1=$a rs2=$b rd=r0";
 
-/// The prover alone calls the rule wrong, and says that the list is the reason.
-fn prover_blames_the_list(model: &TargetModel, text: &str) {
+/// Why the prover alone calls the rule wrong.
+fn reason(model: &TargetModel, text: &str) -> String {
     let set = RuleSet::parse(model, text).unwrap();
     let answer = solve_with(model, &set.rules[0], About::Rule, Some(Method::Bits), LIMIT);
     let Answer::Wrong(reason) = answer.unwrap().0 else {
         panic!("{text}: the prover does not notice it");
     };
-    let blame = "only because an instruction reads a flag";
-    assert!(reason.contains(blame), "{text}: {reason}");
+    reason
+}
+
+/// What the prover says if the list is the reason.
+const BLAME: &str = "only because an instruction reads a flag";
+
+/// The prover alone calls the rule wrong, and says that the list is the reason. `read` is
+/// the instruction and the flag.
+fn prover_blames_the_list(model: &TargetModel, text: &str, read: &str) {
+    let reason = reason(model, text);
+    for part in [BLAME, read] {
+        assert!(reason.contains(part), "{text}: {reason}");
+    }
 }
 
 /// An instruction of the rule sets the flag. With the wrong list, nothing keeps the two
@@ -170,10 +181,15 @@ fn without_the_check_a_flag_is_not_kept() {
     let toy = lanai();
     let wrong = without_readers(&toy);
     let read = from_sum("\"addc\"");
-    for text in [
-        load("(add (add $a $b) 1)", &[SET, &read]),
-        load("(add $a $b)", &[CLEAR, &read]),
-        format!("select eq\n (eq $a $b)\n {COMPARE}\n SCC rd=$dst cond=\"eq\""),
+    let carry = "instruction 2, `LD_RRM`, reads `sr_c`.";
+    let equal = "instruction 2, `SCC`, reads `sr_z`.";
+    for (text, reads) in [
+        (load("(add (add $a $b) 1)", &[SET, &read]), carry),
+        (load("(add $a $b)", &[CLEAR, &read]), carry),
+        (
+            format!("select eq\n (eq $a $b)\n {COMPARE}\n SCC rd=$dst cond=\"eq\""),
+            equal,
+        ),
     ] {
         passes(lanai(), &text);
         let set = RuleSet::parse(&wrong, &text).unwrap();
@@ -185,7 +201,7 @@ fn without_the_check_a_flag_is_not_kept() {
         };
         let example = format!("{example:?}");
         assert!(example.contains("in the order 2 1"), "{text}: {example}");
-        prover_blames_the_list(&wrong, &text);
+        prover_blames_the_list(&wrong, &text, reads);
     }
 }
 
@@ -207,9 +223,82 @@ fn a_wrong_list_matters_in_rules_that_stay_together() {
     passes(lanai(), &branch);
     let set = RuleSet::parse(&wrong, &branch).unwrap();
     assert!(set.rules[0].is_pseudo(&wrong));
-    prover_blames_the_list(&wrong, &branch);
+    prover_blames_the_list(&wrong, &branch, "instruction 2, `BEQ`, reads `sr_z`.");
     let tested = test_within(&wrong, &set.rules[0], About::Rule, RUNS, Duration::MAX);
     assert!(tested.is_ok(), "only the prover notices it: {tested:?}");
+}
+
+/// An instruction that adds the carry flag can also write it, and the list can also lack the
+/// flag altogether.
+#[test]
+fn a_reader_can_write_the_flag_or_be_missing_in_the_list() {
+    let arm = (isa_arm::machine(), isa_arm::abi::aapcs32());
+    let sum = "(add $a $b)";
+    let plus_one = "(add (add $a $b) 1)";
+    let compare = "CMP_R rn=$a rm=$a";
+    // The first rule of each line is right, and the second is wrong.
+    for (toy, form, operands, flag, [first, second]) in [
+        (
+            &lanai(),
+            "ADDC_R",
+            "rs1=$a rs2=$b",
+            "sr_c",
+            [(plus_one, SET), (sum, SET)],
+        ),
+        (
+            &lanai(),
+            "ADDCS_R",
+            "rs1=$a rs2=$b",
+            "sr_c",
+            [(plus_one, SET), (sum, SET)],
+        ),
+        (
+            &lanai(),
+            "ADDCS_R",
+            "rs1=$a rs2=$b",
+            "sr_c",
+            [(sum, CLEAR), (plus_one, CLEAR)],
+        ),
+        (
+            &arm,
+            "ADC_R",
+            "rn=$a rm=$b",
+            "cpsr_c",
+            [(plus_one, compare), (sum, compare)],
+        ),
+        (
+            &arm,
+            "ADCS_R",
+            "rn=$a rm=$b",
+            "cpsr_c",
+            [(plus_one, compare), (sum, compare)],
+        ),
+    ] {
+        let rule = |(pattern, setter)| {
+            format!("select add\n {pattern}\n {setter}\n {form} {operands} rd=$dst")
+        };
+        let right = TargetModel::derive(&toy.0, &toy.1).unwrap();
+        passes(&right, &rule(first));
+        // A normal mistake is not the list's, also if the list is wrong.
+        let is_normal = |model: &TargetModel| {
+            let reason = reason(model, &rule(second));
+            assert!(!reason.contains(BLAME), "{reason}");
+        };
+        is_normal(&right);
+        let read = format!("instruction 2, `{form}`, reads `{flag}`.");
+        for is_missing in [false, true] {
+            let mut wrong = TargetModel::derive(&toy.0, &toy.1).unwrap();
+            for facts in &mut wrong.instructions {
+                let flags = facts.implicit.iter_mut().filter(|(r, _)| is_flag(*r));
+                flags.for_each(|(_, access)| access.read = false);
+                let is_left =
+                    |r, access: Access| !is_flag(r) || !is_missing || access != Access::default();
+                facts.implicit.retain(|(r, access)| is_left(*r, *access));
+            }
+            prover_blames_the_list(&wrong, &rule(first), &read);
+            is_normal(&wrong);
+        }
+    }
 }
 
 /// Nothing sets the flag, and two instructions read it. But it can change between them, so
@@ -219,7 +308,7 @@ fn an_unknown_flag_is_new_for_each_instruction() {
     let toy = lanai();
     let text = "select zero\n (value 0)\n SCC rd=$x cond=eq\n SCC rd=$y cond=eq\n \
                 SUB_R rs1=$x rs2=$y rd=$dst";
-    prover_blames_the_list(&without_readers(&toy), text);
+    prover_blames_the_list(&without_readers(&toy), text, "`SCC`, reads `sr_z`");
 }
 
 /// Flags that an operator needs are never marked as dead, and only uses that it does not need

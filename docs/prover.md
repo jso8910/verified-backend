@@ -118,8 +118,8 @@ The table of overlaps in `Rules.cpp` has the same pairs. They must include every
 - The value is new for each instruction. Otherwise two instructions that read the flag would seem to get the same value.
 - A later instruction that does read the flag according to the model gets the value of the last write again. So a flag can pass over an instruction that does not read it, and a right model makes no correct rule unprovable.
 - Every rule needs both proofs, so this holds for rules that become a pseudo-instruction too. The prover does not ask which ones do, because that answer comes from the same list.
-- If a counterexample shows a mistake only because of such a flag, the error says so. Then the target model has a mistake.
-- This is only about flags. If the model did not say that an instruction reads another register without an operand for it, such as the return address, the prover would not notice it.
+- If a counterexample shows a mistake only because of such a flag, the error says so, and names the instruction and the flag. Then the target model has a mistake.
+- This is only about flags. Another register that an instruction reads without an operand for it, such as the return address, is not forgotten. If the model does not say that the instruction reads it, the instruction gets what the last instruction of the rule wrote there, or otherwise the unknown value from before the rule. So the prover does not notice the mistake if the rule is right with exactly this value, for example because an earlier instruction of the rule wrote it.
 
 Two results of one instruction are never in the same register, also if it writes one of them by itself.
 
