@@ -879,7 +879,8 @@ struct Looked {
 };
 
 auto orderOf(const Cost &Sum) {
-  return std::tuple(Sum.Cycles, Sum.Overwritten, Sum.Registers, Sum.Bytes, Sum.Flags);
+  return std::tuple(Sum.Cycles, Sum.Overwritten, Sum.Registers, Sum.Bytes,
+                    Sum.Flags);
 }
 
 /// Everything that decides between two ways with rules. The least one is the best.

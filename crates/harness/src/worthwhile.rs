@@ -586,6 +586,26 @@ mod tests {
                            XOR rd=$u ra=$t rb=$a\nXOR rd=$v ra=$u rb=$a\n\
                            XOR rd=$w ra=$v rb=$a\nXOR rd=$dst ra=$w rb=$a\n\n";
 
+    #[test]
+    fn a_price_has_each_number_in_its_place() {
+        let cost = Cost {
+            cycles: 1,
+            overwritten: 2,
+            registers: 3,
+            bytes: 4,
+            flags: 5,
+        };
+        let example = Example {
+            constants: BTreeMap::new(),
+            before: Some(cost.into()),
+            after: None,
+        };
+        let shown = select_sides(&[example]);
+        let numbers = "1 cycles, 2 overwritten operands, 3 additional registers, 4 bytes and 5 \
+                       changed flags";
+        assert!(shown.contains(numbers), "{shown}");
+    }
+
     fn compared(selection: &str, combine: &str) -> ComparedSides {
         compared_on(model("toymin"), selection, combine)
     }
