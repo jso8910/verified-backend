@@ -552,6 +552,7 @@ mod tests {
     use crate::{
         Settings,
         common::{LIMIT, folder, model, versions},
+        log::Contradiction,
         proved::tests::AtOnce,
         run::tests::{at, names, submit},
         saved::found,
