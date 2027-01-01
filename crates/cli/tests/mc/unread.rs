@@ -146,7 +146,8 @@ impl UnusedFlags {
         // After registers are allocated, LLVM prints a position first, such as `384B`.
         let text = match text.split_once('\t') {
             Some((position, text)) if is_position(position) => text,
-            _ => text,
+            Some(_) => return false,
+            None => text,
         };
         let (_, text) = text.split_once(" = ").unwrap_or(("", text));
         let Some((opcode, operands)) = text.trim().split_once(' ') else {
