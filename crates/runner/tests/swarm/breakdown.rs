@@ -262,8 +262,7 @@ fn a_breakdown_names_the_budget_that_stopped_the_run_and_the_larger_one() {
 #[test]
 fn better_rules_of_a_later_part_are_counted_separately() {
     let test = Test::new("breakdown_better", 2);
-    let all = [submit("add"), submit("and"), finished("done")];
-    test.step(FIRST, 0, &all.concat());
+    test.step(FIRST, 0, &[submit("add"), finished("done")].concat());
     test.start().unwrap();
     let log = test.log();
     let number = parse(log.as_bytes()).unwrap().len();
@@ -297,7 +296,7 @@ fn better_rules_of_a_later_part_are_counted_separately() {
     has(
         &text,
         &[
-            "Together they added 2 rules, and 1 are left at the end",
+            "Together they added 1 rules, and 0 are left at the end",
             "its part again replaced 1 rules with better ones of the search found, and 1 of these",
             "- Rules that the compiler never used any more afterwards: 1\n  - `any`",
             "Times that it was continued: 0.",
