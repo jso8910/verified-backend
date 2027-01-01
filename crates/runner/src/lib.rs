@@ -23,7 +23,7 @@ use std::{
 };
 
 use harness::{
-    Compiler, Run, SearchSummary,
+    Compiler, Contradictions, Run, SearchSummary,
     log::{RunnerEvent, RunnerSettings, Tokens},
 };
 use model::TargetModel;
@@ -339,6 +339,7 @@ pub fn with_agents<R: Record, T>(
     let files = Files::new(&folder)?;
     let swarm = Swarm::new(run, server, settings, budget, interrupts, &files)?;
     swarm.divide_budget()?;
+    interrupts.watch(run);
     interrupts.agents_work.store(true, Ordering::SeqCst);
     let _done = SetAtEnd(&interrupts.agents_work, false);
     let result = act(&swarm);
@@ -353,6 +354,8 @@ pub struct Interrupts {
     handler: Option<signal_hook::SigId>,
     /// Then the log does not have all of their tokens yet.
     agents_work: AtomicBool,
+    /// Of the run that is open now.
+    contradictions: Mutex<Contradictions>,
 }
 
 impl Interrupts {
@@ -369,6 +372,7 @@ impl Interrupts {
             received: Some(Mutex::new((reader, 0))),
             handler: Some(handler),
             agents_work: AtomicBool::new(false),
+            contradictions: Mutex::default(),
         })
     }
 
@@ -376,7 +380,9 @@ impl Interrupts {
     /// proof. If agents work, they are killed first, and their tokens go into the log. The
     /// solver is a library, so it ends with the program.
     ///
-    /// The run can go on, as after SIGKILL: the log is complete after each line.
+    /// The run can go on, as after SIGKILL: the log is complete after each line. Only after a
+    /// contradiction, nobody may continue. Another proof can still run then, so this is the
+    /// last moment to say it.
     pub fn end_at_second<T>(&self, act: impl FnOnce() -> T) -> T {
         let is_done = AtomicBool::new(false);
         thread::scope(|scope| {
@@ -384,7 +390,7 @@ impl Interrupts {
                 while !is_done.load(Ordering::SeqCst) {
                     // In this order, because no agent starts after the first Ctrl-C.
                     if self.count() >= 2 && !self.agents_work.load(Ordering::SeqCst) {
-                        eprintln!("stopped by a second Ctrl-C. Use --continue to resume the run");
+                        eprintln!("{}", self.reason_at_second());
                         // Destructors would wait for the proof.
                         signal_hook::low_level::exit(INTERRUPTED);
                     }
@@ -394,6 +400,20 @@ impl Interrupts {
             let _done = SetAtEnd(&is_done, true);
             act()
         })
+    }
+
+    /// From now on, a second Ctrl-C tells the contradictions of this run.
+    fn watch(&self, run: &impl Record) {
+        let watched = self.contradictions.lock();
+        *watched.unwrap_or_else(PoisonError::into_inner) = run.contradictions();
+    }
+
+    /// What [`Self::end_at_second`] prints. It waits for no proof.
+    fn reason_at_second(&self) -> String {
+        let found = self.contradictions.lock();
+        let found = found.unwrap_or_else(PoisonError::into_inner).text();
+        let next = found.unwrap_or_else(|| "Use --continue to resume the run".into());
+        format!("stopped by a second Ctrl-C. {next}")
     }
 
     fn count(&self) -> usize {
@@ -457,10 +477,6 @@ fn open_again<R: Record>(
     // Somebody must look at it first.
     if run.wrong_program().is_some() {
         return Err(reason);
-    }
-    // Perhaps its log does not have the contradiction, so opening it again could work.
-    if let Some(contradiction) = run.contradiction() {
-        return Err(contradiction);
     }
     // Its log must be closed before it is opened again.
     drop(run);
@@ -607,6 +623,7 @@ impl<'a> Job<'a> {
     /// Adds the rules that the search finds, unless the run has them already. No agent works
     /// and no server runs yet, so nobody waits for it.
     fn search(&self, run: &Run, interrupts: &Interrupts) -> Result<(), String> {
+        interrupts.watch(run);
         if !self.settings.search || run.search_summary()?.is_some() {
             return Ok(());
         }
@@ -647,10 +664,11 @@ impl<'a> Job<'a> {
     }
 
     /// Before the first round, only the start of the run says for which entries it is. Later,
-    /// the round says it, and nobody has to name them again.
+    /// the round says it, and nobody has to name them again. A run that has finished gives
+    /// nothing out any more, also if it never had a round.
     fn check_same_names(&self, progress: &Progress) -> Result<(), String> {
         let names: BTreeSet<String> = self.entries.iter().flatten().cloned().collect();
-        if !progress.rounds.is_empty() || progress.named == names {
+        if progress.finishing.is_some() || !progress.rounds.is_empty() || progress.named == names {
             return Ok(());
         }
         let show = |names: &BTreeSet<String>| match names.is_empty() {
@@ -998,8 +1016,13 @@ mod tests {
             None
         }
 
-        fn contradiction(&self) -> Option<String> {
-            Some("both answers. Also, the log does not say this".into())
+        fn contradictions(&self) -> Contradictions {
+            let all = Contradictions::default();
+            all.add(
+                "both answers".into(),
+                vec!["the log does not say this".into()],
+            );
+            all
         }
     }
 
@@ -1028,6 +1051,38 @@ mod tests {
                 assert_eq!(result.err().unwrap(), expected, "{ended:?}");
             });
         }
+    }
+
+    /// As for every harness: agents have worked, and a proof still runs.
+    #[test]
+    fn a_second_ctrl_c_tells_a_contradiction_instead_of_how_to_continue() {
+        with_job("contradiction_at_second", |job| {
+            let run = new_run(job);
+            let interrupts = Interrupts::default();
+            let budget = job.settings.budget;
+            let folder = job.logs.join(job.name);
+            let hint = "stopped by a second Ctrl-C. Use --continue to resume the run";
+            let during = serve(&run, |server| {
+                let work = |_: &Swarm<Run>| interrupts.reason_at_second();
+                with_agents(
+                    &run,
+                    server,
+                    &job.settings,
+                    budget,
+                    &interrupts,
+                    &folder,
+                    work,
+                )
+            });
+            assert_eq!(during.unwrap().unwrap(), hint);
+            // It is found after the agents have ended.
+            run.contradictions()
+                .add("both answers".into(), vec!["it is not written".into()]);
+            assert_eq!(
+                interrupts.reason_at_second(),
+                "stopped by a second Ctrl-C. both answers. Also, it is not written"
+            );
+        });
     }
 
     /// The report of an earlier start has ended already.

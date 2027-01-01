@@ -168,7 +168,7 @@ pub struct Shared<'m, H: Harness<'m>> {
     /// How many calls of each agent have no answer yet.
     pub(crate) calls: Mutex<BTreeMap<String, usize>>,
     /// See [`Self::contradiction`]. Not in the state, which may be broken after a crash.
-    found: Mutex<Found>,
+    found: Contradictions,
     /// What a test does when a call reaches this place, once.
     #[cfg(test)]
     pub(crate) hook: Mutex<Option<(Step, Hook<'m, H>)>>,
@@ -272,12 +272,33 @@ pub(crate) struct State<'m, H: Harness<'m>> {
     pub own: H::Own,
 }
 
-/// Contradictions that were found since a run or an optimization was opened.
+/// The contradictions that were found since a run or an optimization was opened. Each copy
+/// has all of them, so whoever has one can ask at any time.
+#[derive(Clone, Default)]
+pub struct Contradictions(Arc<Mutex<Found>>);
+
 #[derive(Default)]
 struct Found {
     reasons: Vec<String>,
     /// What could not be written about them. Agents never get it.
     not_told: Vec<String>,
+}
+
+impl Contradictions {
+    /// `not_told` is what could not be written about it.
+    pub fn add(&self, reason: String, not_told: Vec<String>) {
+        let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        all.reasons.push(reason);
+        all.not_told.extend(not_told);
+    }
+
+    /// See [`Shared::contradiction`]. Nobody holds this lock during a proof, so this never
+    /// waits for one.
+    pub fn text(&self) -> Option<String> {
+        let all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let is_found = !all.reasons.is_empty();
+        is_found.then(|| also(all.reasons.join("\n"), all.not_told.clone()))
+    }
 }
 
 /// Why a run accepts nothing more.
@@ -479,7 +500,7 @@ impl<'m, H: Harness<'m>> Shared<'m, H> {
             settings,
             catalog: Catalog::new(model),
             calls: Mutex::default(),
-            found: Mutex::default(),
+            found: Contradictions::default(),
             #[cfg(test)]
             hook: Mutex::default(),
             #[cfg(test)]
@@ -933,18 +954,20 @@ impl<'m, H: Harness<'m>> Shared<'m, H> {
             return;
         }
         let told = self.harness.tell_others(self.model, found);
-        let mut all = self.found.lock().unwrap_or_else(PoisonError::into_inner);
-        all.reasons.push(reason.into());
-        all.not_told.extend(problem.into_iter().chain(told));
+        let not_told = problem.into_iter().chain(told);
+        self.found.add(reason.into(), not_told.collect());
     }
 
     /// All contradictions since this was opened, together with what could not be written about
     /// them. Then nobody may continue before a person has looked at it. The log may not have
     /// them, so whoever started this must hear it, whatever else has stopped the work.
     pub fn contradiction(&self) -> Option<String> {
-        let all = self.found.lock().unwrap_or_else(PoisonError::into_inner);
-        let is_found = !all.reasons.is_empty();
-        is_found.then(|| also(all.reasons.join("\n"), all.not_told.clone()))
+        self.found.text()
+    }
+
+    /// For somebody who asks for [`Self::contradiction`] later.
+    pub fn contradictions(&self) -> Contradictions {
+        self.found.clone()
     }
 
     /// Ends the run without its result, because the prover may have a mistake. Returns

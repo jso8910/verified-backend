@@ -1861,7 +1861,8 @@ fn runner_in_another_process() {
             if program.exists() {
                 test.settings.program = program;
             }
-            test.settings.search = name == search_first::INTERRUPTED;
+            test.settings.search =
+                [search_first::INTERRUPTED, search_first::CONTRADICTED].contains(&name);
             if name.starts_with(LONG_PROOF) {
                 test.harness = harness::Settings::new(10 * LONG);
             }

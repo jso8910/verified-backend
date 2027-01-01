@@ -21,6 +21,8 @@ const COVERED: [&str; 6] = [
 ];
 /// The test that sends Ctrl-C during the search.
 pub const INTERRUPTED: &str = "search_interrupted";
+/// The same with a contradiction that is known already.
+pub const CONTRADICTED: &str = "search_contradicted";
 
 /// A run that chooses its entries itself. The search has found this.
 fn with_search(name: &str, found: &Found) -> Test {
@@ -272,6 +274,18 @@ fn a_run_keeps_its_named_entries_before_the_first_round() {
     assert!(error.contains("started with no --entries"), "{error}");
 }
 
+/// It has finished without a round, so nobody has to name them to see the report again.
+#[test]
+fn a_finished_run_without_a_round_shows_its_report_without_names() {
+    let mut test = with_search("search_named_finished", &some());
+    test.entries = vec!["`add`".into()];
+    let outcome = test.start().unwrap();
+    assert!(!test.log().contains(r#""round":{"#));
+    test.entries.clear();
+    assert_eq!(test.resume().unwrap(), outcome);
+    assert!(test.agents().is_empty());
+}
+
 /// The search can take long, so whoever starts the run hears about a wrong name before it.
 #[test]
 fn an_unknown_entry_is_refused_before_the_search() {
@@ -382,6 +396,37 @@ fn ctrl_c_during_the_search_starts_no_agent() {
     test.entries = Test::at(INTERRUPTED, 1).entries;
     test.settings.open.group_size = 10;
     test.resume().unwrap();
+}
+
+/// One proof has found the contradiction, and the runner waits for a slow one.
+#[test]
+fn a_second_ctrl_c_during_a_proof_does_not_hide_a_contradiction() {
+    let wrong = "select or\n  (or $a $b)\n  ADD rd=$dst ra=$a rb=$b\n";
+    let mut search = found(model("toymin"), wrong);
+    search.larger = vec![larger("slow", SLOW)];
+    let test = with_search(CONTRADICTED, &search);
+    let mut runner = in_another_process(CONTRADICTED);
+    // Otherwise, the test program keeps the message and never prints it.
+    runner.arg("--nocapture");
+    let runner = runner.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut runner = runner.spawn().unwrap();
+    wait_until(|| test.log().contains("SERIOUS MISTAKE"));
+    for _ in 0..2 {
+        // Two signals at the same time would count as one.
+        thread::sleep(Duration::from_millis(500));
+        let waits = runner.try_wait().unwrap().is_none();
+        assert!(waits, "it waits for the slow proof");
+        interrupt(&runner);
+    }
+    let start = Instant::now();
+    let output = runner.wait_with_output().unwrap();
+    assert!(start.elapsed() < Duration::from_secs(20));
+    assert_eq!(output.status.code(), Some(130), "{output:?}");
+    let text = String::from_utf8_lossy(&output.stderr);
+    let message = "stopped by a second Ctrl-C. SERIOUS MISTAKE";
+    assert!(text.contains(message), "{text}");
+    assert!(!text.contains("Use --continue"), "{text}");
+    assert!(test.agents().is_empty());
 }
 
 /// The rules of the search and of agents, in one run with a used budget.
