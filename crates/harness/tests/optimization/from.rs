@@ -523,6 +523,79 @@ fn the_run_hears_of_a_contradiction_at_continue() {
     assert_eq!(contradicted(&own), rules);
 }
 
+/// Q605: nobody works on rules that the final files cannot have. Nothing is in the log then, so
+/// nothing is spent.
+#[test]
+fn no_optimization_continues_with_a_rule_that_another_one_contradicts() {
+    let test = Test::new("continue-others");
+    let run = test.start();
+    measured(&run, "a", DOUBLE, json!([]));
+    accept(&run, "a", 1).unwrap();
+    // It also replaces a rule of RUN.
+    let swapped = "select swapped\n  (add $a $b)\n  ADD rd=$dst ra=$b rb=$a";
+    let old = ["double", "add"].map(|name| id(&run, "a", name));
+    measured(&run, "a", &format!("{ADD_SUB}\n\n{swapped}"), json!(old));
+    accept(&run, "a", 2).unwrap();
+    drop(run);
+    let names = (RUN, "next");
+    drop(try_start(model("toymin"), &test.folder, names, test.options.clone()).unwrap());
+    let other = log_of(&test.folder, "next");
+    let own = log_of(&test.folder, NAME);
+    let right = fs::read_to_string(&other).unwrap();
+    let resume = || {
+        let names = (RUN, NAME);
+        try_resume(model("toymin"), &test.folder, names, test.options.clone()).map(|_| ())
+    };
+    let refused = || {
+        let before = fs::read_to_string(&own).unwrap();
+        let error = resume().unwrap_err();
+        assert_eq!(fs::read_to_string(&own).unwrap(), before);
+        for part in [
+            "run/faster does not go on",
+            "its final rules are not written",
+        ] {
+            assert!(error.contains(part), "{error}");
+        }
+        error
+    };
+
+    // Neither the name of the rule nor those of its values count.
+    let renamed = ADD_SUB
+        .replace("select add_sub", "select x")
+        .replace("$a", "$x");
+    assert_ne!(renamed, ADD_SUB);
+    for rule in [ADD_SUB, &renamed] {
+        fs::write(&other, &right).unwrap();
+        add_contradictions(&other, &[rule]);
+        let error = refused();
+        for part in ["two answers", "the optimization next"] {
+            assert!(error.contains(part), "{error}");
+        }
+    }
+    fs::write(&other, format!("damaged\n{right}")).unwrap();
+    let error = refused();
+    let place = format!("{}: line 1: ", other.display());
+    for part in ["nobody knows whether", &*place, "repair or move this log"] {
+        assert!(error.contains(part), "{error}");
+    }
+
+    // It never had the first rule, and it has replaced the second one.
+    for rule in [base::WRONG_ADD, DOUBLE] {
+        fs::write(&other, &right).unwrap();
+        add_contradictions(&other, &[rule]);
+        resume().unwrap();
+    }
+    // RUN still has this one (Q475). Last, because the log of RUN has the contradiction then.
+    fs::write(&other, &right).unwrap();
+    add_contradictions(&other, &[base::ADD]);
+    let before = fs::read_to_string(&own).unwrap();
+    let error = resume().unwrap_err();
+    for part in ["two answers", "the optimization next"] {
+        assert!(error.contains(part), "{error}");
+    }
+    assert_eq!(fs::read_to_string(&own).unwrap(), before);
+}
+
 /// The program is killed between any two of the files, or cannot write some of them. The next
 /// start completes the others, whichever it is, and before anything else can refuse.
 #[test]

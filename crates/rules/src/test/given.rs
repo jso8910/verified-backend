@@ -431,7 +431,11 @@ fn case(
         if has_pool {
             word = word.wrapping_add(4);
         }
-        Placement { address, pool }
+        Placement {
+            address,
+            pool,
+            ..Placement::default()
+        }
     });
     let placements = placements.collect();
     Case {

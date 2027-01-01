@@ -3,7 +3,7 @@
 use std::{collections::HashSet, rc::Rc};
 
 use super::{
-    Compiler, Match, NoCosts, Path, Prepared, Register, Tree, everything, extract, name,
+    Compiler, Match, NoCosts, Path, Prepared, Register, Tree, everything, extract, holds, name,
     own_constants, replacement_of, unknowns,
 };
 use crate::{Action, Node, Rule, cost::Cost, number::Constants};
@@ -185,26 +185,21 @@ impl Compiler<'_> {
         found: &Match,
         count: usize,
     ) -> Result<Option<Path>, String> {
-        // The names in the rule are not those of the unknown constants.
-        let holds = |example: &_| {
-            let constants = found.constants.iter().map(|(name, number)| {
-                let value = number.evaluate(example)?;
-                Ok::<_, String>((name.clone(), value))
-            });
-            let constants = constants.collect::<Result<_, _>>();
-            constants.is_ok_and(|known| combine.applies(self.model, &known).unwrap_or(false))
-        };
         let unknown = unknowns(count);
         let named = found.constants.iter().map(|(name, number)| {
             let value = number.calculated(&unknown)?.value;
             Ok::<_, String>((name.clone(), extract(value, 31, 0)))
         });
         let applies = combine.applicability(self.model, &named.collect::<Result<_, _>>()?)?;
-        let condition = self.solver.condition(applies);
         let question = format!("for which constants the rule `{}` applies", combine.name);
+        let (constants, rule) = (found.constants.clone(), combine.clone());
+        let condition =
+            (self.solver).condition(applies, count, &question, move |model, example| {
+                holds(model, &constants, &[], Some(&rule), example)
+            });
         let [path, _] = self
             .solver
-            .split(everything(count), &condition, holds, &question)?;
+            .split(everything(count), &condition, &question)?;
         Ok(path)
     }
 }

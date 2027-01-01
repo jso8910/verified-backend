@@ -11,6 +11,7 @@ pub mod cost;
 pub mod fits;
 pub mod frame_values;
 pub mod idiom;
+mod names;
 pub mod number;
 pub mod operation;
 pub mod outline;

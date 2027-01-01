@@ -125,4 +125,9 @@ Inline assembly without instructions, which only limits the optimizer
 
 (128-bit long double, -O0) Calculations with 128-bit floating point
 => a calculation with 128-bit floating point is not supported
-  20040208-1 ieee-20011123-1 ieee-inf-1 ieee-pr29302-1 pr44942
+  20040208-1 ieee-20011123-1 ieee-inf-1 ieee-pr29302-1
+
+(128-bit long double, -O0) Calculations with 128-bit floating point, and constants for them
+=> a calculation with 128-bit floating point is not supported
+=> G_FCONSTANT fp128
+  pr44942
