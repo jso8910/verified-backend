@@ -93,10 +93,18 @@ pub fn check_again(isa: &str, model: &TargetModel, tools: &Tools) {
         function(tools, name, ("i32", value), "virtregrewriter", options)
     };
     let rules = read(isa, model).rules;
+    // On toymixed, a copy is smaller than each constant, so a free register is better.
+    let of = |root| {
+        let single = rules.iter().filter(|rule| rule.steps().len() == 1);
+        single.filter(move |rule| matches!(rule.pattern, Node::Operation(r, _) if r == root))
+    };
+    let bytes = |rule: &Rule| rule.bytes(model);
+    let is_cheap = of(Operation::Value).map(bytes).min() <= of(Operation::Copy).map(bytes).min();
     // Each ISA makes at least one of these with a single instruction.
     let values = ["5", "65536"].map(|value| (value, body("repeated", value, &[])));
     let again = values.iter().find(|(_, body)| !keeps(body));
-    let (value, _) = again.unwrap_or_else(|| panic!("no constant again:\n{}", values[0].1));
+    assert_eq!(again.is_some(), is_cheap, "{}", values[0].1);
+    let value = again.map_or("5", |(value, _)| value);
     for rule in rules.iter().filter(|rule| rule.name.ends_with("_flagged")) {
         let prefer = format!("-{}-test-preferred-rule={}", model.names.triple, rule.name);
         let body = body("repeated", value, &[&prefer]);
@@ -116,7 +124,7 @@ pub fn check_again(isa: &str, model: &TargetModel, tools: &Tools) {
     let body = body("repeated_address", value, &[]);
     let flags = flags.map(|rule| &rule.name);
     assert_eq!(keeps(&body), flags.is_some(), "{flags:?}:\n{body}");
-    println!("{value} is calculated again. Rule against it for addresses: {flags:?}");
+    println!("{value} is calculated again: {is_cheap}. Rule against it for addresses: {flags:?}");
 }
 
 /// `Localizer` puts a constant between the copies of arguments to their registers. A rule

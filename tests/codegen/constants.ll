@@ -20,11 +20,12 @@ define void @repeated_address() {
 }
 
 ; Nothing else in the loop needs a constant.
-define void @in_loop() {
+define void @in_loop(ptr %to, ptr %condition) {
 entry:
   br label %loop
 loop:
-  %more = call zeroext i1 @goes_on(@TYPE@ @VALUE@)
+  store volatile @TYPE@ @VALUE@, ptr %to
+  %more = load volatile i1, ptr %condition
   br i1 %more, label %loop, label %exit
 exit:
   ret void
@@ -32,4 +33,3 @@ exit:
 
 declare void @take(@TYPE@)
 declare void @take_address(ptr)
-declare zeroext i1 @goes_on(@TYPE@)
