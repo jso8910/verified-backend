@@ -49,6 +49,23 @@ fn each_says_what_agents_read() {
     }
 }
 
+/// Agents read each of them as a block, which is the notation for their own facts.
+#[test]
+fn each_is_written_as_it_is_read() {
+    toymin().with(|model| {
+        for fact in BUILT_IN {
+            // No fact of an agent can have its name.
+            let block = fact.block().replacen(fact.name, "same", 1);
+            let block = format!("  {}", block.replace('\n', "\n  "));
+            let proofs = steps::proofs(model, &format!("proof r\n{block}\n")).unwrap();
+            let [same] = &proofs[0].facts[..] else {
+                panic!("one fact: {block}");
+            };
+            assert_eq!(same.text(model), block);
+        }
+    });
+}
+
 /// The prover alone only knows the fact for the operands of the rule.
 #[test]
 fn a_use_is_for_other_values() {

@@ -436,6 +436,11 @@ fn refused_before_any_test() {
             "has no relocation for a plain symbol",
         ),
         (
+            "(value @s)",
+            "LUI rd=$dst imm=reloc(\"%hi\", @t)",
+            "the pattern has no symbol `t`",
+        ),
+        (
             "(value #c)",
             "LW rd=$dst imm=pool(c) ra=sp",
             "is not the distance from the PC",
@@ -1174,22 +1179,48 @@ fn values_beside_the_return_address() {
     });
 }
 
-/// Like every other register that the ABI reserves.
+/// An instruction can change a register by itself only if the ABI lets every function do so.
 #[test]
-fn reserved_flags() {
-    let text = "select compare\n (copy $a)\n CMP rs=$a rb=$a\n MOV rd=$dst rs=$a";
-    let (machine, mut abi) = toyshort();
-    let parse = |abi: &Abi| {
-        let model = TargetModel::derive(&machine, abi).unwrap();
-        RuleSet::parse(&model, text).map(|_| ())
-    };
-    assert_eq!(parse(&abi), Ok(()));
-    let mut roles = abi.registers.roles.iter_mut();
-    let flag = roles.find(|role| role.name == "flag_c").unwrap();
-    assert_eq!(flag.preservation, Preservation::Caller);
-    flag.preservation = Preservation::Reserved;
-    let error = parse(&abi).unwrap_err();
-    assert!(error.contains("`CMP`: it changes `flag_c`"), "{error}");
+fn registers_that_the_abi_protects() {
+    for (target, instructions, register, protection, reason) in [
+        (
+            toyshort(),
+            "CMP rs=$a rb=$a\n MOV rd=$dst rs=$a",
+            "flag_c",
+            Preservation::Reserved,
+            "`CMP`: it changes `flag_c`",
+        ),
+        (
+            toyshort_with_implicit_r3(),
+            "SETLR rs=$a\n MOV rd=$dst rs=$a",
+            "r3",
+            Preservation::Callee,
+            "`SETLR`: it changes `r3`",
+        ),
+    ] {
+        let text = format!("select copy\n (copy $a)\n {instructions}");
+        let (machine, mut abi) = target;
+        let parse = |abi: &Abi| {
+            let model = TargetModel::derive(&machine, abi).unwrap();
+            RuleSet::parse(&model, &text).map(|_| ())
+        };
+        assert_eq!(parse(&abi), Ok(()));
+        let mut roles = abi.registers.roles.iter_mut();
+        let role = roles.find(|role| role.name == register).unwrap();
+        assert_eq!(role.preservation, Preservation::Caller);
+        role.preservation = protection;
+        let error = parse(&abi).unwrap_err();
+        assert!(error.contains(reason), "{error}");
+    }
+}
+
+/// Also if the PC is where the rule has its result.
+#[test]
+fn an_operand_cannot_be_the_pc() {
+    for place in ["", " -> pc"] {
+        let text = format!("select wrong\n (copy $a){place}\n MOV_R rd=pc rm=$a");
+        fails(arm(), &text, "`MOV_R`: it writes the PC");
+    }
 }
 
 /// The text says why, because a person or an LLM that writes a rule reads it.
