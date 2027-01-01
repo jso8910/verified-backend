@@ -1,6 +1,7 @@
 // What the instructions of the processor can do, for LLVM's passes that choose between
 // programs which do the same. It comes from the ISA description and the ABI. A mistake
-// here can make code slower, but not wrong.
+// here makes code slower, and not wrong. That holds only because isLegalAddressingMode in
+// TargetLowering.cpp accepts every register alone as an address, without asking here.
 
 #ifndef LLVM_LIB_TARGET_@ID@_PROCESSOR_H
 #define LLVM_LIB_TARGET_@ID@_PROCESSOR_H

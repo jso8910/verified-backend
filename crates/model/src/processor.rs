@@ -1,10 +1,13 @@
 //! Answers to questions that LLVM asks each backend about its processor.
 //!
 //! LLVM's general passes choose with them between programs that do the same, above all
-//! for loops. So a wrong answer makes slower code, and never a wrong program. All answers
-//! come from the ISA description and the ABI, and none from the rules of a compiler. So
-//! LLVM can choose an address for which a rule is missing, and then needs one more
-//! instruction.
+//! for loops. So a wrong answer makes slower code, and not a wrong program. There is one
+//! exception: LLVM relies on a yes for an address that is only a register. So the generated
+//! backend says yes to it by itself, whatever is found here.
+//!
+//! All answers come from the ISA description and the ABI, and none from the rules of a
+//! compiler. So LLVM can choose an address for which a rule is missing, and then needs one
+//! more instruction.
 use std::collections::{BTreeSet, HashSet};
 
 use isa_spec::{

@@ -238,6 +238,47 @@ pub fn check_loop(tools: &Tools) {
     assert!((2..=3).contains(&count), "{block}");
 }
 
+/// LLVM relies on it that a register alone is a legal address, also for a type with parts
+/// that no offset reaches. Otherwise these programs stop CodeGenPrepare and
+/// LoopStrengthReduce.
+pub fn check_plain_addresses(tools: &Tools) {
+    let choice = "define void @choice(i1 %c, ptr %p, ptr %q, ptr %to) {
+  %from = select i1 %c, ptr %p, ptr %q
+  %value = load TYPE, ptr %from, align 4
+  store TYPE %value, ptr %to, align 4
+  ret void
+}
+";
+    let copies = "define void @copies(ptr %p, ptr %q, i32 %n) {
+entry:
+  br label %loop
+loop:
+  %i = phi i32 [0, %entry], [%next, %loop]
+  %from = getelementptr TYPE, ptr %p, i32 %i
+  %to = getelementptr TYPE, ptr %q, i32 %i
+  %value = load TYPE, ptr %from, align 4
+  store TYPE %value, ptr %to, align 4
+  %next = add nuw nsw i32 %i, 1
+  %is_last = icmp eq i32 %next, %n
+  br i1 %is_last, label %end, label %loop
+end:
+  ret void
+}
+";
+    let architecture = tools.triple().split('-').next().unwrap();
+    let no_offsets = format!("-{architecture}-test-no-offsets");
+    for (name, source) in [("choice", choice), ("copies", copies)] {
+        // The last words of the vector are 4092 bytes away.
+        for (kind, r#type) in [("vector", "<1024 x i32>"), ("long", "i64")] {
+            let source = source.replace("TYPE", r#type);
+            let file = tools.write(&format!("{name}-{kind}.ll"), &source);
+            tools.llc(&["-O2", "-o", "-"], &file).succeeded();
+            let options = ["-O2", "-o", "-", no_offsets.as_str()];
+            tools.llc(&options, &file).succeeded();
+        }
+    }
+}
+
 /// Checks that nothing unsupported is ignored without a message.
 pub fn check_unsupported(model: &TargetModel, tools: &Tools) {
     let variable = tools.write(

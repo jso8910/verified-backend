@@ -1,7 +1,13 @@
 //! What each ISA can add, compare and use as an address. The expected ranges are from the
 //! encodings that the ISAs' manuals and the comments of the toy ISAs describe.
 use isa_abi::Abi;
-use isa_spec::machine::Machine;
+use isa_spec::{
+    instruction_semantics::{
+        Effect, and_expr, bool_const, derived_value, extract, read_register_field, register_field,
+    },
+    isa_specification::{Instruction, InstructionField, field_in},
+    machine::Machine,
+};
 use model::{
     TargetModel,
     processor::{Addresses, Numbers, Processor, Range},
@@ -13,8 +19,29 @@ fn derive((machine, abi): (Machine, Abi)) -> Processor {
 }
 
 fn toy(name: &str) -> Processor {
+    changed(name, &[], |_| {})
+}
+
+/// A toy ISA in which some instructions are different.
+fn changed(name: &str, instructions: &[&str], change: impl Fn(&mut Instruction)) -> Processor {
     let mut toys = toy_isas::all().into_iter();
-    derive(toys.find(|(machine, _)| machine.name == name).unwrap())
+    let found = toys.find(|(machine, _)| machine.name == name);
+    let (mut machine, abi) = found.unwrap();
+    for name in instructions {
+        let mut all = machine.isa.instructions.iter_mut();
+        change(all.find(|i| i.name.eq_ignore_ascii_case(name)).unwrap());
+    }
+    derive((machine, abi))
+}
+
+/// The effects that `is_changed` accepts happen only if a register has an odd value.
+fn only_if_odd(instruction: &mut Instruction, register: &str, is_changed: fn(&Effect) -> bool) {
+    let is_odd = extract(read_register_field(register, 32), 0, 0);
+    for effect in instruction.effects.iter_mut().filter(|e| is_changed(e)) {
+        let (Effect::WriteRegister { guard, .. } | Effect::WriteMemory { guard, .. }) = effect;
+        let old = std::mem::replace(guard, bool_const(true));
+        *guard = and_expr(old, is_odd.clone());
+    }
 }
 
 fn numbers(ranges: &[(i32, i32, u32)]) -> Numbers {
@@ -160,4 +187,81 @@ fn arm7tdmi() {
         let expected = is_rotated(value) || is_rotated(value.wrapping_neg());
         assert_eq!(processor.added.contains(value), expected, "{value}");
     }
+}
+
+const STORES: [&str; 3] = ["sb", "sh", "sw"];
+
+/// An address without a register needs a load with every offset, because LLVM does not ask
+/// which load it will be. Here `lb` cannot name the register that is always 0.
+#[test]
+fn only_some_loads_have_absolute_addresses() {
+    let usual = toy("toymixed");
+    let processor = changed("toymixed", &["lb"], |load| {
+        let other = (0..5).map(|n| format!("{}1{}", "0".repeat(n), "x".repeat(4 - n)));
+        load.forms[0].when = field_in("rs1", other);
+    });
+    assert!(usual.loads[0].absolute);
+    assert!(!processor.loads[0].absolute);
+    assert_eq!(processor.loads[0].offsets, usual.loads[0].offsets);
+    assert_eq!(processor.loads[1..], usual.loads[1..]);
+    assert_eq!(processor.stores, usual.stores);
+}
+
+/// After a comparison that does not happen, a branch would read old flags.
+#[test]
+fn flags_that_are_not_always_written() {
+    let names = ["addi", "subi", "cmpi", "xori"];
+    let processor = changed("toyflags", &names, |compare| {
+        only_if_odd(
+            compare,
+            "ra",
+            |effect| matches!(effect, Effect::WriteRegister { value, .. } if value.expr_width() == Some(1)),
+        );
+    });
+    assert_eq!(processor.compared, Numbers::default());
+    assert_eq!(processor.added, toy("toyflags").added);
+}
+
+#[test]
+fn a_result_that_is_not_always_written() {
+    let processor = changed("toymin", &["addi"], |add| only_if_odd(add, "ra", |_| true));
+    assert_eq!(processor.added, Numbers::default());
+}
+
+#[test]
+fn stores_that_do_not_always_happen() {
+    let usual = toy("toymin");
+    let processor = changed("toymin", &STORES, |store| {
+        only_if_odd(store, "ra", |_| true);
+    });
+    assert_eq!(processor.stores, <[Addresses; 3]>::default());
+    assert_eq!(processor.loads, usual.loads);
+}
+
+/// A program that uses the base again would find another value in it.
+#[test]
+fn stores_that_sometimes_change_their_base() {
+    let processor = changed("toymin", &STORES, |store| {
+        let moved = Effect::write_register(register_field("ra"), derived_value("addr"));
+        store.effects.push(moved);
+        only_if_odd(store, "ra", |effect| !effect.is_memory());
+        let mut fields = store.forms[0].fields.iter_mut();
+        let base = fields.find(|f| f.name.as_deref() == Some("ra")).unwrap();
+        *base = InstructionField::variable("ra", 4)
+            .merge_mode_uses()
+            .register_read()
+            .register_write();
+    });
+    assert_eq!(processor.stores, <[Addresses; 3]>::default());
+    assert_eq!(processor.loads, toy("toymin").loads);
+}
+
+/// The base must be r8 to r15, which are fewer than half of the allocatable registers.
+#[test]
+fn bases_that_most_registers_cannot_be() {
+    let processor = changed("toymin", &STORES, |store| {
+        store.forms[0].when = field_in("ra", ["1xxx"]);
+    });
+    assert_eq!(processor.stores, <[Addresses; 3]>::default());
+    assert_eq!(processor.loads, toy("toymin").loads);
 }

@@ -1,5 +1,6 @@
 #include "TargetLowering.h"
 #include "MCTargetDesc/InternalError.h"
+#include "Rules.h"
 #include "llvm/CodeGen/MachineBasicBlock.h"
 #include "llvm/CodeGen/MachineFunction.h"
 #include "llvm/CodeGen/MachineInstrBuilder.h"
@@ -16,12 +17,22 @@ bool @ID@TargetLowering::isLegalAddressingMode(const DataLayout &DL,
                                                Instruction *I) const {
   if (AM.BaseGV || AM.ScalableOffset)
     return false;
+  // A register alone must be legal for every type, whatever the instructions can do.
+  // CodeGenPrepare and LoopStrengthReduce rely on it: they stop at an assertion
+  // otherwise, and without assertions, they can make a wrong program. It is also true:
+  // other instructions can calculate every address into a register.
+  if (AM.BaseOffs == 0 && AM.Scale == (AM.HasBaseReg ? 0 : 1))
+    return true;
   // Without an instruction, the address is for both.
   bool ForLoad = !I || !isa<StoreInst>(I), ForStore = !I || !isa<LoadInst>(I);
   auto IsLegal = [&](unsigned Bytes, uint64_t Start) {
+    int64_t Offset;
+    if (AddOverflow(AM.BaseOffs, int64_t(Start), Offset) ||
+        (testConditions().NoOffsets && Offset != 0))
+      return false;
     auto IsLegalFor = [&](bool IsStore) {
       return processor::isLegalAddress(IsStore, Bytes, AM.HasBaseReg, AM.Scale,
-                                       AM.BaseOffs + int64_t(Start));
+                                       Offset);
     };
     return (!ForLoad || IsLegalFor(false)) && (!ForStore || IsLegalFor(true));
   };
