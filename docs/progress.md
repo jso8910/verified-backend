@@ -39,6 +39,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
   - **The change for Lanai** is merged ([#157](https://github.com/jso8910/verified-backend/pull/157), 1 January 2027, 2:31), with a strict review. Its complete tests passed: 1,454 tests, and the C programs on all eight ISAs.
   - **The first run on Lanai is done** (1 January 2027, 7:06 to 10:15), once, as [the designer ordered](#the-second-run-on-arm-and-the-first-on-lanai). 8 of 13 submissions were accepted, for 0.19% fewer cycles at `-O2`. No rule gave a wrong program, also not in GCC's tests. It was stopped once because of a check without an end, and continued. One choice between two instructions of equal cost is worth about 4%, see Q591. [The results](harnesses.md#the-fifth-real-run-lanai). It is called `first`, and must never be started from the beginning again. Both ordered runs are finished, and no other run is ordered.
   - **After the real runs,** marks of rules in the compiled code, more tests of the prover and a larger search are merged ([#167](https://github.com/jso8910/verified-backend/pull/167), 1 January 2027, 11:34). Measuring where the time of programs goes can continue now.
+  - **Since then also merged:** a limit of 10 minutes for a check of a submission, and a warning that is checked before an agent gets it ([#168](https://github.com/jso8910/verified-backend/pull/168), 11:59). In work on 1 January, 12:00: rules that overwrite an operand count as worse (Q591), operators that read no flag (#163, in review), faster checks of large sets of rules (#166, in review), shorter tests (#165), final rules of optimization runs (Q573 to Q577), and a second small trial with constants (Q588).
   - **Choosing by the cost of whole expressions [is merged](https://github.com/jso8910/verified-backend/pull/144)** (C1, 15:15): the compiler and the work list take the rules that need the fewest cycles together.
   - **The changes after the practice run are merged** ([#142](https://github.com/jso8910/verified-backend/pull/142), 14:35): fewer questions for the orchestrator, shorter answers, and the texts of Q415. Steps of a proof in the optimization harness [are merged](https://github.com/jso8910/verified-backend/pull/141) (13:06), and no prompt offers them yet.
   - **[The protected test](decisions.md#the-isa-that-nobody-used) of the unseen ISA** passes again, also on the server. There, an earlier version had failed at another line once. This was not repeated, and its reason is not known.
@@ -170,9 +171,10 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-- [Q594](questions.md): does an optimization read the logs of all others before it writes its final rules? The merge of the final rules waits for it.
+- [Q596](questions.md): how does `vb breakdown` show the `combine` rules of an optimization? The merge of the final rules waits for it.
+- [Q597](questions.md): does the prover itself forget flags that the next instruction does not read? Nothing waits for it.
 
-Q402 to Q532, Q534 to Q577 and Q579 to Q593 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q595.
+Q402 to Q532, Q534 to Q577 and Q579 to Q595 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q598.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
@@ -1380,6 +1382,9 @@ In the order in which the designer made them, since this work began:
   - Q592 a, and a small trial of c, only as a measurement: [rules for library calls](decisions.md#details-of-the-pass-for-combine-rules)
 - 1 January 2027, recorded at 11:06, passed on by vb-advisor ("sure" to "Should I tell vb-build to go with a for the second part of Q589, so the test allows this one harmless mark?"): [the better check of flags](decisions.md#what-llvm-asks-about-the-processor)
 - 1 January 2027, recorded at 11:32, passed on by vb-advisor ("yes" to "Should I tell vb-build to go with a for Q593, so all three cases count?"): Q593 a, [copies that are always necessary count too](decisions.md#rules-that-change-less)
+- 1 January 2027, recorded at 12:33, passed on by vb-advisor ("yes." to "Should I tell vb-build to go with a for Q594 and c for Q595?"):
+  - Q594 a: [an optimization reads the logs of all others before it writes its final rules](decisions.md#starting-and-continuing-an-optimization)
+  - Q595 c: [the work list compares Rust and the solver directly](decisions.md#more-details-of-the-optimization-harness). The designer sees the numbers first if a list takes more than about 5% longer.
 
 ## 5. Merged pull requests
 
@@ -1510,6 +1515,7 @@ Committed directly to main:
   - **Time on ARM without an LLM:** four submissions at the same time were answered after 7 to 35 s, and completely proved and measured after 32 to 77 s. One of them waited for a reason instead, because a rule costs more, as in the first run. The program needed at most 1.9 GB of memory.
 - 1 January 2027, 2:31: [#157](https://github.com/jso8910/verified-backend/pull/157), `db684ea`. The start of an optimization can search again for a rule that today's prover refuses. Lanai needs this for one rule
 - 1 January 2027, 11:34: [#167](https://github.com/jso8910/verified-backend/pull/167), `4b2af8a`. Four changes together: marks that say which rule wrote an instruction (#160), contradictions of the prover in a selection run (#159), more tests of the prover (#158), and numbers from -31 to 31 in the search (#161). Each had a review. 638 rules were proved again, none is wrong, and 1 has no answer. The complete tests passed (1,477, and 166 of the runner), and `mc` on all eight ISAs, for ARM, RV32IM and OpenRISC on `958124e`, an earlier version with the same generated files.
+- 1 January 2027, 11:59: [#168](https://github.com/jso8910/verified-backend/pull/168), `3f57424`. A check of a submission in the optimization harness ends after 10 minutes (#162, Q579), and in the selection harness the warning that a rule is never used is checked first (#164, Q348, Q384, Q590). Each had a review, and so had the joined version. All tests of `harness`, `server`, `runner` and `cli` passed. Afterwards, only corrections in `harness` and `runner` came, and the tests of these parts passed again. On the busy server, one proof in `--test scripted` first ran out of time and passed alone.
 
 ## 6. Problems
 
