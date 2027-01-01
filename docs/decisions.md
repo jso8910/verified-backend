@@ -473,8 +473,24 @@ Approved on 29 December 2026. [Built](instruction-selection.md#undefined-values)
 - **Calculating a constant again,** instead of storing it on the stack, is a unit of its own beside phase B, and not urgent (29 December 2026). The generator does not tell LLVM today that this is possible.
   - Claude first measures how much it brings on all programs, and tells the designer before building more than a small trial.
   - LLVM may only calculate a constant again if the instructions change nothing else, such as flags.
+  - **The small trial is done, and a second one follows before anything is built** (Q588, options 1a, 2a and 3 yes, 1 January 2027, passed on by vb-advisor). [The numbers of the first](#numbers-of-the-trial-with-constants): no variant was best on all ISAs, because LLVM's pass `Localizer` also puts constants that are loaded from memory into loops.
+    - In the second trial, `Localizer` leaves constants that need a load where they are.
+    - It also measures constants and symbols of two instructions as one pseudo-instruction until registers are chosen, as LLVM does for RISC-V.
+    - Three cases stay out, as in the first trial: ARM's constants that are loaded from memory, calculations that need another register, and frame addresses where the addition changes flags (OpenRISC and toyflags).
+    - What is built is decided after its numbers.
 - **When the project moves to an LLVM version with the operation `FREEZE`,** check whether this is still needed.
 - **Order:** the prover may be merged first, because the mistake is not in the prover and main has it already. The fix comes directly afterwards, before anything but our own agents writes rules.
+### Numbers of the trial with constants
+
+Measured on 1 January 2027 on the server, in the visible half of the benchmark, which is only partly representative. Compared with the compiler without the change, cycles at `-O2` and bytes at `-Os`:
+
+| Variant | RV32IM | ARM | OpenRISC | Lanai |
+|---|---|---|---|---|
+| F: LLVM hears which constants and frame addresses it may calculate again, and which are as cheap as a copy | -0.8%, -2.7% | -2.6%, -3.8% | -0.1%, -0.2% | -1.2%, -3.9% |
+| DA: it hears which it may calculate again, and `Localizer` puts constants beside their uses | -1.9%, -2.7% | 0.0%, -5.2% | -1.2%, -1.9% | -1.2%, -4.4% |
+| DF: F and `Localizer` | -1.7%, -3.0% | -0.4%, -6.4% | -1.0%, -1.5% | -1.3%, -4.2% |
+
+Lanai used the hand-written rules, and the others those of stage 4. On the four toy ISAs, the best of the three saves 0.5% to 1.7% of the cycles. No comparison had a wrong result. `mc` passed on RV32IM and ARM with DF, and did not run on the other six ISAs.
 
 ### One value, one calculation
 
@@ -637,6 +653,8 @@ LLVM asks each backend questions about its processor, for example which addresse
 - **LLVM's pass LoopTermFold is switched on for all ISAs** if the benchmark gets faster on average with it, and on none of the four real ISAs slower (Q557, same day). It removes the counter of a loop and compares with the address of the end instead. Built: with it, the benchmark at `-O2` needs fewer cycles on average on each of the four.
 - **It is not in the version of the first real runs.** It is merged after them.
 - The answers and the pass only choose between equivalent programs, so no proof depends on them. But they change the code of every program.
+- **The better check of flags holds for every operand that has names** (Q589, first part, option a, 1 January 2027, passed on by vb-advisor), and not only for the operators of loads and stores (Q559 c). If the description of an instruction reads no flag with this name, it needs no earlier instruction that sets the flag. An example is Lanai's `SEL` with the condition `t` (always). Nothing is special for one ISA, and every rule still needs its proof. The prover gives a flag that nothing has set any value.
+- **A test may allow exactly one kind of undefined value** (Q589, second part, option a, 1 January 2027, passed on by vb-advisor): the mark `undef` for a flag, in an instruction whose printed operator reads no flag according to the ISA description. Every other `undef` still fails, also this one in an instruction that adds with carry. Two deliberate mistakes must show this.
 
 ### LLVM's other steps
 
@@ -747,6 +765,13 @@ Decided on 29 December 2026. Built in [#50](https://github.com/jso8910/verified-
 - **After pseudo-instructions are expanded,** the code keeps its own check that a rule changes no flag in use (`keepsOthers`), whatever the order is.
 - **A delay slot does not count** in the cost of a rule with a jump, because nobody knows yet whether it gets a useful instruction.
 - **Factors of ARM's multiplications:** the real size counts only for numbers that the rule itself has. A constant of the program, such as `#c`, counts with the average, because the order is fixed when the compiler is generated.
+
+**A rule that overwrites one of its operands is worse** (Q591, option a for both parts, 1 January 2027, passed on by vb-advisor). Not built yet.
+
+- **The number of operands that a rule overwrites counts directly after the cycles,** before the additional registers. If the program still needs the operand, LLVM has to copy it, and a copy costs a cycle. An additional register often costs nothing. The compiler, the search and the comparison of costs share this order.
+- **The reason:** Lanai's `SEL` and its conditional addition cost the same in every number, and the search took the addition, which overwrites an operand. This cost [about 4% of the cycles](harnesses.md#the-fifth-real-run-lanai).
+- **The search runs again for Lanai and ARM,** once each and without an LLM, after this change is reviewed and merged, only for the operations that have such rules. Every new rule is proved as always. After a measurement, they become the start of later runs. The designer also [allowed this in the coordinator's chat](progress.md#the-new-search-on-lanai-and-arm).
+- The finished runs keep their rules and results, and the documents say which order they had.
 
 - If the search of phase B finds a rule that writes flags, it also looks for one of the same cost that does not.
 - Rules that write flags stay allowed.
@@ -1192,6 +1217,8 @@ Decided on 30 December 2026, passed on by vb-advisor (Q358 to Q365), and on 31 D
     - **Constants and casts between pointer and number do not count for the limit of 4 operations** (Q541, option a, 31 December 2026, passed on by vb-advisor), when the compiler chooses instructions and when it compares costs. The second review found that a constant below the limit counted as needed in a register, so a step could still make a long chain slower. `scripts/compare-costs.sh` and `mc` run again for this change.
   - **It knows that LLVM uses equal operations again** (Q525, option a, 31 December 2026, passed on by vb-advisor): if a new operation or constant is equal to one in the same block, LLVM takes the old one, and the comparison counts it so. So it compares the real costs.
 - **A rule for an operation that an earlier pass has already turned into a library call** has no effect in this part of the work, such as one for `x * 5` on an ISA without a multiplication. The tool says so, and the documents name it (Q362).
+  - **The tool warns about this for all kinds of rules** (Q592, option a, 1 January 2027, passed on by vb-advisor), so also for `select` and `rewrite`. It refuses nothing, because a later rule for any registers makes them useful. Not built yet.
+  - **A small trial measures** what it brings if multiplications by a constant reach the rules when one fits (same day). Nothing of this is built for good before the designer has seen the numbers.
 - **An operation without a selection rule:** `vb generate` refuses a `combine` rule that makes one, and the pass makes no step to an expression whose cost it does not know (Q363).
   - **It also makes no step from an expression without a known cost** (Q515, option a, 31 December 2026, passed on by vb-advisor). In the harness, such a rule waits, and the answer says which side has no cost. So a missing selection rule stays visible.
 - **The order:** first LLVM's own rules, then ours: the one with the cheapest result, then the order of the file. The random tests ignore costs, up to a small number of steps for each function, so that they try all rules (Q364). Chosen by Claude on 31 December 2026: each function gets at most 8 random steps, and each rule at most one of them. With the 5 seeds of the short test, 4 random steps or more applied 11 of the 15 rules that toyshort had then (2 steps: 8, none: 2). The other 4 rules fitted in no program of `tests/c`. The time does not depend on the number: 42 to 58 seconds. 8 leaves room for files with more rules, and does not reach the limit of steps, also in the smallest functions. After them, or if no other rule fits, the usual steps with costs follow. `growing` and `against_llvm`, two right rules for tests that circle with rules of LLVM's, are not in the mixes. Rules of an ISA's file are never left out.
@@ -1378,6 +1405,13 @@ Decided on 29 December 2026, with approval of [the design of both harnesses](har
   - **The details** (Q428 to Q432, 31 December 2026, passed on by vb-advisor):
     - **The time of a pattern** is the cycles that are spent now at places where the pattern fits: those of the instructions that calculate its operations (Q428, 31 December 2026). This is the most that a new rule could save. If a part is also needed elsewhere, the answer names that part separately.
     - **A rule that occurs in only one or two groups** is shown with its share and the number of groups, like the others (Q429, 31 December 2026). The small number is a warning that it may fit only one program.
+    - **More details** (Q582 to Q587, 1 January 2027, passed on by vb-advisor):
+      - **The second number of a `combine` rule** is "not known" at first (Q582, option a). The third piece of this work adds it.
+      - **The shares are measured in the background** after each accepted change, and only while no submission waits (Q583, option a). Until then, agents see the old numbers and how many accepted changes are newer.
+      - **Agents see them in a new tool,** with the largest share first, and as a field in `list_rules` (Q584, option a).
+      - **A pattern is compared with the form just before instructions are chosen** (Q585, option a). If LLVM or a `combine` rule has replaced it before, its share is 0%, and the answer says that this can be the reason.
+      - A rule "occurs in a group" if at least one of its instructions ran there. A pattern can have at most 4 levels. An agent may also ask about patterns outside its area. The line for copies, spills and the stack pointer also has the registers that a function saves at its start, copies because an instruction needs the same register twice, and the code of long jumps (Q586, yes to all four).
+      - **The second number of a rewrite** has only the instructions that do at least one operation of its result, and the copies they need (Q587, option a). An instruction that does such an operation and something else together counts too.
     - **Shares are put together as in the mean that decides about a change** (Q430, 31 December 2026): first in each program, then the average of each group, then of all groups, at `-O2`.
     - **The rule that wrote an instruction gets its cycles** (Q431, 31 December 2026), so that all shares add up to 100%. A rewrite gets a second number beside it: the cycles of what came from it. One line has the part for copies, spills and the stack pointer. Another one has what belongs to no rule, such as jumps, calls and returns.
     - **Agents see the shares of all accepted rules,** also those of other agents (Q432, 31 December 2026), because the shares describe the current compiler, and not what somebody tried.
@@ -1479,6 +1513,7 @@ Decided on 29 December 2026. Not built.
     - **`run` also refuses what the specification leaves out** (30 December 2026, Q259, passed on by vb-advisor): an instruction with an effect that is not described (`undescribed_effect`), and one that loses an access to memory with the given registers (`find_lost_access`), such as RISC-V's `lw` into `x0`. The answer says what is not described.
 - **If the solver never says whether a rule may move the stack pointer,** a run that continues stops only if an entry of the work list depends on the answer (30 December 2026, Q198, passed on by vb-advisor). The log says "timed out", and not "proved no". This changes Q184 for all other rules. Built.
 - **An agent never sees how long a proof took, or which way proved it** (30 December 2026, Q215, passed on by vb-advisor). Only the log has the method and both times. In the designer's words: "just make sure that log isn't accessible so it can't see the time". So no tool, answer or prompt may show an agent the log or the time of a proof, and a test checks the answers. Built.
+- **The LLVM build of `vb mcp selection` is deleted at its end** (chosen by Claude, 31 December 2026, in the daily list of 1 January 2027).
 
 ### The search inside a run
 
@@ -1616,6 +1651,7 @@ Decided on 30 December 2026, passed on by vb-advisor (Q294). [Built](harnesses.m
 - **Accepted rules for each million tokens** counts single rules and weighted tokens.
 - **Hidden programs:** a text of an agent that names any program or suite of the benchmark is left out, with its line in the log instead, because nobody may know which programs are hidden. Harmless texts are left out too, because some names are normal words. How many that is in a large run is not known.
 - **How the last run shows the hidden half and the unseen ISA** is decided when that run is prepared.
+- **An uncertain number of tokens names at most 10 reasons,** then "N more messages like these". If the exact number never arrives, the estimate counts (chosen by Claude, 31 December 2026, in the daily list of 1 January 2027).
 
 ### Facts and the proof helper
 
@@ -1956,6 +1992,28 @@ Decided on 31 December 2026, in the morning, passed on by vb-advisor. Nothing he
   - Waiting times leave out the time while the program was stopped, so that they show only what agents waited for the tool or the orchestrator.
   - A submission that a later agent continues counts for that agent. The report also names the agent who had the idea.
   - Edits that were allowed only because another rule needed them are counted only for accepted submissions.
+- **Small details** (chosen by Claude, 31 December 2026, in the daily list of 1 January 2027):
+  - `overview` names the new rules of each submission, and says `without a group` for those that have none.
+  - Several unread reports of one agent give one line of news, and so do the answers to one submission. The orchestrator's own reports give none.
+  - If the first rule of a question falls away, the question gets the next number, and the orchestrator hears of it again. After "yes" and then "no" to removing a rule, replacing it is asked again.
+  - The option `--open-questions` sets the limit for open questions, usually 5. The kind of report about areas is called `areas`.
+  - `list_rules` shows what both sides of a `combine` rule cost. It calculates for at most 10 seconds per answer and then says `not calculated yet`, and the next call goes on. It shows at most 4 kinds of constants for which the rule is not cheaper, and at most 4 others.
+  - In `find_instructions`, the field `conditions` names the conditions of an instruction. It writes names as a range only if there are three or more.
+  - `start_agent` refuses every other limit of tokens than the normal one, also a higher one.
+  - As long as proofs in steps are switched off, their arguments are also missing in the descriptions of the tools.
+  - The log line of a submission can name the rules that were needed.
+  - If nobody knows what a rule costs without another rule, it is not known whether it needs that rule.
+  - Comparing the costs of waiting submissions again has no limit. This is a known gap.
+- **A whole check has a limit of 10 minutes, as a setting** (Q579, option a, 1 January 2027, passed on by vb-advisor), for all later runs. Then the submission is refused, and its agent hears that the check took too long, and that fewer rules or fewer different conditions on constants can help. Nothing is accepted without a complete check.
+  - It holds for the steps that look at all rules: the work list, the search for rewrites that lead back to each other, and the comparison of costs. Random tests and proofs have limits of their own.
+  - A calculation that was given up goes on and keeps one processor busy. With the fourth one, the run stops and can be continued.
+  - If a submission already waits because of its costs and a later check of it takes too long, it goes on waiting.
+  - The designer knows that it would have refused two slow submissions in the second run on ARM, which were right.
+  - It was built before the answer, and the run on Lanai went on with it ([Q550 a](#small-details-that-the-coordinator-may-settle)). No result depends on it: it refused nothing there.
+- **The work list may skip a question to the solver if the answer follows from an earlier one** (Q580, option a, 1 January 2027, passed on by vb-advisor). It remembers what is decided for a group of constants, and this still holds for a smaller group. A test asks the solver anyway and compares, for the hand-written rules of all public ISAs and for random rules. The review is strict. In rare cases, rules are accepted that were refused before, because such a repeated question could run out of time. Not built yet.
+- **`compile` shows cycles in both harnesses,** with one tool and one text (Q581, option a, 1 January 2027, passed on by vb-advisor). The answer gets the field `cycles`, which is empty if the program was stopped at its limit. Not built yet.
+- **The checks of the warning "it is never used" have a limit for each answer** (Q590, option b, 1 January 2027, passed on by vb-advisor): after 30 seconds, no further check starts, and the other new warnings come without one. They can be wrong, but `remove_rule` still checks every removal. The 30 seconds are a setting. This adds to Q384. Measured before: one check takes 0.3 to 1.3 seconds on RV32IM, OpenRISC and Lanai, and 5.6 to 11.6 on ARM. Of the warnings with the rules of stage 4, 14 of 106 on RV32IM were wrong, 11 of 83 on OpenRISC, 7 of 89 on Lanai and 2 of 189 on ARM.
+- **The half sentence "unless the effect says what happens otherwise" stays** in the explanation of `find_instructions` (Q571, option a, 1 January 2027, passed on by vb-advisor). Both runs of 1 January had it.
 
 ### Starting and continuing an optimization
 
@@ -1975,6 +2033,17 @@ Decided on 31 December 2026, in the morning, passed on by vb-advisor. [Built](ha
     - This holds only for answers of a prover with another version than the one that refused the rule. It holds in this optimization, if it is continued, and if a later start reads its log. An agent that tries the rule hears "wrong" with the reason.
     - The log of the run stays as it is. The log of the optimization says which old "proved" does not count, with the rule, both versions of the prover and the reason.
     - If today's prover contradicts itself about this rule, the run still ends. Nothing changes for all other rules and for the stack pointer.
+- Small details of `--search-again` (chosen by Claude, 1 January 2027): only "wrong" counts as a refusal. Every "proved" about the rule in the log must come from another version of the tool, and a log without a version stops the start. With `--continue`, the same rule is accepted and another one is an error.
+- `--continue` also refuses if the log of the run with the first rules cannot be read (chosen by Claude, 31 December 2026, in the daily list of 1 January 2027).
+- **If the prover contradicts itself about the new rule of `--search-again`,** the log of the run gets the contradiction, and nobody can start from this run any more (Q572, option a, 1 January 2027, passed on by vb-advisor). This is the strictest option.
+
+**The final rules of an optimization** (Q573 to Q577, option a for all, 1 January 2027, passed on by vb-advisor). Not built yet.
+
+- **The files go to `rules/ISA/RUN.NAME/`,** such as `rules/arm7tdmi/stage4-arm7tdmi.second/` (Q573). The name of a run cannot have a point.
+- **`vb generate` accepts a file with rules of several parts of one run** (Q574), because an optimization can start from a stopped one. It still refuses rules of two runs and hand-written ones. `vb breakdown` compares the parts with the logs, and without this check no result is final.
+- **An optimization is finished if its work ends without a stop by the budget** (Q575). If the budget is used up, it writes its proved rules too, but stays open.
+- **A new command `vb final-rules RUN/NAME` writes the files of those that have already ended** (Q576). It proves all rules again with today's prover and uses no LLM. It works also after a change of the compiler or the simulator, because it measures nothing. After Ctrl-C or an error it refuses. If today's prover refuses an old rule, the log of the run says so for good, so the coordinator tries it on a copy first.
+- **If a rule is contradicted later,** the line in `ISA.proofs` is replaced at once in the files of all optimizations of this run that have the rule (Q577), as for the run itself (Q317).
 
 ### The message board
 
@@ -2104,6 +2173,7 @@ After each run on a real ISA, the visible benchmark programs are compiled in fou
 - **No agent of a run sees these numbers,** also not in prompts or in answers of tools. They are for the analysis afterwards.
 - As for all numbers of the benchmark, those who develop the tool look at means ([which programs they may measure](#test-programs)).
 - [The comparison with GCC on the unseen ISA](#compared-with-gcc) stays as decided.
+- Small details (chosen by Claude, 31 December 2026, in the daily list of 1 January 2027): `vb compare-compilers` has no option `--clang`. If our own compiler reaches the limit of time, the comparison stops. `mc` tests programs without a frame pointer only at `-O2` and `-Os`.
 
 ### More programs for the benchmark
 
