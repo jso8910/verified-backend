@@ -266,7 +266,7 @@ impl ProofFile {
     }
 
     /// The entry of exactly this rule, whatever its answer is.
-    fn entry(&self, model: &TargetModel, rule: &Rule) -> Result<Option<&Entry>, String> {
+    pub fn entry(&self, model: &TargetModel, rule: &Rule) -> Result<Option<&Entry>, String> {
         let mut entries = self.entries.iter();
         let Some(entry) = entries.find(|entry| entry.name == rule.name) else {
             return Ok(None);

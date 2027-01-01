@@ -1107,6 +1107,7 @@ mod tests {
                 name: job.name,
                 hand_written: None,
                 may_show: &|_| true,
+                origins: &breakdown::Origins::Same,
             };
             let lines = harness::log::parse(&log).unwrap();
             let Event::Runner(RunnerEvent::Stopped { reason }) = &lines.last().unwrap().event

@@ -24,8 +24,7 @@ pub fn usage() -> String {
     )
 }
 
-/// In git, so these commands belong in the main folder of the repository.
-pub const RULES: &str = "rules";
+pub use cli::breakdown::RULES;
 
 /// See [`proofs_at_once`].
 pub const PROOFS_AT_ONCE: &str =

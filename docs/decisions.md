@@ -175,11 +175,18 @@ Decided on 29 December 2026:
 
 **Hand-written rules are never used for a real backend.** They may only test the tool, be compared with the results after a run, and show the format in a prompt for another ISA.
 - **A file of rules comes from one run at most** (30 December 2026, Q221, passed on by vb-advisor). If the origins name more than one run, that is an error that names both, wherever rules of a run are written or used, also with `--allow-hand-written`. `search` and `llm` of the same run may be together. [Built](prover.md#stored-proofs) for files with proofs.
-- **If the origin of a rule does not match the log of its run, that is an error, and the result of the run does not count** (30 December 2026, Q220, passed on by vb-advisor). The evaluation of a run checks it. The reason: `vb generate` tells hand-written rules apart only by this word, so a wrong word could bring one into a real backend. Not built.
+- **If the origin of a rule does not match the log of its run, that is an error, and the result of the run does not count** (30 December 2026, Q220, passed on by vb-advisor). The evaluation of a run checks it. The reason: `vb generate` tells hand-written rules apart only by this word, so a wrong word could bring one into a real backend. [Built](harnesses.md#the-breakdown-of-a-run) in `vb breakdown`, for selection runs. Optimization runs write no final rules into `rules/` yet, so nothing is compared for them.
   - **What if the origins cannot be compared, or only in part?** (Q567, option a for all three, 31 December 2026, passed on by vb-advisor) As long as they are not checked, the result does not count as final, and the message says so.
     - If the run has finished but its files are not there, `vb breakdown` shows everything, says at the top that the origins were not checked and why, and ends with an error code.
     - If the run has not finished, the files are compared with the log up to the point where they were written last. Without such a point, there is nothing to compare, and that is no error.
     - Only the rules and their origins are compared. So a later `vb prove` is no error, and a changed rule is one.
+  - **It looks for the files in `rules/` of the current folder,** as `vb run` writes them, or in the folder of `--rules FOLDER` (chosen by Claude, 31 December 2026).
+  - **If everything matches, `vb breakdown` says so in one line:** "The origins were compared with the log" (chosen by Claude, 31 December 2026).
+  - **Four cases that this did not name** (Q568, option a for all four, 31 December 2026, passed on by vb-advisor). Built.
+    - Another order of the same rules is an error, like a changed rule, because [the order of the file](#rules-that-change-less) can decide which rule the compiler takes.
+    - An optimization run writes no rule files yet, so nothing can be compared. The output says so at the top, and that the result does not count as final. This is no error code.
+    - If there are files, but the run has not finished and its log has no line about writing them, the output says so at the top and ends with an error code.
+    - The same holds if a run has not finished, its log says that it wrote files, and they are missing.
 
 ### A wrong combining rule in LLVM
 

@@ -91,7 +91,7 @@ The most important rules in short. Each link has the designer's own words.
 | [Full cargo-mutants run](decisions.md#one-full-run) | Its important part [before the runs whose results count in the end](decisions.md#order-of-the-work-and-long-tests) | Runs in parts since 29 December 2026. The rest starts after the joint version |
 | [Independent check of the specifications](decisions.md#independent-checks-of-the-isa-specifications) | For Lanai before the first full run on it | RV32IM and ARM are merged, [isa-spec #18](https://github.com/jso8910/isa-spec/pull/18). For Lanai, the programs from Google's backend work, [#34](https://github.com/jso8910/verified-backend/pull/34) is merged. Another model compared the other 154 forms with the manual, and found no new mistake. **Done.** |
 | [The fact about division](decisions.md#a-fact-about-division), [#35](https://github.com/jso8910/verified-backend/pull/35), and then [whole numbers after a timeout](decisions.md#proof-timeouts-) | Any time. The search (B3) profits from it | **Both are merged,** [#49](https://github.com/jso8910/verified-backend/pull/49). `remu` and `rems` are proved. The harness does not log the method yet (Q215) |
-| [A faster simulator](decisions.md#order-of-the-work-and-long-tests): measure, then propose | Before B6 | Measured, and tried on the branch `sim-trial`. Decided. Part A is [merged](https://github.com/jso8910/verified-backend/pull/42), part B is being built |
+| [A faster simulator](decisions.md#order-of-the-work-and-long-tests): measure, then propose | Before B6 | Measured, and tried on the branch `sim-trial`. Decided. Part A is [merged](https://github.com/jso8910/verified-backend/pull/42), and so is [part B](https://github.com/jso8910/verified-backend/pull/124) |
 | [Calculating constants again](decisions.md#undefined-values) instead of storing them on the stack: measure with a small trial, then tell the designer | Any time, not urgent | Not started, waits for a free place |
 | [Empty inline assembly](decisions.md#empty-inline-assembly) | Any time | Not started |
 | [Calculations with vectors](decisions.md#calculations-with-vectors) | Any time after 10 | Not started |
@@ -166,7 +166,7 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 
 No question is open.
 
-Q402 to Q532 and Q534 to Q567 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it ([section 4](#4-decisions)). The next question is Q568.
+Q402 to Q532 and Q534 to Q568 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it ([section 4](#4-decisions)). The next question is Q569.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
@@ -1321,6 +1321,9 @@ In the order in which the designer made them, since this work began:
   - Q565 a: [the faster check for a warning](decisions.md#choosing-by-the-cost-of-whole-expressions)
   - Q566 1a, 2a and 3a, with two conditions and two changes of prompts: [a second run on ARM](decisions.md#more-details-of-the-optimization-harness), which is not started yet
   - Q567 a for all three, with the addition that an unchecked result does not count as final: [the origin of rules](decisions.md#a-run-uses-only-its-own-rules)
+- 31 December 2026, recorded at 23:14, passed on by vb-advisor ("sounds good" to "Should I tell vb-build to go with both?"):
+  - Q568 a for all four: [the origin of rules](decisions.md#a-run-uses-only-its-own-rules)
+  - Q564, point 6, is now b: [no merging of globals with `-fdata-sections`](decisions.md#llvms-other-steps)
 
 ## 5. Merged pull requests
 

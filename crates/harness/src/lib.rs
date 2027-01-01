@@ -34,6 +34,7 @@ mod instructions;
 pub mod log;
 mod measuring;
 mod optimization;
+mod origins;
 mod proved;
 mod review;
 mod run;
@@ -61,8 +62,9 @@ pub use optimization::{
     Idea, Job, Leading, News, OldRuleChange, OpenQuestion, Optimization, Options, Subject, Wanted,
     Worker, folder_in, lines_in,
 };
+pub use origins::origin_mismatches;
 pub use proved::{Change, Logged, NotProved, rules_after};
 pub use review::{missing, work_list};
 pub use run::{CheckedRules, Run, SearchSummary};
-pub use shared::{LargerRules, Settings, default_folder, log_of};
+pub use shared::{LargerRules, Settings, default_folder, files_of, log_of, proofs_in};
 pub use texts::{fill_in, section};

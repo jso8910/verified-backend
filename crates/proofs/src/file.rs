@@ -137,6 +137,17 @@ pub enum Origin {
     Llm(String),
 }
 
+/// The word of the file.
+impl Display for Origin {
+    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
+        match self {
+            Self::HandWritten => write!(f, "hand-written"),
+            Self::Search(run) => write!(f, "search:{run}"),
+            Self::Llm(run) => write!(f, "llm:{run}"),
+        }
+    }
+}
+
 impl Origin {
     fn run(&self) -> Option<&str> {
         match self {
@@ -374,11 +385,7 @@ impl Display for ProofFile {
             if entry.contradicted {
                 write!(f, " {CONTRADICTED}")?;
             }
-            match &entry.origin {
-                Origin::HandWritten => writeln!(f, " hand-written")?,
-                Origin::Search(run) => writeln!(f, " search:{run}")?,
-                Origin::Llm(run) => writeln!(f, " llm:{run}")?,
-            }
+            writeln!(f, " {}", entry.origin)?;
             if let Some(steps) = &entry.steps {
                 write!(f, "{steps}")?;
             }
