@@ -173,9 +173,9 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-[Q637](questions.md#q637-may-a-rule-with-several-instructions-count-as-a-replacement) is open: the tool refuses to replace a rule by one with several instructions if no program notices it. [The one measurement of the nine runs on the hidden half](decisions.md#test-programs) waits for the designer's own message after the ninth run.
+[Q640](questions.md#q640-does-q637-also-hold-for-vb-better-rules) is open: whether Q637 also holds for `vb better-rules`. [Q641](questions.md#q641-a-correction-to-q637-because-one-reason-in-it-was-wrong) is open too: Q637 needs one more condition, because one reason in it was wrong. [The one measurement of the nine runs on the hidden half](decisions.md#test-programs) waits for the designer's own message after the ninth run.
 
-Q402 to Q532, Q534 to Q577 and Q579 to Q636 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q638.
+Q402 to Q532, Q534 to Q577 and Q579 to Q639 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q642.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
@@ -1425,6 +1425,9 @@ In the order in which the designer made them, since this work began:
 - 1 January 2027, recorded at 16:29, passed on by vb-advisor ("all good" to "Should I tell vb-build to build the simpler version for the hidden half without opening the secret file, and to go with a for Q636?"):
   - Q631 to Q635: [the command](decisions.md#test-programs) takes the hidden groups from the public lists and never opens the secret file. It measures only them (Q631 b). Q633 a, Q635 a. Q632 and Q634 have no purpose any more, and the coordinator starts the command instead of the designer (Q629). Nothing is measured before the designer's own message after the ninth run.
   - Q636 a: a warning after `--continue`
+- 1 January 2027, recorded at 17:48, passed on by vb-advisor ("Qs look good" to "Should I tell vb-build to go with a for Q637, Q638 and all three parts of Q639?"):
+  - Q637 a: [a rule with several instructions can count as a replacement](decisions.md#runs-of-the-optimization-harness)
+  - Q638 a and Q639 1a, 2a, 3a: [how the nine runs are measured on the hidden half](decisions.md#test-programs). This starts nothing: the measurement, and a second one, need the designer's own message in the coordinator's chat.
 
 ## 5. Merged pull requests
 
