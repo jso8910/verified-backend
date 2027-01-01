@@ -270,8 +270,10 @@ pub fn check_kinds(isa: &str, model: &TargetModel, tools: &Tools) {
         assert!(found.iter().any(is_branch), "{name}: {found:?}");
     }
 
-    // Both blocks are longer than the reach, so that LLVM cannot put a short one first.
-    let stores = "store volatile i32 %a, ptr %p\n".repeat(150);
+    // Both blocks are longer than the reach, so that LLVM cannot put a short one first. They
+    // differ, because LLVM would join them.
+    let [stores, others] =
+        ["%a", "%b"].map(|value| format!("store volatile i32 {value}, ptr %p\n").repeat(150));
     let far = format!(
         "define i32 @f(i32 %a, i32 %b, ptr %p) {{
            %c = icmp slt i32 %a, %b
@@ -280,7 +282,7 @@ pub fn check_kinds(isa: &str, model: &TargetModel, tools: &Tools) {
            {stores}
            ret i32 2
          far:
-           {stores}
+           {others}
            ret i32 1
          }}"
     );
