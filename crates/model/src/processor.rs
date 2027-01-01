@@ -206,17 +206,22 @@ impl Processor {
 }
 
 impl Search<'_> {
-    /// `None` for an instruction that goes somewhere else, is not described completely, or
-    /// uses a certain register.
+    /// `None` for an instruction that goes somewhere else, is not described completely,
+    /// uses a certain register, or reads a flag.
     fn usable<'m>(&self, syntax: &ResolvedForm, facts: &'m InstructionModel) -> Option<Usable<'m>> {
         let is_large = |register: &ArchitecturalRegister| register.width != 1;
         let is_unusable = facts.transfer.is_some()
             || facts.reads_pc
             || undescribed_effect(syntax.form).is_some()
+            // Known gap: some instructions read a flag only for some of their operators, such
+            // as Lanai's loads from the sum of two registers. They do not count for the
+            // others either, because the check of rules does not look at the operator: a
+            // rule needs one more instruction that sets the flag. When that check looks at
+            // the operator, this is not needed any more.
             || facts
                 .implicit
                 .iter()
-                .any(|(register, _)| is_large(register));
+                .any(|(register, access)| is_large(register) || access.read);
         if is_unusable {
             return None;
         }
