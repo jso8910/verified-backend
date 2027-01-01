@@ -1,6 +1,9 @@
 //! Which marks the cycles belong to. The marks are written here, so this needs no compiler. Those
 //! of the generated compiler are tested in crates/cli/tests/mc/marks.rs.
-use std::collections::{BTreeMap, HashMap};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 use programs::measure::{Mark, Purpose, Time, Timed};
 use sim::{Exit, Simulator};
@@ -91,7 +94,7 @@ fn time_of(file: &[u8], options: Options) -> Result<Time, String> {
     Time::of(&program, file, &program.run_with(options).unwrap())
 }
 
-fn time(marks: &[(&str, u64)], unmarked: u64) -> Time {
+pub fn time(marks: &[(&str, u64)], unmarked: u64) -> Time {
     let marked: BTreeMap<_, _> = marks
         .iter()
         .map(|(n, c)| (n.parse().unwrap(), *c))
@@ -330,7 +333,8 @@ fn each_program_has_its_time() {
     let (measure, _) = measure.with_file(&results).unwrap();
     let measure = measure.saving_every(Duration::ZERO);
     let mut times = measure
-        .times(&list, &rules, &with_marks)
+        .times(&list, &rules, &with_marks, || false)
+        .unwrap()
         .unwrap()
         .into_iter();
     let mut next = || times.next().unwrap();
@@ -370,7 +374,17 @@ fn each_program_has_its_time() {
         groups: vec![list.groups[0].clone(), list.groups[0].clone()],
         others: vec![],
     };
-    assert!(measure.times(&twice, &rules, &with_marks).is_err());
+    let times = measure.times(&twice, &rules, &with_marks, || false);
+    assert!(times.is_err());
+
+    // Whoever stops it gets no part of the numbers, also if only the last program is missing.
+    let asked = AtomicUsize::new(0);
+    for enough in [0, 1, 5] {
+        asked.store(0, Ordering::Relaxed);
+        let is_stopped = || asked.fetch_add(1, Ordering::Relaxed) >= enough;
+        let times = measure.times(&list, &rules, &with_marks, is_stopped);
+        assert_eq!(times, Ok(None));
+    }
 }
 
 /// Everything that is loaded counts, also if this run does not need it.
@@ -393,9 +407,10 @@ fn marks_that_change_the_program_are_errors() {
     };
     let times = |file: Vec<u8>, marks: &[_]| {
         let [rules, with_marks] = sets(&place, &[("p", squares(), marked(file, marks))]);
-        with(|measure| measure.times(&list, &rules, &with_marks))
+        with(|measure| measure.times(&list, &rules, &with_marks, || false))
     };
-    assert!(times(squares(), &[(0, "a")]).unwrap()[0].time.is_ok());
+    let good = times(squares(), &[(0, "a")]).unwrap().unwrap();
+    assert!(good[0].time.is_ok());
     for (what, at, word) in changes {
         let mut file = squares();
         assert_ne!(file[at..][..4], word.to_le_bytes(), "{what}");

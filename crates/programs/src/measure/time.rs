@@ -55,6 +55,14 @@ impl Time {
         self.sums(|mark| mark.rewrites.iter().map(String::as_str))
     }
 
+    /// The cycles of the instructions with any purpose. Each counts once, and they are also those
+    /// of a rule.
+    pub fn with_purpose(&self) -> u64 {
+        let marked = self.marked.iter();
+        let marked = marked.filter(|(mark, _)| !mark.purposes.is_empty());
+        marked.map(|(_, cycles)| cycles).sum()
+    }
+
     fn sums<'a, N: IntoIterator<Item = &'a str>>(
         &'a self,
         names: impl Fn(&'a Mark) -> N,
@@ -125,13 +133,22 @@ impl Measure<'_> {
     /// marks. They need two folders, as always. Only the marked files run. Nothing is stored,
     /// also not in the file of [`Self::with_file`].
     ///
+    /// None if `is_stopped` said so before the end. It is asked again and again, by several
+    /// threads. What runs then still ends: one file of Clang or one program for each thread.
+    ///
     /// Fails if a mark is wrong or changes a program: that is a mistake of the compiler, and
     /// then no number is right. Fails as [`Self::measure`] does too.
-    pub fn times(&self, list: &List, rules: &Rules, marked: &Rules) -> Result<Vec<Timed>, String> {
+    pub fn times(
+        &self,
+        list: &List,
+        rules: &Rules,
+        marked: &Rules,
+        is_stopped: impl Fn() -> bool + Sync,
+    ) -> Result<Option<Vec<Timed>>, String> {
         let programs: Vec<_> = list.programs()?.into_iter().enumerate().collect();
         let timed = in_parallel(&programs, |&(index, (group, program))| {
-            let time = self.time(program, index, rules, marked)?;
-            Ok(Timed { group, time })
+            let time = self.time(program, index, [rules, marked], &is_stopped)?;
+            Ok(time.map(|time| Timed { group, time }))
         });
         timed.into_iter().collect()
     }
@@ -140,28 +157,39 @@ impl Measure<'_> {
         &self,
         program: &list::Program,
         index: usize,
-        rules: &Rules,
-        marked: &Rules,
-    ) -> Result<Result<Time, Failure>, String> {
+        sets: [&Rules; 2],
+        is_stopped: &impl Fn() -> bool,
+    ) -> Result<Option<Result<Time, Failure>>, String> {
         let level = LEVELS[0];
-        let file_of = |rules| built(program, index, level, rules).map(|(_, _, file)| file);
-        let files = file_of(rules).and_then(|normal| Ok((normal, file_of(marked)?)));
-        let (normal, file) = match files {
-            Ok(files) => files,
-            Err(failure) => return Ok(Err(failure.of(program, level))),
-        };
+        let mut files = vec![];
+        for rules in sets {
+            if is_stopped() {
+                return Ok(None);
+            }
+            match built(program, index, level, rules) {
+                Ok((_, _, file)) => files.push(file),
+                Err(failure) => return Ok(Some(Err(failure.of(program, level)))),
+            }
+        }
+        let [normal, file] = files.try_into().expect("there is one for each set");
         let wrong = |error| format!("{} at {level}: {error}", program.name);
         // Before the run, which could fail because of the difference.
         if !loads_the_same(&normal, &file).map_err(wrong)? {
             return Err(wrong("the marks change the program".to_owned()));
+        }
+        if is_stopped() {
+            return Ok(None);
         }
         let options = Options {
             records_executed: true,
             ..program.options
         };
         match self.checked(&file, options, Some(&program.expected)) {
-            Ok((loaded, exit)) => Time::of(&loaded, &file, &exit).map(Ok).map_err(wrong),
-            Err(failure) => Ok(Err(failure.of(program, level))),
+            Ok((loaded, exit)) => {
+                let time = Time::of(&loaded, &file, &exit).map_err(wrong)?;
+                Ok(Some(Ok(time)))
+            }
+            Err(failure) => Ok(Some(Err(failure.of(program, level)))),
         }
     }
 }
