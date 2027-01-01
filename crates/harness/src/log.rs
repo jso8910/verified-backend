@@ -231,7 +231,9 @@ pub struct StartRule {
 }
 
 /// The one rule of a run that another version of the prover refuses, and the rule that a
-/// search without an LLM found for the same pattern. The log of the run does not change.
+/// search without an LLM found for the same pattern. The log of the run does not change, but
+/// what it says about the old rule counts less here, see
+/// [`crate::answers::Answers::without_refused`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchedAgain {
     /// Whose start did this. It is not the one with this log if that started from another one.
@@ -240,7 +242,8 @@ pub struct SearchedAgain {
     pub old: StartRule,
     /// An example for which the old rule is wrong, from the prover.
     pub reason: String,
-    /// What proved the old rule, and what refuses it.
+    /// What proved the old rule last, and what refuses it. No "proved" of the run about the old
+    /// rule counts any more, except one from `prover`.
     pub old_prover: Versions,
     pub prover: Versions,
     pub new_name: String,

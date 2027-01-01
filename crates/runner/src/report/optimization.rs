@@ -658,7 +658,9 @@ impl<'a> OptimizationReport<'a> {
         if let Some(again) = &self.start.searched_again {
             writeln!(
                 f,
-                "{}. The reason: {}. The old rule was proved with {}, and is refused with {}.",
+                "{}. The reason: {}. The old rule was proved with {}, and is refused with {}. A \
+                 \"proved\" in the log of the run from another version than the second one does \
+                 not count for the old rule.",
                 again.summary(run),
                 again.reason,
                 again.old_prover,

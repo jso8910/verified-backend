@@ -559,6 +559,7 @@ fn a_rule_that_was_searched_again_is_named() {
              `search:run/first`. The reason: it is wrong for 5. The old rule was proved with",
             "before",
             "and is refused with",
+            "does not count for the old rule.",
         ],
     );
 }

@@ -596,6 +596,10 @@ The log and all other files are in the folder `NAME`, inside the folder of `RUN`
 
 The first line of the log has both rules, the reason and both versions. The start, the report and `vb breakdown` say that one rule was replaced. The origin of the new rule is `search:RUN/NAME`. The files of `RUN` stay as they are, so each new start from `RUN` needs the option. `--continue` takes the rule from the log and never searches: it accepts the same name or no option. `--from` takes the rule too, but not together with the option.
 
+**If an agent submits the old rule again,** it hears that the rule is wrong, as for any other rule (Q570). For this optimization, its `--continue` and each later start that reads its log, a "proved" in the log of `RUN` does not count if it is about exactly the old rule, under any name, and from another version of the prover than the one that refused the rule. Everything else still ends the work as a contradiction: a "proved" of the same version or without a version, one in the log of an optimization, another rule, and an answer about the stack pointer. `Answers::without_refused` in `crates/harness/src/answers.rs` decides this.
+
+**A start without the option marks `RUN` as contradicted, and nobody can start from it again,** also not with the option. So the option must be there at the first try.
+
 **Known gap:** the new rule can work for fewer constants than the old one. The start only notices this if a required entry is open or a program fails.
 
 **A contradiction about a rule of `RUN`** ([decided](decisions.md#stored-proofs), Q317) goes into three files, whether `--from`, `--continue` or an agent's work finds it: the log of the optimization, which stops for everybody, the log of `RUN`, and its `ISA.proofs`. An earlier optimization that the rule is from hears of it too. `Place::tell` in `crates/harness/src/optimization.rs` does this for all of them.

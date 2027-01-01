@@ -892,6 +892,13 @@ impl Place {
             };
             add_new(&mut all, &contradictions_in(&lines));
             let known = all.len();
+            let first = match lines.first().map(|line| &line.event) {
+                Some(Event::Optimizes(first)) => Some(first),
+                _ => None,
+            };
+            let again = first.and_then(|first| first.searched_again.as_ref());
+            let fewer = again.map(|again| answers.without_refused(model, again));
+            let answers = fewer.as_ref().unwrap_or(answers);
             add_new(
                 &mut all,
                 &answers.contradictions(model, &answers.read_another(model, &lines)),
@@ -900,10 +907,7 @@ impl Place {
                 let own = origins.entry(name.clone()).or_default();
                 own.extend_from_slice(&all[known..]);
             }
-            let first = match lines.first().map(|line| &line.event) {
-                Some(Event::Optimizes(first)) => &first.rules[..],
-                _ => &[],
-            };
+            let first = first.map_or(&[][..], |first| &first.rules);
             for why in &all {
                 let same = without_name(model, &why.rule);
                 if let Err(error) = &same {
@@ -969,8 +973,9 @@ impl Place {
         told
     }
 
-    /// What new answers of this optimization are also compared with. `known` are those that
-    /// [`Self::tell`] has read, and count only if the log is still the same.
+    /// What new answers of this optimization are also compared with, if its start has replaced
+    /// no rule: see [`Answers::without_refused`]. `known` are those that [`Self::tell`] has
+    /// read, and count only if the log is still the same.
     fn answers_of_run(
         &self,
         model: &TargetModel,
@@ -1455,6 +1460,7 @@ impl<'m> Optimization<'m> {
         let of_run = base.place(name).answers_of_run(model, told.answers)?;
         let mut measuring = None;
         let mut notes = vec![];
+        let mut again = None;
         let begin = |cases: &Arc<KnownCases<'m>>| {
             let (mut first, rules) = start_from(cases, name, base, &settings, &options, &of_run)?;
             if let Some(chosen) = &options.measuring {
@@ -1464,9 +1470,16 @@ impl<'m> Optimization<'m> {
                     first.numbers = numbers;
                 }
             }
+            if let Event::Optimizes(first) = &first {
+                again.clone_from(&first.searched_again);
+            }
             Ok((first, rules))
         };
         let mut opened = Self::open_with(model, folder.clone(), name, settings.clone(), begin)?;
+        let of_run = match &again {
+            Some(again) => of_run.without_refused(model, again),
+            None => of_run,
+        };
         // No agent has asked anything yet.
         opened.locked()?.answers.extend(of_run);
         opened.harness.options = Some(options);
@@ -1500,7 +1513,11 @@ impl<'m> Optimization<'m> {
             let start = may_continue(lines, isa, (run, name), &options)?;
             check_origins(model, runs, run, &start.rules)?;
             readable(model, lines)?;
-            place.answers_of_run(model, told.answers)
+            let of_run = place.answers_of_run(model, told.answers)?;
+            Ok(match &start.searched_again {
+                Some(again) => of_run.without_refused(model, again),
+                None => of_run,
+            })
         };
         let tell = |new: &[Contradiction]| place.tell(model, &[name.into()], new).problems;
         let (mut opened, unanswered) = Self::open_again_if(

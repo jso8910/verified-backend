@@ -407,8 +407,6 @@ fn starts_with_a_rule_that_was_searched_again() {
         let is_continued = options.is_continued;
         options.open(model, (&logs, &rules), measuring.clone(), is_continued)
     };
-    let error = open("").err().expect("the prover refuses a rule");
-    assert!(error.contains("SERIOUS MISTAKE"), "{error}");
     let found = |run: Optimization| {
         let lines = lines_in(run.folder()).unwrap();
         let Event::Optimizes(first) = &lines[0].event else {
@@ -424,6 +422,11 @@ fn starts_with_a_rule_that_was_searched_again() {
     for more in ["--continue", "--continue --search-again add"] {
         assert_eq!(found(open(more).unwrap()), first);
     }
+    // Last, because nobody can use the run after this.
+    let options = parse("run/b", "").unwrap();
+    let error = options.open(model, (&logs, &rules), measuring.clone(), false);
+    let error = error.err().expect("the prover refuses a rule");
+    assert!(error.contains("SERIOUS MISTAKE"), "{error}");
 }
 
 #[test]

@@ -11,7 +11,7 @@ use rules::{Rule, RuleSet, test::About};
 use search::Versions;
 
 use crate::{
-    log::{Contradiction, Earlier, Event, Line, StackPointer, Verdict, word},
+    log::{Contradiction, Earlier, Event, Line, SearchedAgain, StackPointer, Verdict, word},
     proved::{Logged, Marked, NotProved, contradiction, nameless, rules_after},
     tools::{Call, CheckArguments},
 };
@@ -182,6 +182,23 @@ impl Answers {
         };
         let all = self.all.iter().filter(is_it);
         all.map(|answer| answer.logged.as_ref()?.prover.as_ref())
+    }
+
+    /// These answers of a run, without each "proved" that does not count any more in an
+    /// optimization whose log has this (Q570): one about exactly this rule, and known to be
+    /// from another version than the one that refused it. Everything else still counts, such as
+    /// an answer about the stack pointer. Nobody may use this for the answers of an optimization.
+    pub fn without_refused(&self, model: &TargetModel, again: &SearchedAgain) -> Self {
+        let old = &again.old.text;
+        let old = self.rule(old).cloned().or_else(|| read_rule(model, old));
+        let mut answers = self.clone();
+        answers.all.retain(|answer| {
+            let is_proved = matches!(answer.said, Said::Rule(Verdict::Proved));
+            let prover = answer.logged.as_ref().and_then(|line| line.prover.as_ref());
+            let is_other = prover.is_some_and(|prover| *prover != again.prover);
+            !(Some(&answer.rule) == old.as_ref() && is_proved && is_other)
+        });
+        answers
     }
 
     /// New answers are compared with these too.
@@ -452,5 +469,58 @@ mod tests {
         let of_run = Answers::of_run(model, "run", &lines).unwrap();
         assert_eq!(texts(&of_run), [ADD]);
         assert_eq!(of_run.all[0].run.as_deref(), Some("run"));
+    }
+
+    /// Q570: only a "proved" of another version about exactly the replaced rule.
+    #[test]
+    fn only_an_old_proof_of_the_replaced_rule_does_not_count() {
+        let model = model("toymin");
+        let wrong = "select add\n  (add $a $b)\n  SUB rd=$dst ra=$a rb=$b";
+        let renamed = wrong.replace("select add\n", "select plus\n");
+        let version = |tool: &str| json!({ "specification": "s", "tool": tool, "z3": "1" });
+        let again: SearchedAgain = serde_json::from_value(json!({
+            "optimization": "first", "old_name": "add", "old": { "text": wrong, "line": 0 },
+            "reason": "an example", "old_prover": version("old"), "prover": version("now"),
+            "new_name": "new", "new": ADD,
+        }))
+        .unwrap();
+        for (text, answer, tool, counts) in [
+            (wrong, "proved", Some("old"), false),
+            (wrong, "proved", Some("another"), false),
+            (&*renamed, "proved", Some("old"), false),
+            (wrong, "proved", Some("now"), true),
+            (wrong, "proved", None, true),
+            (wrong, "wrong", Some("old"), true),
+            (SUB, "proved", Some("old"), true),
+            (ADD, "proved", Some("old"), true),
+            (wrong, "stack pointer", Some("old"), true),
+        ] {
+            let mut event = json!({
+                "proof_seconds": 1.0, "question_seconds": 1.0, "proofs": [], "stack_pointer": [],
+                "prover": tool.map(version),
+            });
+            match answer {
+                "stack pointer" => {
+                    event["stack_pointer"] = json!([{
+                        "rule": "add", "text": text, "answer": "no", "solver": {},
+                    }]);
+                }
+                _ => {
+                    event["proofs"] = json!([{
+                        "rule": "add", "text": text, "answer": answer, "milliseconds": 1,
+                        "tested": "",
+                    }]);
+                }
+            }
+            let event = serde_json::from_value(json!({ "continued": event })).unwrap();
+            let answers = Answers::read(model, &log(vec![event]));
+            assert_eq!(texts(&answers), [text]);
+            let left = answers.without_refused(model, &again);
+            assert_eq!(
+                left.all.len(),
+                usize::from(counts),
+                "{text} {answer} {tool:?}"
+            );
+        }
     }
 }

@@ -5,7 +5,7 @@ use base::{ADD, WRONG_ADD, proved_by_another_prover};
 use harness::log::Optimizes;
 use search::Versions;
 
-use super::*;
+use super::{from::say_wrong, *};
 
 const SUB: &str = "select sub\n  (sub $a $b)\n  SUB rd=$dst ra=$a rb=$b";
 const WRONG_SUB: &str = "select sub\n  (sub $a $b)\n  ADD rd=$dst ra=$a rb=$b";
@@ -159,6 +159,112 @@ fn continuing_takes_the_rule_from_the_log() {
     );
 }
 
+/// The agent `a` begins.
+fn begin(run: &Optimization) {
+    run.begin("o", None).unwrap();
+    run.change_areas(areas()).unwrap();
+    run.begin("a", Some("sums")).unwrap();
+}
+
+/// An agent submits the rule that the start has replaced, under another name.
+fn submit_old(run: &Optimization) -> Result<Value, String> {
+    note(run, "a", "idea", "text");
+    let again = WRONG_ADD.replace("select add\n", "select again\n");
+    submit(run, "a", &again, json!([]))
+}
+
+#[track_caller]
+fn is_refused(run: &Optimization) {
+    let answer = submit_old(run).unwrap();
+    assert_eq!(answer["state"], "refused", "{answer}");
+    let problem = &answer["results"][0]["problem"];
+    assert!(problem["wrong"].is_string(), "{answer}");
+    // Everybody can go on.
+    work(run);
+    run.rules().unwrap();
+}
+
+/// Adds an answer about the replaced rule to a log, from this version of the prover.
+fn add_proved(log: &Path, prover: &Versions) {
+    let text = fs::read_to_string(log).unwrap();
+    let proof = json!({
+        "rule": "add", "text": WRONG_ADD, "answer": "proved", "milliseconds": 1, "tested": "",
+    });
+    let event = json!({ "continued": {
+        "proof_seconds": 1.0, "question_seconds": 1.0, "prover": prover, "stack_pointer": [],
+        "proofs": [proof],
+    } });
+    let number = text.lines().count();
+    let line = json!({ "number": number, "milliseconds": 0, "event": event });
+    fs::write(log, format!("{text}{line}\n")).unwrap();
+}
+
+/// Q570.
+#[test]
+fn an_agent_hears_that_the_replaced_rule_is_wrong() {
+    let folder = refused("submitted");
+    let log = log_of_run(&folder);
+    let before = fs::read(&log).unwrap();
+    let hears = |run: Optimization<'static>| {
+        begin(&run);
+        is_refused(&run);
+    };
+    let start = |name, options| try_start(model("toymin"), &folder, (RUN, name), options);
+    hears(start(NAME, with("add")).unwrap());
+    let run = resume(model("toymin"), &folder, options()).unwrap();
+    is_refused(&run);
+    drop(run);
+    // Later starts read its log, in which the rule is wrong.
+    hears(start("second", with("add")).unwrap());
+    let next = {
+        let _only = only_start();
+        let (model, rules) = (model("toymin"), folder.join("rules"));
+        let names = (RUN, NAME, "next");
+        Optimization::start_after(model, &folder, names, &rules, settings(), options())
+    };
+    hears(next.unwrap());
+    drop(try_start(model("toymin"), &folder, (RUN, "last"), with("add")).unwrap());
+    assert_eq!(fs::read(&log).unwrap(), before, "the run stays as it is");
+}
+
+/// Q570: everything else ends the optimization and the run, as without the option.
+#[test]
+fn every_other_contradiction_is_still_serious() {
+    let started = |name: &str| {
+        let folder = refused(name);
+        let run = try_start(model("toymin"), &folder, (RUN, NAME), with("add")).unwrap();
+        begin(&run);
+        let own = folder.join(RUN).join(NAME).join("log.jsonl");
+        (folder, run, own)
+    };
+    let serious = |folder: &Path, error: &str| {
+        assert!(error.contains("SERIOUS MISTAKE"), "{error}");
+        // Nobody can start from the run again.
+        let error = try_with(folder, "later", with("add")).unwrap_err();
+        assert!(error.contains("SERIOUS MISTAKE"), "{error}");
+    };
+    // Today's version has proved the rule in the log of the run, or in that of the optimization.
+    for (name, is_own) in [("today-run", false), ("today-own", true)] {
+        let (folder, run, own) = started(name);
+        drop(run);
+        let log = if is_own { own } else { log_of_run(&folder) };
+        add_proved(&log, &Versions::current());
+        let run = resume(model("toymin"), &folder, options()).unwrap();
+        serious(&folder, &submit_old(&run).unwrap_err());
+    }
+    // The same is found at a later start, if the program was killed before it told the run.
+    let (folder, run, _) = started("today-later");
+    is_refused(&run);
+    drop(run);
+    add_proved(&log_of_run(&folder), &Versions::current());
+    serious(&folder, "SERIOUS MISTAKE");
+    // Another rule of the run is wrong in the log of the optimization.
+    let (folder, run, own) = started("another-rule");
+    drop(run);
+    say_wrong(&own, SUB);
+    serious(&folder, "SERIOUS MISTAKE");
+}
+
 #[test]
 fn only_a_rule_that_the_prover_refuses_now_is_replaced() {
     let error_in = |folder: &Path, options| {
@@ -179,26 +285,10 @@ fn only_a_rule_that_the_prover_refuses_now_is_replaced() {
     // The same version has proved it once.
     let folder = refused("once-the-same-version");
     let log = log_of_run(&folder);
-    let text = fs::read_to_string(&log).unwrap();
-    let line = |number, event| json!({ "number": number, "milliseconds": 0, "event": event });
-    let count = text.lines().count();
-    let continued = |prover: &Value| {
-        json!({ "continued": {
-            "proof_seconds": 1.0, "question_seconds": 1.0, "prover": prover, "stack_pointer": [],
-            "proofs": [{
-                "rule": "add", "text": WRONG_ADD, "answer": "proved", "milliseconds": 1,
-                "tested": "",
-            }],
-        } })
-    };
-    let now = json!(Versions::current());
-    let mut other = now.clone();
-    other["tool"] = "other".into();
-    let lines = [
-        line(count, continued(&now)),
-        line(count + 1, continued(&other)),
-    ];
-    fs::write(&log, format!("{text}{}\n{}\n", lines[0], lines[1])).unwrap();
+    let mut other = Versions::current();
+    other.tool = "other".into();
+    add_proved(&log, &Versions::current());
+    add_proved(&log, &other);
     serious(&folder);
     // Nobody knows which version has proved it.
     let folder = refused("unknown-version");
