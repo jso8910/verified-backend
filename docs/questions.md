@@ -6,7 +6,7 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-The next question is Q607.
+The next question is Q609.
 
 **Q599 to Q603: how are Haiku 5.5, Sonnet 5.6 and Opus 5.6 compared in the optimization harness?** You approved [a proposal](decisions.md#runs-of-the-optimization-harness) for this on RV32IM. The recommended plan is nine runs, three for each model, all from the 650 rules of stage 4. It would cost about 110 dollars at API prices, which is about 4% of the week until 3 January, 18:00. The limits allow at most 220 dollars, or 8.4% of the week. Reading the logs costs more on top: perhaps half a percent to one percent of the week for each run, which is a guess. **No run starts without your own message in the coordinator's chat.**
 
@@ -46,13 +46,13 @@ The next question is Q607.
 
 **Recommended:** a. It used an older version of the tool, the compiler and the prompts.
 
-**Q603: what do the runs wait for?** All of them use the same version of the tool.
+**Q603: what do the runs wait for?** All of them use the same version of the tool. **Corrected on 1 January, 13:20:** this question said that the new order of rules (Q591) changes the results. That is wrong on RV32IM: none of its 650 rules overwrites an operand (counted with the new code).
 
-- a) For the order of rules that overwrite an operand (Q591), the faster checks and the check of flags (#166, #163), cycles in `compile` (Q581), the warning about library calls (Q592, Q598) and the final rules (#169).
-- b) Only for Q591 and for #166 with #163.
+- a) For everything that is almost ready: the faster checks and the check of flags (#166, #163), the new order of rules (Q591), cycles in `compile` (Q581), the warning about library calls (Q592, Q598) and the final rules (#169). But at the latest until 2 January, 12:00. Then the runs use what is merged.
+- b) Only for #166 with #163.
 - c) For nothing.
 
-**Recommended:** a, but b if the others are not merged by 2 January, 12:00. Q591 changes which rules the compiler takes, so results without it are soon out of date. The second trial with constants (Q588) is not awaited: it is only a measurement, and you decide later what is built.
+**Recommended:** a. None of them is really necessary for RV32IM. But Q581, Q591 and Q598 change what the agents see, so they have to come before all runs or after all. The second trial with constants (Q588) is not awaited: it is only a measurement, and you decide later what is built.
 
 **Source:** the tokens are counted in the log of [the first run on RV32IM](harnesses.md#the-first-real-run-rv32im). The prices are from Anthropic's page on 1 January. The share of the week compares the local logs (810 dollars since 31 December, 9:00) with the 31% that Claude Code shows. Nearly all of this was Opus, so it is not checked whether Haiku and Sonnet count in the same way.
 
@@ -85,3 +85,23 @@ The next question is Q607.
 **Source:** the reviewer tried the cases of Q605 and Q606 with small tests on `toymin`. The gap of Q604 comes from reading the code, and nobody has seen it happen.
 
 **Waits:** nothing. #169 is merged with these gaps documented. The changes come afterwards, together and with a strict review.
+
+**Q607 and Q608: how do the rules of the new search on Lanai and ARM get into our rules?** You ordered this search for Q591. It starts when the new order of rules is merged, and uses the existing command for a run with only the search, without an LLM. Only the operations are taken that have rules which overwrite an operand: 94 of 766 rules on Lanai and 88 of 3,033 on ARM. All of these old rules come from the search, and none from an agent.
+
+**Q607: which origin do the new rules have?** Today `vb generate` refuses a file with rules of two runs, because [a run uses only its own rules](decisions.md#a-run-uses-only-its-own-rules).
+
+- a) They count as a later part of the same run, with an origin of their own such as `search:stage4-lanai/again`. This is like `--search-again`, which replaces one rule in an optimization (Q569). The log of the run gets the old and the new rules. This is a small strict change.
+- b) The search starts a new run, and only its rules are used. Then the rules from the agents of stage 4 are missing, and a new run with an LLM has to fill the gaps.
+
+**Recommended:** a. It was the search of the same ISA, only with another order, and it is visible which rules are from the second part.
+
+**Q608: which old rules are replaced?**
+
+- a) Only those for which the new search found a better one in the new order. All others stay.
+- b) All rules that overwrite an operand.
+
+**Recommended:** a. For some operations, a rule that overwrites an operand can be the best or the only one. In both cases, the work list must be complete afterwards.
+
+**Source:** the numbers are counted with the new code, on the rules in `rules/ISA/stage4-ISA`. That all old rules come from the search is the count of the author of Q591, and I have not repeated it.
+
+**Waits:** the use of the new rules, and the measurement with them. The search itself does not wait for it.
