@@ -37,7 +37,7 @@ use runner::{
     Budget, Ended, Interrupts, Open, Optimizing, Settings, Stop, end_program, how_ended,
     optimize_until_end, report::optimization::OptimizationReport,
 };
-use server::optimization::StartingRules;
+use server::optimization::{SHOWS_SHARES, StartingRules};
 use source_hash::Hash;
 
 use super::run::{
@@ -329,6 +329,7 @@ impl Options {
             question_characters: self.question_characters,
             open_questions: self.open_questions,
             measuring: Some(measuring),
+            shows_shares: SHOWS_SHARES,
         };
         let (run, name, settings) = (&*self.run, &*self.name, self.harness.clone());
         match &self.from {

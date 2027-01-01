@@ -168,8 +168,8 @@ impl<'m> Harness<'m> for Selection {
         })
     }
 
-    fn tools(_: &Entries, _: &str) -> &'static [Tool] {
-        tools::SELECTION
+    fn tools(&self, _: &Entries, _: &str) -> Vec<Tool> {
+        tools::SELECTION.to_vec()
     }
 
     fn answer(

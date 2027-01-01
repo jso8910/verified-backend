@@ -844,7 +844,7 @@ All but the first are inside of `optimization`. An accepted submission has the l
 - `accept` [applies one submission](#accepting-a-submission) to the rules by its number. It also takes a reason for the log, if a single program gets clearly slower (Q405). The tool does not check whether one is needed.
 - `work_list` shows the agent's own submissions with their results, and can wait up to two minutes for one.
 - `list_areas` shows the entries of the agent and of all areas, without names and descriptions.
-- `list_rules` shows the rules in the agent's area with their costs. For a `combine` rule, these are the costs of both sides with the accepted rules, for at most four kinds of constants for which it is not cheaper, and then for at most four others. They are calculated once after each accepted change. One answer calculates for at most 10 seconds (`COSTS_IN_A_LIST`), and can take longer by the length of the last comparison, because that is not stopped. The next call goes on with the rest. Nobody else waits meanwhile. `not calculated yet` means that a later call has the costs, and `unknown` that the search or the solver had no answer. It can also show the accepted rules of others with their cost, and [nothing else about them](decisions.md#areas-of-the-optimization-harness). Comments are only shown to the author of an accepted rule, and to an agent that has taken over from it (Q433). Everybody else gets the rule as the tool writes it, also in other answers. The file with the rules keeps the comments. How often the benchmark uses a rule is not known yet, and the answer says so.
+- `list_rules` shows the rules in the agent's area with their costs. For a `combine` rule, these are the costs of both sides with the accepted rules, for at most four kinds of constants for which it is not cheaper, and then for at most four others. They are calculated once after each accepted change. One answer calculates for at most 10 seconds (`COSTS_IN_A_LIST`), and can take longer by the length of the last comparison, because that is not stopped. The next call goes on with the rest. Nobody else waits meanwhile. `not calculated yet` means that a later call has the costs, and `unknown` that the search or the solver had no answer. It can also show the accepted rules of others with their cost, and [nothing else about them](decisions.md#areas-of-the-optimization-harness). Comments are only shown to the author of an accepted rule, and to an agent that has taken over from it (Q433). Everybody else gets the rule as the tool writes it, also in other answers. The file with the rules keeps the comments. [Which share of the cycles a rule takes](#the-shares-of-the-rules) is switched off, and the answer says that it is not known.
 - `write_notes` and `read_notes` keep [notes](#notes) about experiments and ideas.
 - `ask_orchestrator` asks for a smaller area, or whether [an idea is in scope](decisions.md#areas-of-the-optimization-harness) that the server refused. If the orchestrator itself refused a rule, there is no second question about it, and none about a submission with this rule (Q449): the agent submits the others alone, and can ask about them. Its text has a limit, 10,000 characters in a real run ([decided](decisions.md#more-details-of-the-optimization-harness), Q421).
 
@@ -924,7 +924,7 @@ Once by hand, on 31 December 2026, with a real compiler for trials on RV32IM: `c
 
 ##### Where the time goes
 
-**State: the compiler writes marks, and the cycles of each are counted. No harness uses it yet.** The compiler writes no names of rewrites yet. Which ones it will write, and what a rule-writing LLM will see, is [decided](decisions.md#harnesses-for-the-llm) (Q428 to Q432 and Q582 to Q587).
+**State: built, and switched off.** The optimization harness can [show the share of each rule](#the-shares-of-the-rules), but `BUILT.time` in `crates/server/src/prompt/optimization.rs` is `false`. So nothing is measured, and no LLM hears of it. The compiler writes no names of rewrites yet. Which ones it will write, and what a rule-writing LLM will see, is [decided](decisions.md#harnesses-for-the-llm) (Q428 to Q432 and Q582 to Q587).
 
 **What it does.** `Measure::times` in `crates/programs/src/measure/time.rs` runs the programs of a list at `-O2`, the level that decides about speed. For each one, it gives the cycles of each mark, the cycles without a mark, and all cycles. These are raw numbers without shares or means. A mark is a local symbol `$rule:NAME` at an instruction, and counts for this one instruction. If none of its instructions ran, it has 0 cycles.
 
@@ -963,6 +963,32 @@ With a generated compiler, `scripts/e2e.sh ISA mc` has three tests:
 - **`rule_marks`** compiles `tests/c` and the library at `-O2` and `-Os`, with and without marks. Both must be the same program. Each mark must be at an instruction that its rule has, also in delay slots, and all purposes that every ISA needs must occur.
 - **`marks_of_kinds`** compiles one small function each for copies, a `select`, a branch, a branch that LLVM turns around, and a jump that is too far. On `toyshort`, one more has a rule whose name ends like a purpose. Each instruction must have a mark, except jumps, calls, returns and `nop`s. For the long jump, only the compiler checks this, because there can be words between the instructions.
 - **`marks_of_own_accesses`** compiles a function that stores to its own stack variable, spills values and saves registers. Only its own store may have no purpose.
+
+##### The shares of the rules
+
+**What it does.** `time_shares` shows agents and the orchestrator which share of the benchmark's cycles at `-O2` each accepted rule takes, the largest first. `list_rules` has the same text for each rule in `share`. Both say how many accepted changes are newer than the numbers.
+
+**How it works:**
+
+- **The calculation** is `Shares::of` in `crates/programs/src/measure/shares.rs`. A share is first calculated for each program, then the mean for each group, and then the mean of all groups (Q430). Programs without a group do not count, but they run too, and there are no shares if one of them fails. The shares of all rules and the part without a rule are 100%.
+- **Copies, spills and the stack pointer** have a line of their own, with all six purposes (Q586). They are already part of the shares of rules, and the answer says so.
+- **A rule occurs in a group** if at least one of its instructions ran there. This is taken from the cycles, so an instruction that costs 0 cycles would not count.
+- **A measurement** is `Optimization::measure_shares` in `crates/harness/src/optimization/shares.rs`. A thread that has no other work starts it, once for each version of the accepted rules, and only one runs at a time. It compiles the library functions with marks, and each program with and without marks, in folders of its own. So a submission can be measured with the same compiler at the same time.
+- **Rules are told apart by their number,** not only by their name. A rule that is newer than the numbers has none, also if an older rule had the same name. The cycles of rules that are gone have a line of their own.
+- **`rewrite` and `combine` rules write no instruction,** so they have a text instead of a number.
+- An answer has at most `listed_characters`, as in `list_rules`, and names the rule for `after`. If a new measurement ends between two parts, the order can change, so a rule can be missing or come twice.
+- **No answer and no error names a program or a group.** Why a measurement failed is only in the log, which names the program.
+
+**Built as proposed, but not decided** (Q615 to Q618):
+
+- It starts only if no submission waits for a thread and none is being measured. As soon as one does, it stops, after the files and programs that are running at that moment.
+- After a failure, there are no numbers at all, also no old ones, until a later measurement works. If the tool fails, it is tried once more, and otherwise only after the next accepted change.
+- The agent of the final report does not have `time_shares`, only the field in `list_rules`.
+- The shares are only in memory, and are measured again when an optimization continues.
+
+**What is trusted.** Nothing is decided with these numbers, and no proof depends on them. What is said [above](#where-the-time-goes) about wrong marks holds here too.
+
+**How to test.** `cargo test -p programs --test measure shares::` compares the calculation with numbers calculated by hand. `cargo test -p harness --test optimization shares::` uses a stand-in for LLVM, whose programs have invented marks. It checks the texts, old and failed measurements, a submission that comes during a measurement, and looks for the names of programs and groups in each answer and error. The whole way has not run with a real compiler yet, so nobody knows how long a measurement takes.
 
 #### What needs care
 

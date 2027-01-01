@@ -47,6 +47,8 @@ mod measuring;
 mod one_question;
 #[path = "optimization/search_again.rs"]
 mod search_again;
+#[path = "optimization/shares.rs"]
+mod shares;
 #[path = "common/times.rs"]
 mod times;
 #[path = "optimization/waiting.rs"]

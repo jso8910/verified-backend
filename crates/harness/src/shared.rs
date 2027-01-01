@@ -219,7 +219,7 @@ pub trait Harness<'m>: Default {
     fn origin(&self, own: &Self::Own, rule: &View, name: &str) -> Result<Origin, String>;
 
     /// The tools of this agent.
-    fn tools(own: &Self::Own, agent: &str) -> &'static [Tool];
+    fn tools(&self, own: &Self::Own, agent: &str) -> Vec<Tool>;
 
     /// Answers a call of a tool, whose line in the log is `number`. A change must be the last
     /// thing that this does, because nothing was changed if it crashes.
@@ -610,8 +610,8 @@ impl<'m, H: Harness<'m>> Shared<'m, H> {
             let tool = tool.chars().take(100).collect::<String>();
             return Err(self.refuse(agent, &tool, Limit::CallBytes, error)?);
         }
-        let tools = H::tools(&self.locked()?.own, agent);
-        match tools::read(tools, tool, arguments) {
+        let tools = self.harness.tools(&self.locked()?.own, agent);
+        match tools::read(&tools, tool, arguments) {
             Ok(call) => self.call(agent, call),
             Err(error) => {
                 let is_change = tools::is_change(tool);

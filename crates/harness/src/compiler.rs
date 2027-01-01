@@ -292,6 +292,14 @@ struct Made {
     warning: Option<String>,
 }
 
+/// What [`measure::Measure::times`] needs.
+pub struct SharesOf {
+    /// The same rules as those of the [`Side`].
+    pub normal: measure::Rules,
+    /// The same with marks, also in the library functions.
+    pub marked: measure::Rules,
+}
+
 /// One side of a measurement. While it exists, nothing of it changes or disappears.
 pub struct Side {
     made: Arc<Made>,
@@ -526,6 +534,34 @@ impl<'m> Trials<'m> {
         }
         let tools = self.tools(made.folder.join("measured"))?;
         Ok(Side { made, tools })
+    }
+
+    /// The rules of this side without and with marks, for the shares of the rules. Both have
+    /// folders of their own, because a measurement can use the same side at the same time.
+    /// Compiles the library functions, and nobody has to wait for that: no lock is needed. Only
+    /// one call at a time may use the same side.
+    pub fn for_shares(&self, side: &Side) -> Result<SharesOf, String> {
+        let folder = side.made.folder.join("shares");
+        let normal = measure::Rules {
+            tools: self.tools(folder.join("normal"))?,
+            ..side.rules()
+        };
+        let tools = self.tools(folder.join("marked"))?;
+        let mut options = normal.options.clone();
+        let marks = format!("-{}-test-rule-marks", tools.triple());
+        options.extend(["-mllvm".to_owned(), marks]);
+        let library = measure::library(&self.compiler.source, &tools, &options)?;
+        // Any other error was there without marks too. Otherwise a program does not link.
+        let mut errors = library.failed.iter();
+        if let Some((name, error)) = errors.find(|(_, error)| is_from_outside(error)) {
+            return Err(format!("{name}: {error}"));
+        }
+        let marked = measure::Rules {
+            tools,
+            options,
+            library: library.objects,
+        };
+        Ok(SharesOf { normal, marked })
     }
 
     /// Deletes the build of LLVM, after the run has ended for good. The generated files and

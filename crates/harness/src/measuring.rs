@@ -11,14 +11,15 @@ use std::{
 
 use model::TargetModel;
 use programs::measure::{
-    self, Arithmetic, Changed, Comparison, List, Measure, Measured, Outcome, Problem, Ratios,
+    self, Arithmetic, Changed, Comparison, List, Measure, Measured, NoShares, Outcome, Problem,
+    Ratios, Shares,
 };
 use rules::RuleSet;
 
 use crate::{
     accepting::{bytes, cycles},
     compiler::{
-        Compiler, Failed, Side, Trials, Which, limit_of_library, not_linked, step_limit,
+        Compiler, Failed, SharesOf, Side, Trials, Which, limit_of_library, not_linked, step_limit,
         unsupported,
     },
     log::{
@@ -98,6 +99,14 @@ impl From<String> for NoResult {
         let failures = vec![];
         Self { why, failures }
     }
+}
+
+/// Why there are no shares of the rules. The texts are only for the log: they name programs.
+pub enum SharesFailed {
+    /// This says nothing about the rules, so another try can work.
+    Tool(String),
+    /// The same would happen again.
+    Rules(String),
 }
 
 /// Measures for one optimization, in this program.
@@ -268,6 +277,41 @@ impl<'m> Measurer<'m> {
             functions,
             times,
         ))
+    }
+
+    /// The shares of the accepted rules, or None if `is_stopped` said so before the end.
+    /// Nothing is stored, and no measurement waits for this.
+    pub fn shares(
+        &self,
+        trials: &Trials,
+        side: &Side,
+        is_stopped: impl Fn() -> bool + Sync,
+    ) -> Result<Option<Shares>, SharesFailed> {
+        if is_stopped() {
+            return Ok(None);
+        }
+        let SharesOf { normal, marked } = trials.for_shares(side).map_err(SharesFailed::Tool)?;
+        let timed = self.measure.times(&self.list, &normal, &marked, is_stopped);
+        let Some(timed) = timed.map_err(SharesFailed::Rules)? else {
+            return Ok(None);
+        };
+        Shares::of(&self.list, &timed).map(Some).map_err(|none| {
+            let failures = match none {
+                NoShares::Failed(failures) => failures,
+                NoShares::NoGroups => {
+                    return SharesFailed::Rules("no program is in a group".into());
+                }
+                NoShares::Wrong(why) => return SharesFailed::Rules(why),
+            };
+            let is_tool = |failure| problem(failure, side) == ProgramProblem::ToolFailed;
+            let is_tool = failures.iter().any(is_tool);
+            let why: Vec<_> = failures.into_iter().map(|failure| failure.text).collect();
+            let why = why.join("\n");
+            match is_tool {
+                true => SharesFailed::Tool(why),
+                false => SharesFailed::Rules(why),
+            }
+        })
     }
 }
 

@@ -7,6 +7,7 @@
 //! A proof is only in the memory: after a restart, what was proved is proved again.
 mod leading;
 mod search_again;
+mod shares;
 
 use std::{
     borrow::Cow,
@@ -115,6 +116,10 @@ pub struct Options {
     /// measured, and the log says that nobody has checked the programs. An optimization cannot
     /// change this later.
     pub measuring: Option<Measuring>,
+    /// Whether agents and the orchestrator see which share of the cycles each rule takes. If
+    /// not, nobody hears of it, and it is not measured. It can change when an optimization
+    /// continues.
+    pub shows_shares: bool,
 }
 
 /// What the optimization harness keeps beside its state.
@@ -131,6 +136,8 @@ pub struct Improvement<'m> {
     outside: Mutex<leading::Outside>,
     /// The costs of the accepted `combine` rules, for `list_rules`.
     sides: ShownCosts,
+    /// It does not follow from the log, so it is measured again after a restart.
+    shares: shares::Newest,
     /// **A real run must always set it.** Without it, no check has a limit.
     calculations: Option<Arc<Calculations<'m>>>,
     /// See [`Optimization::not_told`].
@@ -577,14 +584,15 @@ impl<'m> Harness<'m> for Improvement<'m> {
         Ok(source(name.into()))
     }
 
-    fn tools(own: &Work, agent: &str) -> &'static [Tool] {
-        match own.agents.get(agent) {
+    fn tools(&self, own: &Work, agent: &str) -> Vec<Tool> {
+        let all = match own.agents.get(agent) {
             Some(Agent {
                 is_reporter: true, ..
             }) => tools::REPORTER,
             Some(Agent { area: None, .. }) => tools::ORCHESTRATOR,
             _ => tools::AGENT,
-        }
+        };
+        tools::offered(all, self.options().shows_shares)
     }
 
     fn answer(
@@ -2124,6 +2132,11 @@ impl<'m> Optimization<'m> {
             (true, Call::ListAllRules(ListAllRulesArguments { pattern, after })) => {
                 self.list_rules(None, pattern.as_deref(), after.as_deref())?
             }
+            (_, Call::TimeShares(arguments))
+                if !is_reporter && self.harness.options().shows_shares =>
+            {
+                self.time_shares(&arguments)?
+            }
             (true, Call::ReadAllNotes(arguments)) => self.read_all_notes(&arguments)?,
             (true, Call::WriteReport(arguments)) if is_reporter => {
                 self.hand_in(agent, arguments)?
@@ -2164,8 +2177,8 @@ impl<'m> Optimization<'m> {
             }
             // A call in JSON never gets here.
             (_, other) => {
-                let tools = Improvement::tools(&self.locked()?.own, agent);
-                return Err(tools::unknown(tools, other.tool()));
+                let tools = self.harness.tools(&self.locked()?.own, agent);
+                return Err(tools::unknown(&tools, other.tool()));
             }
         })
     }
@@ -2395,6 +2408,8 @@ impl<'m> Optimization<'m> {
         // Before the state is locked, because this can ask the solver.
         let sides = self.costs_of_combining()?;
         let state = self.state()?;
+        let shares = self.harness.shares.look();
+        let shows_shares = self.harness.options().shows_shares;
         let own = &state.own;
         // A new version of a rule takes the place of the old one, so that the numbers do not
         // follow the order, but the name of a rule stays a good place to go on.
@@ -2428,19 +2443,32 @@ impl<'m> Optimization<'m> {
                 let known = known.cloned();
                 is_combine(view.rule).then(|| known.unwrap_or_else(|| NOT_YET.into()))
             });
+            let share = shares.as_ref().ok().map(|known| known.of(&view));
             let mut rule = current(view);
             if !is_author {
                 rule.text = plain;
             }
-            Some(ListedRule { cost, rule, is_in })
+            Some(ListedRule {
+                cost,
+                share,
+                rule,
+                is_in,
+            })
         });
         let wanted: Vec<_> = wanted.collect();
         let count = wanted.len();
         let rules = first_part(wanted.into_iter(), self.settings.listed_characters);
         let left_out = count - rules.len();
+        let uses = match shows_shares {
+            true => shares::in_a_list(&shares, state.rules.version()),
+            false => text("no uses").into(),
+        };
         let note = match rules.last() {
-            Some(last) if left_out > 0 => fill("more rules", &[("name", &last.rule.id.name)]),
-            _ => text("no uses").into(),
+            Some(last) if left_out > 0 => {
+                let more = fill("more rules", &[("name", &last.rule.id.name)]);
+                format!("{more}. {uses}")
+            }
+            _ => uses,
         };
         Ok(Answer::Rules(ListedRules {
             left_out,
@@ -3062,13 +3090,13 @@ impl<'m> Optimization<'m> {
     /// Checks, proves and measures submissions until `is_stopped`, which it asks at least once in a
     /// second, or until the run ends. Several threads can do this at the same time. An error
     /// if the whole run must stop.
-    pub fn keep_working(&self, is_stopped: impl Fn() -> bool) -> Result<(), String> {
+    pub fn keep_working(&self, is_stopped: impl Fn() -> bool + Sync) -> Result<(), String> {
         loop {
             let count = self.bell.count();
             if is_stopped() || self.state()?.why_ended().is_some() {
                 return Ok(());
             }
-            if !self.work()? {
+            if !self.work_until(&is_stopped)? {
                 self.bell.wait(count, Duration::from_secs(1));
             }
         }
@@ -3077,8 +3105,14 @@ impl<'m> Optimization<'m> {
     /// Does the next step for the first submission of the queue that can go on, and says
     /// whether there was one. The checks of a submission are one step, its proofs are another
     /// one, and measuring it is the last one. That step only waits a moment if LLVM must be
-    /// built first.
+    /// built first. If no submission waits, this measures the shares of the rules, if they are
+    /// wanted and older than the rules.
     pub fn work(&self) -> Result<bool, String> {
+        self.work_until(&|| false)
+    }
+
+    /// The same. Only the shares stop as soon as `is_stopped`.
+    fn work_until(&self, is_stopped: &(impl Fn() -> bool + Sync)) -> Result<bool, String> {
         let next = {
             let mut state = self.state()?;
             if state.why_ended().is_some() {
@@ -3088,7 +3122,7 @@ impl<'m> Optimization<'m> {
             state.own.claim(version, self.harness.options().unfinished)
         };
         let Some((call, stage)) = next else {
-            return Ok(false);
+            return self.measure_shares(is_stopped);
         };
         let working = Working { run: self, call };
         self.reach(Step::Claimed);
@@ -3931,6 +3965,32 @@ impl<'m> Work<'m> {
             })
     }
 
+    /// Whether any submission waits for something that a thread has to do, also if it must wait
+    /// for its turn or for LLVM first, or is being measured. One that is being checked or
+    /// proved does not wait. `version` is that of the accepted rules.
+    fn is_any_waiting(&self, version: u64) -> bool {
+        let mut stages = self.busy.values();
+        let waits = |call: &u64| self.has_work(*call) && !self.busy.contains_key(call);
+        stages.any(|stage| *stage == Stage::Measure)
+            || self.submissions.keys().any(waits)
+            || self.may_wake(version).is_some()
+    }
+
+    /// Those that wait because of their costs are looked at again after each change of the rules
+    /// or areas, after a restart, and if there can be room for their questions, because each end
+    /// of a question changes `generation`.
+    fn may_wake(&self, version: u64) -> Option<u64> {
+        let now = Some((self.generation, version));
+        let mut calls = self.submissions.iter();
+        let found = calls.find(|(call, submission)| {
+            matches!(submission.state, Progress::Waiting { .. })
+                && submission.checked_for != now
+                && self.going_on(**call).is_some()
+                && !self.busy.contains_key(call)
+        });
+        found.map(|(call, _)| *call)
+    }
+
     /// At most `most` submissions of each agent are in the queue, from the first check to the
     /// end of the measurement (Q426). An answer of the orchestrator can release many at once,
     /// and nobody should wait for all of them.
@@ -3993,19 +4053,8 @@ impl<'m> Work<'m> {
             };
             Some((*call, stage))
         };
-        // Those that wait because of their costs come last, so nobody waits for them. They are
-        // looked at again after each change of the rules or areas, after a restart, and if there
-        // can be room for their questions, because each end of a question changes `generation`.
-        let may_wake = || {
-            let mut calls = self.submissions.iter();
-            let found = calls.find(|(call, submission)| {
-                matches!(submission.state, Progress::Waiting { .. })
-                    && submission.checked_for != now
-                    && self.going_on(**call).is_some()
-                    && !self.busy.contains_key(call)
-            });
-            found.map(|(call, _)| (*call, Stage::Check))
-        };
+        // Those that wait because of their costs come last, so nobody waits for them.
+        let may_wake = || Some((self.may_wake(version)?, Stage::Check));
         let (call, stage) = self.queue.iter().find_map(next).or_else(may_wake)?;
         self.busy.insert(call, stage);
         Some((call, stage))
@@ -5430,6 +5479,7 @@ mod tests {
             open_questions: 5,
             note_characters: 100,
             question_characters: 100,
+            shows_shares: false,
             measuring: None,
         };
         let first = Event::Optimizes(Box::new(first_line(model, rules)));

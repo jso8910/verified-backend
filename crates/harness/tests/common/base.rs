@@ -44,6 +44,7 @@ pub fn options() -> Options {
         note_characters: 200,
         question_characters: 300,
         measuring: None,
+        shows_shares: false,
     }
 }
 

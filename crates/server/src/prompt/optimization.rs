@@ -48,6 +48,10 @@ const BUILT: Built = Built {
     switching_off: false,
 };
 
+/// For [`harness::Options::shows_shares`], so that the harness offers what the instructions
+/// describe.
+pub const SHOWS_SHARES: bool = BUILT.time;
+
 /// Where the rules at the start of a run come from. The one who starts the agents knows it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StartingRules {
@@ -63,11 +67,12 @@ pub fn tools_of(role: Role) -> Vec<Description> {
 
 /// Without the arguments that the instructions do not offer.
 fn offered(built: Built, role: Role) -> Vec<Description> {
-    let mut all = describe(match role {
+    let all = match role {
         Role::Agent => tools::AGENT,
         Role::Orchestrator => tools::ORCHESTRATOR,
         Role::Reporter => tools::REPORTER,
-    });
+    };
+    let mut all = describe(&tools::offered(all, built.time));
     for (tool, argument) in ABOUT_STEPS.into_iter().filter(|_| !built.steps) {
         let found = all.iter_mut().find(|description| description.name == tool);
         let arguments = found.and_then(|description| description.arguments.get_mut("properties"));
@@ -156,7 +161,7 @@ pub fn orchestrator_prompt(
         ("before", &before),
     ];
     let first = first_message(model, text!("orchestrator-start"), &values)?;
-    prompt(Role::Orchestrator, orchestrator(rules)?, first)
+    prompt(Role::Orchestrator, orchestrator(BUILT, rules)?, first)
 }
 
 /// For the agent that writes the final report, with the last note of the orchestrator.
@@ -252,11 +257,15 @@ fn divisions(whose: &str) -> Result<String, String> {
     fill(shared!("divisions"), &[("whose", whose)])
 }
 
-fn orchestrator(rules: StartingRules) -> Result<String, String> {
+fn orchestrator(built: Built, rules: StartingRules) -> Result<String, String> {
     let search = match rules {
         StartingRules::WithSearch => format!(" {}", part("with the search, orchestrator")?),
         StartingRules::WithoutSearch => String::new(),
     };
+    let time = part(match built.time {
+        true => "with time",
+        false => "without time, orchestrator",
+    })?;
     filled(
         text!("orchestrator"),
         &[
@@ -264,6 +273,7 @@ fn orchestrator(rules: StartingRules) -> Result<String, String> {
             ("divisions", &divisions("the")?),
             ("operations", &operations()?),
             ("search", &search),
+            ("time", time),
         ],
     )
 }
@@ -304,6 +314,10 @@ fn agent(built: Built, rules: StartingRules) -> Result<String, String> {
         true => format!("\n{}\n\n{}", part("with steps")?, proofs(text!("parts"))?),
         false => String::new(),
     };
+    let time = match built.time {
+        true => format!(" {}", part("with time")?),
+        false => String::new(),
+    };
     // The kind `too_many_values` only gives up an entry of the selection harness.
     let format = rule_format(part("which frame rules")?, "")?;
     filled(
@@ -312,6 +326,7 @@ fn agent(built: Built, rules: StartingRules) -> Result<String, String> {
             ("introduction", shared!("introduction")),
             ("prover", shared!("prover")),
             ("search", part(search)?),
+            ("time", &time),
             ("unnoticed", part(unnoticed)?),
             ("costs", part(costs)?),
             ("divisions", &divisions("your")?),
@@ -382,12 +397,13 @@ mod tests {
 
     /// Every system prompt that this role can get, now or when everything is built.
     fn systems(role: Role) -> Vec<String> {
-        let all = match role {
-            Role::Agent => {
-                let agent = |built| BOTH.map(|rules| agent(built, rules));
-                [agent(BUILT), agent(ALL)].concat()
-            }
-            Role::Orchestrator => BOTH.map(orchestrator).into(),
+        [BUILT, ALL].map(|built| systems_with(built, role)).concat()
+    }
+
+    fn systems_with(built: Built, role: Role) -> Vec<String> {
+        let all: Vec<_> = match role {
+            Role::Agent => BOTH.map(|rules| agent(built, rules)).into(),
+            Role::Orchestrator => BOTH.map(|rules| orchestrator(built, rules)).into(),
             Role::Reporter => vec![reporter()],
         };
         all.into_iter().collect::<Result<_, _>>().unwrap()
@@ -400,7 +416,12 @@ mod tests {
     }
 
     fn names(role: Role) -> BTreeSet<&'static str> {
-        tools_of(role).into_iter().map(|tool| tool.name).collect()
+        names_with(BUILT, role)
+    }
+
+    fn names_with(built: Built, role: Role) -> BTreeSet<&'static str> {
+        let tools = offered(built, role).into_iter();
+        tools.map(|tool| tool.name).collect()
     }
 
     /// The words in backticks that can be names of tools.
@@ -416,12 +437,13 @@ mod tests {
     /// A run with a prompt that names a tool of another role would only waste tokens.
     #[test]
     fn each_role_hears_only_about_its_tools() {
-        let all: BTreeSet<_> = ROLES.into_iter().flat_map(names).collect();
+        let all = ROLES.into_iter().flat_map(|role| names_with(ALL, role));
         let selection = descriptions().into_iter().map(|tool| tool.name);
-        let all: BTreeSet<_> = all.into_iter().chain(selection).collect();
-        for role in ROLES {
-            let own = names(role);
-            for system in systems(role) {
+        let all: BTreeSet<_> = all.chain(selection).collect();
+        let versions = [BUILT, ALL].map(|built| ROLES.map(|role| (built, role)));
+        for (built, role) in versions.into_iter().flatten() {
+            let own = names_with(built, role);
+            for system in systems_with(built, role) {
                 // Without the blocks, whose three backticks would change what is quoted.
                 let system: String = system.split("```").step_by(2).collect();
                 let named: BTreeSet<_> = quoted(&system).intersection(&all).copied().collect();
@@ -460,6 +482,7 @@ mod tests {
             ("the tool compares only one thing", false, false),
             ("- `proof steps`", false, false),
             ("- `time shares`", true, false),
+            ("`time_shares` shows which share", false, true),
             ("- `switch off`", true, false),
             ("- **A `combine` rule** goes on if", true, true),
             ("# Steps for the prover", true, true),
@@ -508,7 +531,7 @@ mod tests {
     fn agents_hear_about_the_search_only_if_it_ran() {
         let [with, without] = BOTH.map(|rules| {
             let agent = agent(BUILT, rules).unwrap();
-            [agent, orchestrator(rules).unwrap()]
+            [agent, orchestrator(BUILT, rules).unwrap()]
         });
         for text in with {
             assert!(text.contains("from a search that tries"));
