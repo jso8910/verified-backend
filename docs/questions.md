@@ -6,7 +6,7 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-The next question is Q565.
+The next question is Q566.
 
 **Q562, what remains: does "Lanai's flags after a false condition are unknown" (Q409) also mean `select`?** The effect is built now, and only its use for `select` depends on this. `select` has a condition too and can set flags. But it always writes its result, and the flags come from this result. So the writer and the coordinator read [Q409](decisions.md#an-unknown-value-and-a-load-that-is-thrown-away) as not being about `select`.
 
@@ -50,3 +50,9 @@ No mean of the four ISAs gets worse with both. Type promotion alone makes Lanai 
 Sources: measurements of the writer with `vb compare-compilers`, and the source of the pinned LLVM for its backends, checked by the coordinator.
 
 Recommendation of the writer and the coordinator: a for all six. "Q564: a" is enough as an answer.
+
+**Q565: may the faster check for the warning "it is never used" take more steps than the limit?** [Q423](decisions.md#choosing-by-the-cost-of-whole-expressions) set 2,000 steps for one rule, and no warning if they are reached. A new version first tries up to 10 examples for each better rule, because this often shows quickly that the better rule alone is not enough. Each example has 2,000 steps of its own, which are not counted. Only the last commit of the branch `faster-checks` waits for this, since 31 December 2026, 22:07. The rest is reviewed and can be merged without it.
+
+- a) Allow it as built (recommended by the reviewer and the coordinator). On ARM with the 3,033 rules of stage 4, making the work list takes 27 s and not 72 s, almost only because of this. Which rules get a warning stays the same. Only near the limit, the text can name one better rule where it named several. The review found no error in about 3,400 random sets of rules.
+- b) Count these steps too. Then a rule near the limit can lose its warning.
+- c) Leave the faster check out.
