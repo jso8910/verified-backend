@@ -97,7 +97,7 @@ fn add_if(condition: &str) -> String {
 #[test]
 fn conditions_that_never_change_need_no_setter() {
     passes(lanai(), &add_if("t"));
-    fails(lanai(), &add_if("f"), "wrong");
+    fails(lanai(), &add_if("f"), "it gives");
     for condition in CONDITIONS {
         fails(lanai(), &add_if(condition), "by itself");
     }
