@@ -45,6 +45,12 @@ fn lines_of(answer: &Value) -> Vec<String> {
     serde_json::from_value(lines).unwrap()
 }
 
+/// Asks only once, because workers can end a measurement between two questions.
+fn are_known(run: &Optimization) -> bool {
+    let answer = ask(run, "a", "time_shares", json!({})).unwrap();
+    !lines_of(&answer).is_empty()
+}
+
 /// What both tools say about this rule, which must be the same.
 fn share_of(run: &Optimization, rule: &str) -> Option<String> {
     let start = format!("{rule}: ");
@@ -362,9 +368,8 @@ fn a_submission_ends_the_measurement() {
             show(&run, "a", 2)["state"] == "measured"
         });
         assert_eq!(test.stand_in.builds().len(), builds + 1);
-        wait_for("the shares", || {
-            share_of(&run, "add").is_some_and(|share| share.starts_with("10.0%"))
-        });
+        wait_for("the shares", || are_known(&run));
+        assert!(share_of(&run, "add").unwrap().starts_with("10.0%"));
     });
     // To stop is no failure.
     assert_eq!(test.failures(), [""; 0]);
@@ -403,7 +408,7 @@ fn a_submission_does_not_wait_for_the_whole_library() {
         has_no_numbers(&run, UNKNOWN);
         test.stand_in.remove("hold");
         wait_for("the result", || show(&run, "a", 1)["state"] == "measured");
-        wait_for("the shares", || share_of(&run, "add").is_some());
+        wait_for("the shares", || are_known(&run));
         assert!(compiled() > before + 4, "the whole library");
     });
     assert_eq!(test.failures(), [""; 0]);
@@ -447,7 +452,8 @@ fn the_shares_wait_while_a_submission_is_measured() {
     assert!(!lines_of(&shares(&run)).is_empty());
 }
 
-/// Nobody stops the worker here. The orchestrator ends the run.
+/// Nobody stops the worker here. After `end_run` alone, the shares go on, and the final
+/// report can show them.
 #[test]
 fn the_end_of_the_run_ends_the_measurement() {
     let test = test("end-of-run");
@@ -456,14 +462,17 @@ fn the_end_of_the_run_ends_the_measurement() {
     test.stand_in.write("marked/program", wrong);
     let run = start(&test);
     test.stand_in.write("hold-shares", "");
+    let finished = test.folder.join("rules");
     thread::scope(|scope| {
         scope.spawn(|| run.work().unwrap());
         wait_for("the shares", || {
             test.stand_in.place.join("sharing").exists()
         });
-        during_a_measurement(&test, || {
-            call(&run, "o", "end_run", json!({ "note": "n" })).unwrap()
-        });
+        scope.spawn(|| run.finish(&finished, &versions(model("toymin"))).unwrap());
+        // After this line, it waits until nobody uses the build of LLVM, and deletes it.
+        let is_ending = |line: &Line| matches!(line.event, Event::Ending);
+        let has_ended = || lines(&test.folder).iter().any(is_ending);
+        wait_for("the end", has_ended);
         test.stand_in.remove("hold-shares");
     });
     assert_eq!(test.failures(), [""; 0]);
