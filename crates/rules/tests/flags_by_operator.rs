@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use common::{LIMIT, RUNS, Toy, fails, passes};
 use isa_spec::syntax::OperandKind;
-use model::TargetModel;
+use model::{TargetModel, Write, is_flag};
 use prover::{Answer, Method, solve_with};
 use rules::{
     RuleSet,
@@ -149,19 +149,31 @@ fn without_the_check_the_prover_refuses_an_unknown_flag() {
     }
 }
 
-/// If an instruction of the rule sets the flag, the prover relies on the list. With the wrong
-/// one, nothing keeps the two instructions together, and the prover does not notice it. So a
-/// mistake in `reads_no_flag` is noticed only by the random tester, which also runs the
-/// instructions in other orders.
+const COMPARE: &str = "SUBS_R rs1=$a rs2=$b rd=r0";
+
+/// The prover alone calls the rule wrong, and says that the list is the reason.
+fn prover_blames_the_list(model: &TargetModel, text: &str) {
+    let set = RuleSet::parse(model, text).unwrap();
+    let answer = solve_with(model, &set.rules[0], About::Rule, Some(Method::Bits), LIMIT);
+    let Answer::Wrong(reason) = answer.unwrap().0 else {
+        panic!("{text}: the prover does not notice it");
+    };
+    let blame = "only because an instruction reads a flag";
+    assert!(reason.contains(blame), "{text}: {reason}");
+}
+
+/// An instruction of the rule sets the flag. With the wrong list, nothing keeps the two
+/// instructions together. The prover forgets the flag then, and the random tester also runs
+/// the instructions in other orders. Each of them notices the mistake alone.
 #[test]
-fn without_the_check_the_tester_refuses_a_flag_that_is_not_kept() {
+fn without_the_check_a_flag_is_not_kept() {
     let toy = lanai();
     let wrong = without_readers(&toy);
     let read = from_sum("\"addc\"");
     for text in [
         load("(add (add $a $b) 1)", &[SET, &read]),
         load("(add $a $b)", &[CLEAR, &read]),
-        "select eq\n (eq $a $b)\n SUBS_R rs1=$a rs2=$b rd=r0\n SCC rd=$dst cond=\"eq\"".into(),
+        format!("select eq\n (eq $a $b)\n {COMPARE}\n SCC rd=$dst cond=\"eq\""),
     ] {
         passes(lanai(), &text);
         let set = RuleSet::parse(&wrong, &text).unwrap();
@@ -173,7 +185,41 @@ fn without_the_check_the_tester_refuses_a_flag_that_is_not_kept() {
         };
         let example = format!("{example:?}");
         assert!(example.contains("in the order 2 1"), "{text}: {example}");
+        prover_blames_the_list(&wrong, &text);
     }
+}
+
+/// These stay together whatever the list says. But the compiler marks the flag as dead and
+/// its use as undefined, so LLVM could change it between the instructions after all. Only the
+/// prover notices it, because the instructions have only this order.
+#[test]
+fn a_wrong_list_matters_in_rules_that_stay_together() {
+    let toy = lanai();
+    let mut wrong = TargetModel::derive(&toy.0, &toy.1).unwrap();
+    // All branches stay together. No operand decides what this one reads.
+    for (form, facts) in wrong.syntax.forms.iter().zip(&mut wrong.instructions) {
+        if form.form.name == "BEQ" {
+            let flags = facts.implicit.iter_mut().filter(|(r, _)| is_flag(*r));
+            flags.for_each(|(_, access)| access.read = false);
+        }
+    }
+    let branch = format!("select branch\n (branch (eq $a $b) @l)\n {COMPARE}\n BEQ target=@l");
+    passes(lanai(), &branch);
+    let set = RuleSet::parse(&wrong, &branch).unwrap();
+    assert!(set.rules[0].is_pseudo(&wrong));
+    prover_blames_the_list(&wrong, &branch);
+    let tested = test_within(&wrong, &set.rules[0], About::Rule, RUNS, Duration::MAX);
+    assert!(tested.is_ok(), "only the prover notices it: {tested:?}");
+}
+
+/// Nothing sets the flag, and two instructions read it. But it can change between them, so
+/// the two numbers are not always the same.
+#[test]
+fn an_unknown_flag_is_new_for_each_instruction() {
+    let toy = lanai();
+    let text = "select zero\n (value 0)\n SCC rd=$x cond=eq\n SCC rd=$y cond=eq\n \
+                SUB_R rs1=$x rs2=$y rd=$dst";
+    prover_blames_the_list(&without_readers(&toy), text);
 }
 
 /// Flags that an operator needs are never marked as dead, and only uses that it does not need
@@ -226,4 +272,64 @@ fn marks_for_the_compiler_follow_the_operator() {
     assert!(!unread.split(' ').any(|name| name == "sr_c"), "{unread}");
     assert_eq!(never_read, ["", "sr_c", ""]);
     assert!(is_pseudo, "the flag is passed on");
+}
+
+/// Right rules stay proved, for both ways in which LLVM chooses registers.
+#[test]
+fn a_flag_passes_over_instructions_that_do_not_read_it() {
+    let load_between = "LD_RRM rs1=$a op=\"add\" rs2=$b rd=$t";
+    let passed_on = load(
+        "(add (add (load32 (add $a $b)) $b) 1)",
+        &[
+            SET,
+            load_between,
+            "LD_RRM rs1=$t op=\"addc\" rs2=$b rd=$dst",
+        ],
+    );
+    passes(lanai(), &passed_on);
+    // With the wrong value of the flag, it is wrong, also this far away.
+    let wrong = passed_on.replace(SET, CLEAR);
+    fails(lanai(), &wrong, "misaligned");
+    // The flag is read before and after the instruction that does not read it.
+    let twice = [
+        COMPARE,
+        "SCC rd=$x cond=\"eq\"",
+        "ADD_R rs1=$a rs2=$x rd=$y",
+        "SCC rd=$z cond=\"eq\"",
+        "ADD_R rs1=$y rs2=$z rd=$dst",
+    ];
+    let pattern = "(add (add $a (eq $a $b)) (eq $a $b))";
+    let rule = |steps: &[&str]| format!("select add\n {pattern}\n {}", steps.join("\n "));
+    passes(lanai(), &rule(&twice));
+    // Only the last write before the instruction counts.
+    let mut again = twice.to_vec();
+    again.insert(3, SET);
+    fails(lanai(), &rule(&again), "it gives");
+}
+
+/// An instruction that keeps the old value of a flag in some cases needs it, also if the
+/// model says only that.
+#[test]
+fn a_flag_that_may_stay_is_not_forgotten() {
+    let (machine, abi) = (isa_arm::machine(), isa_arm::abi::aapcs32());
+    let mut model = TargetModel::derive(&machine, &abi).unwrap();
+    let rule = |condition: &str| {
+        format!(
+            "select both\n (and (eq $a $b) (eq $c $d))\n MOV_I rd=$z imm=0\n CMP_R rn=$a rm=$b\n \
+             CMP_R_COND rn=$c rm=$d cond=\"{condition}\"\n \
+             MOV_I_COND rd=$z -> $dst imm=1 cond=\"eq\""
+        )
+    };
+    passes(&model, &rule("eq"));
+    fails(&model, &rule("ne"), "it gives");
+    for (form, facts) in model.syntax.forms.iter().zip(&mut model.instructions) {
+        if form.form.name == "CMP_R_COND" {
+            for (register, access) in &mut facts.implicit {
+                assert_eq!((access.read, access.write), (true, Write::Sometimes));
+                // It decides whether the instruction compares, so it is read.
+                access.read = model.abi.registers.get(*register).unwrap().name == "cpsr_z";
+            }
+        }
+    }
+    passes(&model, &rule("eq"));
 }

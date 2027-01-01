@@ -2128,6 +2128,7 @@ fn words_near_the_code_are_apart() {
         let placements = (0..3).map(|index| Placement {
             address: 0x1000 + 4 * index,
             pool: (index == 0).then_some(word),
+            ..Placement::default()
         });
         let case = Case {
             about: About::Rule,

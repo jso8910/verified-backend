@@ -1026,7 +1026,10 @@ impl<'q> Question<'q> {
     ) -> Failure {
         match self.input(sequences, &example, case) {
             Ok(case) => match case.clone().mistake(self.model, self.rule) {
-                Ok(Some(mistake)) => Failure::Wrong(mistake),
+                Ok(Some(mistake)) => Failure::Wrong(match self.needs_flags(case) {
+                    true => format!("{mistake}. {READS_A_FLAG}"),
+                    false => mistake,
+                }),
                 Err(error) => Failure::Error(format!(
                     "the evaluator cannot run a counterexample: {error}"
                 )),
@@ -1041,7 +1044,21 @@ impl<'q> Question<'q> {
             Err(error) => Failure::Error(error),
         }
     }
+
+    /// Whether an example shows a mistake only with the flags of its instructions, see
+    /// [`Placement::flags`](rules::test::Placement::flags).
+    fn needs_flags(&self, mut case: Case) -> bool {
+        let placements = case.placements.iter_mut();
+        placements.for_each(|placement| placement.flags.clear());
+        matches!(case.mistake(self.model, self.rule), Ok(None))
+    }
 }
+
+/// A reader of the example would not find the reason: it is a flag that the example does not
+/// name, because the target model says that it does not matter.
+const READS_A_FLAG: &str = "The rule is wrong only because an instruction reads a flag after \
+                            other instructions have changed it. The target model does not say \
+                            that it reads this flag";
 
 /// What the instructions of these sequences leave in registers in an example, where the
 /// manual does not say it. Only the last sequence has instructions.

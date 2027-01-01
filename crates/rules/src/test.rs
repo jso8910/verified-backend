@@ -557,6 +557,9 @@ pub struct Placement {
     /// The address of the word near the code that it loads. `None` if it loads
     /// none, or for a random one.
     pub pool: Option<u32>,
+    /// Flags that other instructions change just before it. Only if every operand has a
+    /// register of its own, because nothing comes between the instructions otherwise.
+    pub flags: Vec<(ArchitecturalRegister, bool)>,
 }
 
 /// Everything that decides what both sides of a rule do.
@@ -644,7 +647,7 @@ impl Case {
             own = own.wrapping_add(model.instructions[step.form].size.into());
             Placement {
                 address,
-                pool: None,
+                ..Placement::default()
             }
         });
         let placements = placements.collect();
@@ -1217,6 +1220,8 @@ impl<'r> Run<'r> {
                 let value = held(places, &Place::Fixed(register));
                 copies.extend(value.map(|value| (register, value)));
             }
+            let flags = self.case.placements[index].flags.iter();
+            copies.extend(flags.map(|(flag, value)| (*flag, (*value).into())));
         }
         // A copy to a register that is always 0 changes nothing.
         let is_constant = |r| self.model.abi.registers.constant(r).is_some();
@@ -1350,7 +1355,9 @@ impl<'r> Run<'r> {
     fn numbers(&mut self, index: usize, pools: &mut Vec<(usize, u32)>) -> Result<Numbers, Stop> {
         let rule = self.rule;
         let step = &rule.steps()[index];
-        let Placement { address: own, pool } = self.case.placements[index];
+        let Placement {
+            address: own, pool, ..
+        } = self.case.placements[index];
         let mut values = vec![];
         let mut relocated = vec![];
         for (operand_index, operand) in step.operands.iter().enumerate() {

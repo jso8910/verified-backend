@@ -109,7 +109,17 @@ The table of overlaps in `Rules.cpp` has the same pairs. They must include every
 | `rd=$a -> r5` | `$a` is in `r5`, no longer the old value | The same |
 | `rd=r5 -> $x` | The old value of `r5` is in the register of `$x`. After the copy, `r5` is free, and another operand can be there | The old value is in the register of `$x`. No other value of the pattern is in `r5`, unless it is equal, because all of them are in their registers when the rule starts |
 | None, but the instruction reads `r5` by itself, or may leave it as it is | `r5` holds the value that the rule means | The same |
+| None, and the instruction does not read the flag `f` | `f` has a new unknown value, also if an earlier instruction of the rule wrote it | `f` holds what the last instruction wrote there |
+| None, but the instruction reads `f`, or may leave it as it is | `f` holds what the last instruction of the rule wrote there. If none did, it has a new unknown value | The same, but if none did, `f` has the unknown value from before the rule |
 | None, and only another instruction of the rule reads `r5` | Nothing is known about `r5`. LLVM can move that instruction, or copy its value earlier, and use `r5` for something else | `r5` holds the value that the rule means |
+
+**What the instruction reads comes from the target model** ([`Step::implicit`](rules.md#what-the-tool-works-out-itself)), and LLVM gets the same answer. If the model is wrong about a flag, LLVM can change the flag before an instruction that needs it. So the prover forgets each flag that the instruction does not read according to the model ([decision](decisions.md#what-llvm-asks-about-the-processor)). If the instruction reads it after all, the rule must be right for every value of it.
+
+- The value is new for each instruction. Otherwise two instructions that read the flag would seem to get the same value.
+- A later instruction that does read the flag according to the model gets the value of the last write again. So a flag can pass over an instruction that does not read it, and a right model makes no correct rule unprovable.
+- Every rule needs both proofs, so this holds for rules that become a pseudo-instruction too. The prover does not ask which ones do, because that answer comes from the same list.
+- If a counterexample is wrong only because of such a flag, the error says so. Then the mistake is in the model and not in the rule.
+- This is only about flags. If the model did not say that an instruction reads another register without an operand for it, such as the return address, the prover would not notice it.
 
 Two results of one instruction are never in the same register, also if it writes one of them by itself.
 
