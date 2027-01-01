@@ -31,7 +31,7 @@ The next question is Q581.
 - a) (recommended) Both harnesses show cycles, with one tool and one text. Submissions of an optimization are judged by cycles too.
 - b) Only the selection harness. Then there are two descriptions and two forms of the answer.
 
-**Q582 to Q586: how do agents see where the time goes?** Two later pieces of [the answers about where the time goes](decisions.md#harnesses-for-the-llm) (Q283, Q428 to Q432) wait for this. Q583 and Q584 block most of the second piece, and Q585 blocks the third. The first piece, marks in the compiler behind a hidden option, needs no answer and has started. No run waits. The facts come from a planner that read the code. Nothing was tried in a compiler yet.
+**Q582 to Q587: how do agents see where the time goes?** Two later pieces of [the answers about where the time goes](decisions.md#harnesses-for-the-llm) (Q283, Q428 to Q432) wait for this. Q583 and Q584 block most of the second piece, and Q585 blocks the third. The first piece, marks in the compiler behind a hidden option, has started. Only one function of it needs an answer (Q587). No run waits. The facts come from a planner that read the code. Nothing was tried in a compiler yet.
 
 **Q582: the second number of a `combine` rule.** Q431 gives a rewrite a second number: the cycles of what came from it. A `combine` rule also changes the program, but before instructions are chosen, so its number is harder to get.
 
@@ -62,6 +62,11 @@ The next question is Q581.
 2. A pattern can have at most 4 levels. This is how deep the compiler looks for a rule. Areas allow only 2.
 3. An agent may also ask about patterns outside its own area, because it sees the shares of all rules anyway (Q432).
 4. The line for copies, spills and the stack pointer also has the registers that a function saves at its start, copies because an instruction needs the same register twice, and the code of long jumps.
+
+**Q587: what belongs to a rewrite's second number?** Q431 says "the cycles of what came from it". An example is a rewrite of `x * 5` to `x + (x << 2)`, where the program loads `x` from memory. The compiler writes the load while it writes the result of the rewrite (read in the code). How often this happens in programs is not checked. One function of the first piece waits for this, and its author builds the rest meanwhile.
+
+- a) (recommended) Only instructions that do at least one operation of the rewrite's result, and the copies they need. Here these are the shift and the addition. If one instruction does such an operation and the load together, it counts too.
+- b) Everything that is written inside, so the load counts too. This is simpler. But a rewrite at the top of a large expression then gets nearly all of its cycles, also those that would be there without it.
 
 **Q571: may one half sentence that the designer has not seen stay in an explanation for agents?** Nothing waits for this any more: both ordered runs use it, because [what Claude may do while the designer cannot be reached](decisions.md#small-details-that-the-coordinator-may-settle) (Q550 a, points 2 and 3) covers it. The designer decides afterwards. If they decide otherwise, the results of the runs say so.
 
