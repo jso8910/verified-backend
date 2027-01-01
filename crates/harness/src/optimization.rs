@@ -650,9 +650,13 @@ impl<'m> Harness<'m> for Improvement<'m> {
 
     fn may_write(&self, model: &TargetModel, rules: &Rules) -> Result<(), String> {
         let place = self.place.as_ref();
-        let place = place.ok_or("nobody knows which other optimizations there are")?;
-        *self.not_told.lock().unwrap() = place.may_write(model, rules)?;
-        Ok(())
+        let old = place.map_or("", |place| place.nor_use_old_files(model));
+        self.ask_others(model, rules, &format!("are not written{old}"))
+    }
+
+    fn may_use(&self, model: &TargetModel, rules: &Rules) -> Result<(), String> {
+        let what = "are written, but nobody may use them";
+        self.ask_others(model, rules, what)
     }
 
     fn is_short(&self, call: &Call) -> Result<(), (Limit, String)> {
@@ -675,6 +679,21 @@ impl<'m> Harness<'m> for Improvement<'m> {
 }
 
 impl Improvement<'_> {
+    /// See [`Place::ask_others`]. `what` happens to the final rules if something is against them.
+    fn ask_others(&self, model: &TargetModel, rules: &Rules, what: &str) -> Result<(), String> {
+        let place = self.place.as_ref();
+        let place = place.ok_or("nobody knows which other optimizations there are")?;
+        let rules = rules.marked();
+        let rules = rules.iter().map(|marked| marked.rule().without_names());
+        let asked = place.ask_others(model, &rules.collect::<Vec<_>>());
+        let name = full_name(&place.run, &place.name);
+        let problems = asked
+            .map_err(|why| why.explain(&format!("the final rules of {name} {what}")))?
+            .problems;
+        *self.not_told.lock().unwrap() = problems;
+        Ok(())
+    }
+
     fn options(&self) -> &Options {
         let options = self.options.as_ref();
         options.expect("they are set before anybody gets the optimization")
@@ -879,6 +898,20 @@ struct Told {
     refused: Vec<(String, SearchedAgain)>,
 }
 
+/// Why nobody may use some rules, see [`Place::ask_others`].
+struct Against {
+    why: String,
+    /// As in [`Told`].
+    problems: Vec<String>,
+}
+
+impl Against {
+    /// `what` happens because of it.
+    fn explain(self, what: &str) -> String {
+        also(format!("{what}, because {}", self.why), self.problems)
+    }
+}
+
 /// See [`Place::answers_of_run`].
 struct AnswersOfRun {
     /// The whole log that they are from.
@@ -905,8 +938,9 @@ impl Place {
     /// proofs. All callers use this function. It looks at the logs of the optimizations
     /// `names`, at `new`, which this optimization has found, and at the log of the run, because
     /// the program can have been killed between any two of the files. An answer in one of
-    /// `names` that contradicts one in the log of the run counts too. The name of a rule does
-    /// not count. Each file is written whatever happens to the others, and nothing twice.
+    /// `names` that contradicts one in the log of the run counts too. Names in a rule do not
+    /// count, see [`Rule::without_names`]. Each file is written whatever happens to the others, and
+    /// nothing twice.
     fn tell(&self, model: &TargetModel, names: &[String], new: &[Contradiction]) -> Told {
         let mut told = self.tell_without_hint(model, names, new);
         self.hint_at_start(&mut told);
@@ -953,12 +987,13 @@ impl Place {
             let answers = Answers::read(model, &lines);
             let same = rules.iter().map(|rule| {
                 let same = match answers.rule(&rule.text) {
-                    Some(read) => vec![hash_without_name(model, read.clone())?],
-                    None => without_name(model, &rule.text)?,
+                    Some(read) => vec![read.clone()],
+                    None => without_names(model, &rule.text)?,
                 };
                 Ok((same, rule.text.clone()))
             });
-            let same = same.collect::<Result<BTreeMap<_, _>, String>>()?;
+            // Two of them can be the same rule.
+            let same = same.collect::<Result<Vec<_>, String>>()?;
             let answers = answers.about(model, &self.run, &rules)?;
             Ok((same, AnswersOfRun { log, answers }))
         });
@@ -1008,7 +1043,7 @@ impl Place {
             }
             let first = first.map_or(&[][..], |first| &first.rules);
             for why in &all {
-                let same = without_name(model, &why.rule);
+                let same = without_names(model, &why.rule);
                 if let Err(error) = &same {
                     told.unsure(format!("{error}. The rule: {}", why.rule));
                 }
@@ -1029,7 +1064,7 @@ impl Place {
                     if let Some(origin) = &rule.optimization
                         && origin != name
                         && same.is_ok()
-                        && without_name(model, &rule.text) == same
+                        && without_names(model, &rule.text) == same
                     {
                         let all = origins.entry(origin.clone()).or_default();
                         all.push(with(&rule.text));
@@ -1037,7 +1072,8 @@ impl Place {
                 }
                 match (&rules, &same) {
                     (Some(rules), Ok(same)) => {
-                        told.of_run.extend(rules.get(same).map(|rule| with(rule)));
+                        let all = rules.iter().filter(|(rule, _)| rule == same);
+                        told.of_run.extend(all.map(|(_, text)| with(text)));
                     }
                     // Its proofs say whether it has the rule.
                     _ => in_proofs.push(with(&why.rule)),
@@ -1069,24 +1105,27 @@ impl Place {
         told
     }
 
-    /// Q594: an error if the log of the run or of any of its optimizations has a contradiction
-    /// about one of these rules, under any name, or cannot be read. Otherwise, it gives what
-    /// could not be written about other contradictions.
-    fn may_write(&self, model: &TargetModel, rules: &Rules) -> Result<Vec<String>, String> {
-        let written = rules.views().map(|rule| without_name(model, rule.text));
-        let written = written.collect::<Result<BTreeSet<_>, _>>()?;
-        let names = optimizations_of(&self.runs, &self.run)?;
+    /// Q594, Q604 and Q605: what [`Self::tell`] has done, or an error if the log of the run or of
+    /// any of its optimizations has a contradiction about one of these rules, or cannot be read.
+    /// The rules are [`Rule::without_names`].
+    fn ask_others(&self, model: &TargetModel, rules: &[Rule]) -> Result<Told, Against> {
+        let unknown = |error| Against {
+            why: format!("nobody knows which other optimizations there are: {error}"),
+            problems: vec![],
+        };
+        let names = optimizations_of(&self.runs, &self.run).map_err(unknown)?;
         let mut told = self.tell_without_hint(model, &names, &[]);
         let mut all = vec![];
         add_new(&mut all, &told.of_run);
         add_new(&mut all, &told.named);
         // One that cannot be read can be about any of them.
         all.retain(|why| {
-            without_name(model, &why.rule).map_or(true, |same| written.contains(&same))
+            let same = without_names(model, &why.rule);
+            same.map_or(true, |same| same.iter().any(|rule| rules.contains(rule)))
         });
-        let name = full_name(&self.run, &self.name);
         let why = match reason_of(&all) {
             None if told.is_unsure => {
+                let name = full_name(&self.run, &self.name);
                 told.hint(&format!(
                     "repair or move this log, and then use `vb final-rules {name}` or `--continue`"
                 ));
@@ -1100,12 +1139,51 @@ impl Place {
                 self.hint_at_start(&mut told);
                 match reason {
                     Some(reason) => format!("there is a contradiction about one of them: {reason}"),
-                    None => return Ok(told.problems),
+                    None => return Ok(told),
                 }
             }
         };
-        let why = format!("the final rules of {name} are not written, because {why}");
-        Err(also(why, told.problems))
+        Err(Against {
+            why,
+            problems: told.problems,
+        })
+    }
+
+    /// What an error adds to "are not written" if files of an earlier end are there. They can
+    /// say "proved", because nobody can mark them if a log cannot be read.
+    fn nor_use_old_files(&self, model: &TargetModel) -> &'static str {
+        let name = full_name(&self.run, &self.name);
+        let folder = files_of(&self.finished, &model.machine.name, &name);
+        // One that nobody may look at can be there.
+        match folder.try_exists().unwrap_or(true) {
+            true => ", and nobody may use the files that are there",
+            false => "",
+        }
+    }
+
+    /// Q605: an error if another optimization has found a contradiction about a rule that this
+    /// one has now, before anybody works on it. A rule that it has replaced or removed since does
+    /// not count, as for a start (Q483).
+    fn may_go_on(&self, model: &TargetModel) -> Result<Vec<String>, String> {
+        let lines = lines_in(&folder_in(&self.runs, &self.run, &self.name)?)?;
+        let mut rules = vec![];
+        for rule in rules_after(model, &lines)? {
+            rules.extend(without_names(model, &rule.text)?);
+        }
+        let name = full_name(&self.run, &self.name);
+        let old = self.nor_use_old_files(model);
+        let asked = self.ask_others(model, &rules);
+        let told = asked.map_err(|why| {
+            why.explain(&format!(
+                "{name} does not go on with its rules, and its final rules are not written{old}"
+            ))
+        })?;
+        // This one has replaced the rule, but the log of the run has it now, and Q475 is about
+        // all rules of the run.
+        match reason_of(&told.of_run) {
+            Some(why) => Err(also(why, told.problems)),
+            None => Ok(told.problems),
+        }
     }
 
     /// What new answers of this optimization are also compared with, if its start has replaced
@@ -1149,7 +1227,7 @@ fn optimizations_of(runs: &Path, run: &str) -> Result<Vec<String>, String> {
 }
 
 /// Q577: writes contradictions into the files of all optimizations of this run that have the
-/// rule, under any name. Files that do not have it stay as they are. Returns what was not
+/// rule, with any names. Files that do not have it stay as they are. Returns what was not
 /// possible.
 pub fn mark_optimizations(
     model: &TargetModel,
@@ -1197,16 +1275,20 @@ pub fn mark_optimizations(
     problems.collect()
 }
 
-/// The same for each rule that differs only in its name. The steps of its proof do not count:
-/// a contradiction is about the rule.
-fn without_name(model: &TargetModel, text: &str) -> Result<Vec<String>, String> {
-    let rules = RuleSet::parse(model, text)?.rules.into_iter();
-    rules.map(|rule| hash_without_name(model, rule)).collect()
+/// See [`Rule::without_names`]. The steps of its proof do not count: a contradiction is about the
+/// rule.
+fn without_names(model: &TargetModel, text: &str) -> Result<Vec<Rule>, String> {
+    let rules = RuleSet::parse(model, text)?.rules;
+    Ok(rules.iter().map(Rule::without_names).collect())
 }
 
-fn hash_without_name(model: &TargetModel, mut rule: Rule) -> Result<String, String> {
-    rule.name = "same".into();
-    proofs::rule_hash(model, &rule, None)
+/// The same for what was not possible.
+fn add_problems(all: &mut Vec<String>, others: Vec<String>) {
+    for other in others {
+        if !all.contains(&other) {
+            all.push(other);
+        }
+    }
 }
 
 /// Adds those that are not there yet.
@@ -1552,7 +1634,7 @@ impl<'m> Optimization<'m> {
         if let Ok(lines) = lines_in(&folder) {
             check_isa(&lines, &model.machine.name, &who)?;
         }
-        let told = place.tell(model, &names, &[]);
+        let mut told = place.tell(model, &names, &[]);
         let why = match is_continued && !told.found.is_empty() {
             true => reason_of(&told.found),
             // One about any rule of the run counts, also when this one continues (Q475).
@@ -1560,11 +1642,16 @@ impl<'m> Optimization<'m> {
         };
         let why = match why {
             Some(why) => why,
-            // Q484. When one continues, the next step says which log cannot be read.
+            // Q484. When one continues, `may_go_on` says which log cannot be read.
             None if told.is_unsure && !is_continued => {
                 format!("nobody knows whether the prover contradicts itself about a rule of {run}")
             }
-            None => return Ok(told),
+            None => {
+                if is_continued {
+                    add_problems(&mut told.problems, place.may_go_on(model)?);
+                }
+                return Ok(told);
+            }
         };
         Err(also(why, told.problems))
     }
@@ -5423,7 +5510,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        common::{LIMIT, folder, model, model_within},
+        common::{LIMIT, folder, model, model_within, versions},
         hand_written::rule_file,
         log::{
             ChangedFiles, ComparedGroup, ComparedProgram, ComparedRules, MeasuringTimes,
@@ -5826,6 +5913,115 @@ mod tests {
         let told = place.tell(model, &["new".into()], &[why]);
         assert!(told.problems.is_empty(), "{:?}", told.problems);
         assert_eq!((told.found.len(), told.of_run.len()), (1, 0));
+    }
+
+    /// Q604: an optimization ends with the rule [`OWN`] while another one does this, at `step`.
+    /// Returns what the end says, whether the log has its last line, and the files.
+    fn end_while(
+        name: &str,
+        step: Step,
+        act: impl FnOnce(&Path) + Send + 'static,
+    ) -> (Result<Vec<String>, String>, bool, String) {
+        let model = model("toymin");
+        let (mut run, of_run) = start_of(name, OWN, None);
+        run.name = full_name("run", "opt");
+        let origin = (OWN.into(), Origin::Llm(run.name.clone()));
+        run.harness.origins = [origin].into();
+        write_log(&of_run.join("other"), vec![Event::Ending]);
+        let finished = of_run.with_file_name("rules");
+        let other = of_run.join("other");
+        at(&run, step, move |_| act(&other));
+        let ended = run.finish(&finished, &versions(model));
+        let has_ended = lines_in(&of_run.join("opt")).unwrap();
+        let is_last = |line: &Line| matches!(line.event, Event::Finished);
+        let proofs = proofs_in(&files_of(&finished, "toymin", &run.name), "toymin");
+        let proofs = fs::read_to_string(proofs).unwrap();
+        // Nobody waits for anybody, and trying again ends in the same way. The files are still
+        // there, and can have no mark.
+        let again = run.finish(&finished, &versions(model));
+        assert_eq!(again.is_ok(), ended.is_ok());
+        if let Err(error) = again {
+            let expected = "the final rules of run/opt are not written, and nobody may use the \
+                            files that are there, because ";
+            assert!(error.starts_with(expected), "{error}");
+        }
+        (ended, has_ended.iter().any(is_last), proofs)
+    }
+
+    /// Adds a contradiction to the log in this folder, as whoever finds one does first.
+    fn find(folder: &Path, rule: &str) {
+        let why = contradiction(About::Rule, "own", rule, "both");
+        let mut log = Log::open(folder).unwrap().0;
+        log.append(Event::Contradicted(vec![why])).unwrap();
+    }
+
+    /// The other one has written its log, and is killed before it marks the files, or finds none.
+    #[test]
+    fn a_contradiction_while_the_files_are_written_marks_them() {
+        let renamed = OWN
+            .replace("select own", "select x")
+            .replace("$a", "$other");
+        for (name, step) in [("before", Step::MayWrite), ("after", Step::Written)] {
+            let name = format!("optimization-ends-{name}");
+            let rule = renamed.clone();
+            let (ended, has_ended, proofs) =
+                end_while(&name, step, move |other| find(other, &rule));
+            let error = ended.unwrap_err();
+            for part in [
+                "the final rules of run/opt are written, but nobody may use them",
+                "SERIOUS MISTAKE",
+                "the optimization other",
+            ] {
+                assert!(error.contains(part), "{error}");
+            }
+            assert!(!has_ended);
+            assert!(proofs.contains(" wrong contradicted "), "{error}\n{proofs}");
+        }
+        // It marks the files itself, and both do it.
+        let (ended, _, proofs) = end_while("optimization-ends-both", Step::Written, |other| {
+            find(other, OWN);
+            let of_run = other.parent().unwrap();
+            let why = contradictions_in(&lines_in(other).unwrap());
+            let runs = of_run.parent().unwrap();
+            let marked =
+                mark_optimizations(model("toymin"), (runs, "run"), &runs.join("rules"), &why);
+            assert_eq!(marked, [""; 0]);
+        });
+        assert!(ended.is_err());
+        assert_eq!(
+            proofs.matches(" wrong contradicted ").count(),
+            1,
+            "{proofs}"
+        );
+    }
+
+    #[test]
+    fn a_log_that_is_damaged_while_the_files_are_written_is_named() {
+        let (ended, has_ended, _) =
+            end_while("optimization-ends-damaged", Step::Written, |other| {
+                fs::write(other.join(log::FILE), "damaged\n").unwrap();
+            });
+        let error = ended.unwrap_err();
+        for part in [
+            "nobody may use them",
+            "nobody knows whether",
+            "run/other/log.jsonl: line 1: ",
+            "repair or move this log",
+        ] {
+            assert!(error.contains(part), "{error}");
+        }
+        assert!(!has_ended);
+    }
+
+    /// Nobody would write this rule, which only looks like the own one.
+    #[test]
+    fn a_contradiction_about_another_rule_lets_the_files_stay() {
+        let (ended, has_ended, proofs) =
+            end_while("optimization-ends-other", Step::Written, |other| {
+                find(other, &OWN.replace("(add $a $a)", "(add $a $b)"));
+            });
+        assert!(ended.is_ok() && has_ended, "{ended:?}");
+        assert!(!proofs.contains("contradicted"), "{proofs}");
     }
 
     #[test]

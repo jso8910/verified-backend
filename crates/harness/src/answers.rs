@@ -12,7 +12,7 @@ use search::Versions;
 
 use crate::{
     log::{Contradiction, Earlier, Event, Line, SearchedAgain, StackPointer, Verdict, word},
-    proved::{Logged, Marked, NotProved, contradiction, nameless, rules_after},
+    proved::{Logged, Marked, NotProved, contradiction, rules_after},
     tools::{Call, CheckArguments},
 };
 
@@ -84,14 +84,14 @@ pub struct Answers {
     all: Vec<Answer>,
     /// What gives the answers from here on, see [`Event::Started`].
     prover: Option<Versions>,
-    /// The [`nameless`] rule of each text, because reading one can need the solver. `None` if
+    /// [`Rule::without_names`] of each text, because reading one can need the solver. `None` if
     /// it is not a rule any more.
     rules: BTreeMap<String, Option<Rule>>,
 }
 
 #[derive(Clone)]
 struct Answer {
-    /// Without its name, see [`nameless`].
+    /// See [`Rule::without_names`]: answers about equal ones are compared.
     rule: Rule,
     text: String,
     said: Said,
@@ -110,10 +110,10 @@ impl Answer {
     }
 }
 
-/// The rule in this text, see [`nameless`].
+/// The rule in this text, see [`Rule::without_names`].
 fn read_rule(model: &TargetModel, text: &str) -> Option<Rule> {
     match &RuleSet::parse(model, text).ok()?.rules[..] {
-        [rule] => Some(nameless(rule)),
+        [rule] => Some(rule.without_names()),
         _ => None,
     }
 }
@@ -168,7 +168,7 @@ impl Answers {
         Ok(answers)
     }
 
-    /// The [`nameless`] rule in this text, if an answer had the same text.
+    /// The rule in this text, see [`Rule::without_names`], if an answer had the same text.
     pub fn rule(&self, text: &str) -> Option<&Rule> {
         self.rules.get(text)?.as_ref()
     }
@@ -185,10 +185,10 @@ impl Answers {
     }
 
     /// These answers of a run, without each "proved" that does not count any more in an
-    /// optimization whose log has this (Q570): one about exactly this rule, from before the
-    /// refusal, and known to be from another version than the one that refused it. Everything
-    /// else still counts, such as an answer about the stack pointer. Nobody may use this for the
-    /// answers of an optimization.
+    /// optimization whose log has this (Q570): one about this rule with any names (Q613), from
+    /// before the refusal, and known to be from another version than the one that refused it.
+    /// Everything else still counts, such as an answer about the stack pointer. Nobody may use
+    /// this for the answers of an optimization.
     pub fn without_refused(&self, model: &TargetModel, again: &SearchedAgain) -> Self {
         let old = &again.old.text;
         let old = self.rule(old).cloned().or_else(|| read_rule(model, old));
@@ -314,7 +314,7 @@ impl Answers {
     /// without an answer in time between the two changes nothing. It names the last such line
     /// of the log, if there is one.
     pub fn against(&self, new: &New) -> Option<Contradiction> {
-        let old = self.opposite(&nameless(new.rule), &new.said)?;
+        let old = self.opposite(&new.rule.without_names(), &new.said)?;
         let (about, question) = match new.said {
             Said::Rule(_) => (About::Rule, "whether it is right"),
             Said::StackPointer(_) => (
@@ -336,13 +336,13 @@ impl Answers {
 
     /// Adds where a log has an answer that cannot be right if this one is.
     pub fn explain(&self, new: &New, why: Contradiction) -> Contradiction {
-        match self.opposite(&nameless(new.rule), &new.said) {
+        match self.opposite(&new.rule.without_names(), &new.said) {
             Some(old) => old.explain(why),
             None => why,
         }
     }
 
-    /// The last such answer, if possible in the own log.
+    /// The last such answer about the same rule, if possible in the own log.
     fn opposite(&self, rule: &Rule, said: &Said) -> Option<&Answer> {
         let others = self.all.iter();
         let others = others.filter(|old| old.rule == *rule && old.said.contradicts(said));
@@ -356,7 +356,7 @@ impl Answers {
     /// call can get one about the same rule before that, so it is remembered at once.
     pub fn add_new(&mut self, new: &New) -> Option<Contradiction> {
         let contradiction = self.against(new);
-        let rule = nameless(new.rule);
+        let rule = new.rule.without_names();
         self.rules.insert(new.text.into(), Some(rule.clone()));
         self.all.push(Answer {
             rule,
@@ -501,12 +501,63 @@ mod tests {
         assert_eq!(of_run.all[0].run.as_deref(), Some("run"));
     }
 
-    /// Q570: only a "proved" of another version about exactly the replaced rule.
+    /// Q606: the names of the values do not count either, in the log of one run and in two logs.
+    #[test]
+    fn answers_about_a_rule_with_other_names_are_compared() {
+        let model = model("toymin");
+        let long = "select long\n  (sub (sub $a $b) $c)\n  SUB rd=$t ra=$a rb=$b\n  \
+                    SUB rd=$dst ra=$t rb=$c";
+        let renamed = "select long\n  (sub (sub $t $c) $x)\n  SUB rd=$a ra=$t rb=$c\n  \
+                       SUB rd=$dst ra=$a rb=$x";
+        let swapped = long.replace("SUB rd=$t ra=$a rb=$b", "SUB rd=$t ra=$b rb=$a");
+        for (first, other, is_same) in [
+            (long, renamed, true),
+            (long, &*swapped, false),
+            (renamed, &*swapped, false),
+            (
+                "rewrite x\n  (sub $a (sub $b $c))\n  (add (sub $a $b) $c)",
+                "rewrite y\n  (sub $c (sub $a $b))\n  (add (sub $c $a) $b)",
+                true,
+            ),
+            (
+                "combine x\n  (add (sub $a $b) $b)\n  $a",
+                "combine x\n  (add (sub $b $a) $a)\n  $b",
+                true,
+            ),
+            (
+                "combine x\n  (add (sub $a $b) $b)\n  $a",
+                "combine x\n  (add (sub $a $b) $b)\n  $b",
+                false,
+            ),
+        ] {
+            let change = || {
+                let change = json!({ "call": 0, "removed": [], "added": [first] });
+                Event::Changed(serde_json::from_value(change).unwrap())
+            };
+            let lines = log(vec![change(), proved(&[first])]);
+            let of_run = Answers::of_run(model, "run", &lines).unwrap();
+            let rule = &RuleSet::parse(model, other).unwrap().rules[0];
+            let wrong = Err::<(), _>(NotProved::Wrong("an example".into()));
+            let new = New::rule(rule, other, &wrong).unwrap();
+            for known in [Answers::read(model, &lines), of_run] {
+                assert_eq!(known.against(&new).is_some(), is_same, "{other}");
+                assert_eq!(known.clone().add_new(&new).is_some(), is_same, "{other}");
+            }
+            // The run still has the rule of this answer.
+            let lines = log(vec![change(), proved(&[other])]);
+            let of_run = Answers::of_run(model, "run", &lines).unwrap();
+            assert_eq!(texts(&of_run).len(), usize::from(is_same), "{other}");
+        }
+    }
+
+    /// Q570 and Q613: only a "proved" of another version about the replaced rule, with any names.
     #[test]
     fn only_an_old_proof_of_the_replaced_rule_does_not_count() {
         let model = model("toymin");
         let wrong = "select add\n  (add $a $b)\n  SUB rd=$dst ra=$a rb=$b";
         let renamed = wrong.replace("select add\n", "select plus\n");
+        let other_names = wrong.replace("$a", "$x");
+        let swapped = wrong.replace("ra=$a rb=$b", "ra=$b rb=$a");
         let version = |tool: &str| json!({ "specification": "s", "tool": tool, "z3": "1" });
         let again: SearchedAgain = serde_json::from_value(json!({
             "optimization": "first", "old_name": "add", "old": { "text": wrong, "line": 0 },
@@ -518,6 +569,11 @@ mod tests {
             (wrong, "proved", Some("old"), false),
             (wrong, "proved", Some("another"), false),
             (&*renamed, "proved", Some("old"), false),
+            (&*other_names, "proved", Some("old"), false),
+            (&*other_names, "proved", Some("now"), true),
+            (&*other_names, "proved", None, true),
+            (&*other_names, "wrong", Some("old"), true),
+            (&*swapped, "proved", Some("old"), true),
             (wrong, "proved", Some("now"), true),
             (wrong, "proved", None, true),
             (wrong, "wrong", Some("old"), true),

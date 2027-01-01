@@ -242,6 +242,12 @@ pub trait Harness<'m>: Default {
         Ok(())
     }
 
+    /// Why nobody may use the final files with these rules, which are there now. Then they say
+    /// so themselves, if that is possible.
+    fn may_use(&self, _: &TargetModel, _: &Rules) -> Result<(), String> {
+        Ok(())
+    }
+
     /// Refuses a text that is over a limit which only this harness has. The log does not get
     /// it either.
     fn is_short(&self, _: &Call) -> Result<(), (Limit, String)> {
@@ -266,6 +272,10 @@ pub(crate) enum Step {
     Claimed,
     /// The run ends, and all of its rules are proved again.
     ProvedAgain,
+    /// Nothing is against the final files, and they come next. The state is locked.
+    MayWrite,
+    /// The final files are there, and the state is locked.
+    Written,
     /// The rules of the search are proved, and they change the run next.
     SearchProved,
     /// Both sides of a measurement are there, and nothing is locked.
@@ -1374,6 +1384,7 @@ impl<'m, H: Harness<'m>> Shared<'m, H> {
         }
         // As late as possible, because others can find contradictions during the proofs.
         self.harness.may_write(self.model, &rules)?;
+        self.reach(Step::MayWrite);
         let missing = H::missing(&state.own);
         let proofs = ProofFile {
             versions: versions.clone(),
@@ -1422,6 +1433,11 @@ impl<'m, H: Harness<'m>> Shared<'m, H> {
             }
             return Err(error);
         }
+        self.reach(Step::Written);
+        // Q604. Whoever finds a contradiction writes its log first, and then marks the files that
+        // are there. So either it has seen these files, or this sees its log. Before the last
+        // line, so that the next try does all of this again if the program is killed here.
+        self.harness.may_use(self.model, &rules)?;
         if is_last && !is_finished {
             state.record(self.model, Event::Finished)?;
         }
@@ -1790,7 +1806,7 @@ pub fn with_files(
 }
 
 /// Writes contradictions into a file with proofs. Returns the errors, and the names of the rules
-/// that the file does not have, under any name.
+/// that the file does not have, with any names.
 pub fn store_in(
     model: &TargetModel,
     all: &[Contradiction],
@@ -1826,7 +1842,7 @@ pub fn store(model: &TargetModel, all: &[Contradiction], proofs: &Path) -> Vec<S
     }
     if !missing.is_empty() {
         problems.push(format!(
-            "the file with the proofs of this run does not have this rule, under any name, so it \
+            "the file with the proofs of this run does not have this rule, with any names, so it \
              does not say this: `{}`",
             missing.join("`, `")
         ));

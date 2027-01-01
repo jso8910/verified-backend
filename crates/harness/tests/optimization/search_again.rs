@@ -269,6 +269,52 @@ fn an_agent_hears_that_the_replaced_rule_is_wrong() {
     assert_eq!(fs::read(&log).unwrap(), before, "the run stays as it is");
 }
 
+/// Q613: the run also has an old answer about the refused rule with other names of its values.
+#[test]
+fn the_names_of_the_values_of_the_replaced_rule_do_not_count() {
+    let renamed = WRONG_ADD.replace("$a", "$x").replace("$b", "$a");
+    let refused_beside = |name: &str, prover: &Versions| {
+        let folder = refused(name);
+        add_answer(&log_of_run(&folder), prover, &renamed, "proved");
+        folder
+    };
+    let folder = refused_beside("other-names", &other());
+    let start = |name| try_start(model("toymin"), &folder, (RUN, name), with("add"));
+    let run = start(NAME).unwrap();
+    assert_eq!(
+        first(&folder, NAME).searched_again.unwrap().old_prover,
+        other()
+    );
+    begin(&run);
+    is_refused(&run);
+    drop(run);
+    let run = resume(model("toymin"), &folder, options()).unwrap();
+    let answer = submit_again(&run, &renamed).unwrap();
+    assert_eq!(answer["state"], "refused", "{answer}");
+    work(&run);
+    run.rules().unwrap();
+    drop(run);
+    // A later start reads both logs.
+    drop(start("second").unwrap());
+
+    // The version that refuses the rule has proved it too.
+    let folder = refused_beside("other-names-today", &Versions::current());
+    let error = try_with(&folder, NAME, with("add")).unwrap_err();
+    assert!(error.contains("SERIOUS MISTAKE"), "{error}");
+    // Or it does that after the start.
+    let folder = refused("other-names-later");
+    try_with(&folder, NAME, with("add")).unwrap();
+    add_answer(
+        &log_of_run(&folder),
+        &Versions::current(),
+        &renamed,
+        "proved",
+    );
+    let error = resume(model("toymin"), &folder, options()).map(drop);
+    let error = error.unwrap_err();
+    assert!(error.contains("SERIOUS MISTAKE"), "{error}");
+}
+
 /// Q570: everything else ends the optimization and the run, as without the option.
 #[test]
 fn every_other_contradiction_is_still_serious() {

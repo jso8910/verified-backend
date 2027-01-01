@@ -1486,7 +1486,7 @@ fn a_rule_that_is_wrong_now_is_wrong_in_the_file() {
         assert_eq!((why.about(), &*why.rule), (About::Rule, WRONG));
         assert_eq!(fs::read_to_string(&file).unwrap(), new);
         // Q357: then nothing else would say it.
-        let is_missing = "does not have this rule, under any name, so it does not say this: `or`";
+        let is_missing = "does not have this rule, with any names, so it does not say this: `or`";
         assert_eq!(error.contains(is_missing), old == &honest, "{error}");
     }
     fs::write(&file, with_answer(&mistaken, "or", "wrong contradicted")).unwrap();

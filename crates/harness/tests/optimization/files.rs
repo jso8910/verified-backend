@@ -436,8 +436,11 @@ fn nothing_is_written_if_another_optimization_has_a_contradiction() {
             assert!(error.contains(part), "{error}");
         }
     }
+    // It continues before the log is damaged, because it does not do so afterwards (Q605).
+    fs::write(&other, &right).unwrap();
+    let run = at_end(&test, NAME).unwrap();
     fs::write(&other, format!("damaged\n{right}")).unwrap();
-    for error in refused(&test, at_end(&test, NAME).unwrap()) {
+    for error in refused(&test, run) {
         let place = format!("{}: line 1: ", other.display());
         let next = "What to do next: repair or move this log, and then use `vb final-rules \
                     run/faster` or `--continue`";
@@ -448,6 +451,7 @@ fn nothing_is_written_if_another_optimization_has_a_contradiction() {
     }
 
     // What a killed program leaves, and a rule that nobody would write.
+    fs::write(&other, &right).unwrap();
     let run = at_end(&test, NAME).unwrap();
     let versions = versions(model("toymin"));
     let write = || run.write_unfinished(&finished(&test), &versions);
@@ -468,8 +472,21 @@ fn nothing_is_written_if_another_optimization_has_a_contradiction() {
     let (model, rules) = (model("toymin"), finished(&test));
     let _ = Optimization::tell_run(model, &test.folder, (RUN, "x"), &rules, false);
     assert_eq!(marked(&test, NAME), 1);
-    assert!(write().unwrap_err().contains("two answers"));
+    let old = "are not written, and nobody may use the files that are there";
+    let error = write().unwrap_err();
+    assert!(
+        error.contains("two answers") && error.contains(old),
+        "{error}"
+    );
     assert_eq!(marked(&test, NAME), 1);
+    // `--continue` says it too, also if nobody could mark them.
+    drop(run);
+    fs::write(&other, format!("damaged\n{right}")).unwrap();
+    let error = at_end(&test, NAME).map(drop).unwrap_err();
+    assert!(
+        error.contains("does not go on") && error.contains(old),
+        "{error}"
+    );
 }
 
 /// The log of an older run does not say that it wrote files.
