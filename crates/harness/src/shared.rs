@@ -410,7 +410,7 @@ impl<'m, H: Harness<'m>> Shared<'m, H> {
                 proofs.as_deref(),
             ));
         }
-        let mut answers = Answers::read(model, &lines);
+        let mut answers = others.read_another(model, &lines);
         answers.extend(others);
         let rules = Rules::restore(model, &lines, &mut answers, &settings);
         let (rules, questions) = rules.map_err(|why| {

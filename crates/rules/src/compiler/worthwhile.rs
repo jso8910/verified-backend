@@ -6,7 +6,7 @@ use super::{
     Compiler, Match, NoCosts, Path, Prepared, Register, Tree, everything, extract, name,
     own_constants, replacement_of, unknowns,
 };
-use crate::{Action, Node, Rule, cost::Cost, number::Constants, registers::Registers};
+use crate::{Action, Node, Rule, cost::Cost, number::Constants};
 
 /// Constants for which the costs without a rule and with it are always the same two.
 #[derive(Clone, Debug)]
@@ -136,28 +136,18 @@ impl Compiler<'_> {
     /// The rules that can be used wherever this one can: with all registers that it takes, and
     /// at least as late, because some rules are not possible any more while flags are in use or
     /// after registers are chosen. It is one of them.
-    pub(super) fn usable_instead(&self, index: usize) -> Result<Vec<bool>, String> {
+    pub(super) fn usable_instead(&self, index: usize) -> Vec<bool> {
         let own = &self.rules[index];
-        let classes = |rule| -> Result<Vec<_>, String> {
-            let registers = Registers::new(self.model, rule)?;
-            Ok(registers
-                .classes()
-                .map(|(_, class)| class.to_vec())
-                .collect())
-        };
         // The registers that at least one of its values can be in.
-        let taken: HashSet<_> = classes(own.rule)?.into_iter().flatten().collect();
-        let is_wide = |other| {
-            classes(other).is_ok_and(|classes| {
-                let is_in_all = |register| classes.iter().all(|class| class.contains(register));
-                taken.iter().all(is_in_all)
-            })
+        let taken: HashSet<_> = own.classes.iter().flatten().collect();
+        let is_wide = |other: &Prepared| {
+            let is_in_all = |register| other.classes.iter().all(|class| class.contains(register));
+            taken.iter().all(|register| is_in_all(register))
         };
         let others = self.rules.iter().enumerate();
-        let is_usable = others.map(|(number, other)| {
-            number == index || other.latest >= own.latest && is_wide(other.rule)
-        });
-        Ok(is_usable.collect())
+        let is_usable = others
+            .map(|(number, other)| number == index || other.latest >= own.latest && is_wide(other));
+        is_usable.collect()
     }
 
     /// What a selection rule of this compiler costs, and what the cheapest instructions for
@@ -174,7 +164,7 @@ impl Compiler<'_> {
         let Some(path) = path else {
             return Ok(vec![]);
         };
-        let mut is_used = self.usable_instead(index).map_err(NotCompared::failed)?;
+        let mut is_used = self.usable_instead(index);
         is_used[index] = false;
         let Prepared { rule, cost, .. } = &self.rules[index];
         let old = self.costs(&is_used, &Rc::new(tree), &[], rule.into, path);
