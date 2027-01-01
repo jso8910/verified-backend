@@ -318,7 +318,7 @@ impl Rule {
         }
     }
 
-    fn is_combine(&self) -> bool {
+    pub fn is_combine(&self) -> bool {
         match self.action {
             Action::Combine(_) => true,
             Action::Select(_) | Action::Rewrite(_) => false,

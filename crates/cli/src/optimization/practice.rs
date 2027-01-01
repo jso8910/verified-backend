@@ -72,6 +72,9 @@ fn work<'m>(
     let finished = logs.join("rules");
     let folders = (logs, &*finished);
     let interrupts = Interrupts::listen()?;
+    if let Some(report) = options.end_again(model, folders)? {
+        return Ok(report);
+    }
     interrupts.end_at_second(|| {
         options.settings.check_client(&interrupts)?;
         if is_real {
@@ -343,11 +346,28 @@ hang
     practice.step(&orchestrator, 1, &[WAIT_FOR_ALL, &end_run()]);
     practice.step(&improves, 1, &[&ends]);
     practice.step(&reports, 0, &[&write_report()]);
+    // After Ctrl-C, there are no files, and only an agent can go on.
+    let scope = cli::unseen::PUBLIC;
+    let files = harness::files_of(&practice.logs.join("rules"), "toymin", PLACE);
+    let final_rules = |more: &[&str]| -> Checked<String> {
+        let mut command = FinalRules::parse(PLACE, more).map_err(Error::msg)?;
+        let isa = command.read_log(&scope, &practice.logs)?;
+        assert_eq!(isa, "toymin");
+        let folders = (&*practice.logs, &*practice.logs.join("rules"));
+        command
+            .write(common::model("toymin"), folders)
+            .map_err(Error::msg)
+    };
+    assert!(!files.exists());
+    let error = final_rules(&[]).unwrap_err().to_string();
+    assert!(error.contains("--continue"), "{error}");
+    assert!(!files.exists());
     let report = practice.continues();
     println!("{report}");
     for expected in [
         "The orchestrator has ended it, and the final report is written.",
         "changed files.",
+        "Its rules are in rules/toymin/run.practice, with their proofs.",
         "Accepted (1):",
         "submission 1 of round1-group2-agent1",
         "Reports below that complain about areas: 1.",
@@ -376,6 +396,146 @@ hang
         (practice.count(is_agent), practice.count(is_report)),
         (4, 1)
     );
+    // Each start adds a line to the log, so only the time can be another one.
+    let without_time = |report: &str| -> Vec<String> {
+        let lines = report.lines().filter(|line| !line.starts_with("Time from"));
+        lines.map(str::to_owned).collect()
+    };
+    assert_eq!(without_time(&again), without_time(&report));
+    let mut raised = practice.start("--continue --raise-budget-to 200000");
+    assert!(raised.wait().unwrap().success());
+    let error = practice.text("error", "report");
+    assert!(
+        error.contains("only a run stopped by its budget"),
+        "{error}"
+    );
+    check_files(&practice, &files);
+
+    // The same files without an LLM, also if the tools of a measurement are others now, and
+    // although the log is from before an optimization wrote its rules.
+    let log = practice.logs.join(PLACE).join("log.jsonl");
+    let whole = fs::read_to_string(&log).unwrap();
+    let old: String = whole
+        .split_inclusive('\n')
+        .take_while(|line| !line.contains("\"event\":{\"proved_again\""))
+        .collect();
+    assert!(old.len() < whole.len() && old.contains("report_written"));
+    let (first, others) = old.split_once('\n').unwrap();
+    let mut first: serde_json::Value = serde_json::from_str(first).unwrap();
+    let versions = first["event"]["optimizes"]["versions"].as_object_mut();
+    for version in versions.unwrap().values_mut() {
+        *version = "another".into();
+    }
+    // The limit of a later start counts.
+    first["event"]["optimizes"]["proof_seconds"] = json!(7.0);
+    let old = format!("{first}\n{others}");
+    let names = ["toymin.rules", "toymin.proofs"];
+    let read = || names.map(|name| fs::read_to_string(files.join(name)).unwrap());
+    let before = read();
+    fs::remove_dir_all(&files).unwrap();
+
+    // If its budget was used up, it writes them too, but stays open.
+    let number = old.lines().count();
+    let event = json!({ "runner": "budget_stopped" });
+    let used = json!({ "number": number, "milliseconds": 0, "event": event });
+    fs::write(&log, format!("{old}{used}\n")).unwrap();
+    for _ in 0..2 {
+        let text = final_rules(&[]).unwrap();
+        assert!(text.contains("with their proofs."), "{text}");
+        assert_eq!(read(), before);
+        let is_end = |event: &Event| matches!(event, Event::Ending | Event::Finished);
+        assert_eq!(practice.count(is_end), 0);
+    }
+    fs::remove_dir_all(&files).unwrap();
+
+    // As for `vb breakdown`, an error quotes nothing of such a log.
+    fs::write(&log, format!("{}\n{old}", cli::unseen::WARNING_NAMES[0])).unwrap();
+    assert!(cli::unseen::is_protected(&final_rules(&[]).unwrap_err()));
+
+    fs::write(&log, old).unwrap();
+    let mut command = FinalRules::parse(PLACE, &[]).unwrap();
+    command.read_log(&scope, &practice.logs).unwrap();
+    assert_eq!(command.settings.proof_limit, Duration::from_secs(60));
+    let breakdown = |finished: &Path| {
+        let (text, problem) =
+            cli::breakdown::breakdown_with(&scope, &practice.logs, PLACE, None, finished).unwrap();
+        (text, problem)
+    };
+    let finished = practice.logs.join("rules");
+    let (text, problem) = breakdown(&finished);
+    assert!(text.contains("has written no files yet"), "{text}");
+    assert_eq!(problem, None);
+    {
+        let _lock = harness::log::Log::open(&practice.logs.join(PLACE)).unwrap();
+        assert!(final_rules(&[]).is_err());
+    }
+    let again = final_rules(&["--seconds", "60"]).unwrap();
+    assert!(again.contains("the final report is written"), "{again}");
+    assert_eq!(read(), before);
+    check_files(&practice, &files);
+    assert_eq!(practice.count(|event| matches!(event, Event::Finished)), 1);
+    // For a log that is finished, it only looks whether the files are there.
+    final_rules(&[]).unwrap();
+    assert_eq!(read(), before);
+
+    // A contradiction that is found later makes them useless.
+    let proofs = files.join(names[1]);
+    fs::write(
+        &proofs,
+        before[1].replacen(" proved ", " wrong contradicted ", 1),
+    )
+    .unwrap();
+    generate_from(&files).unwrap_err();
+    fs::write(
+        &proofs,
+        before[1].replacen("llm:run/practice", "hand-written", 1),
+    )
+    .unwrap();
+    generate_from(&files).unwrap_err();
+    let (text, problem) = breakdown(&finished);
+    assert!(
+        text.contains("does not match") || text.contains("do not match"),
+        "{text}"
+    );
+    assert!(problem.unwrap().contains("does not count"));
+
+    // Nobody hears why if another log of the chain is protected.
+    let of_run = practice.logs.join(base::RUN).join("log.jsonl");
+    let text = fs::read_to_string(&of_run).unwrap();
+    fs::write(&of_run, format!("{text}{}\n", programs::unseen::MARK)).unwrap();
+    let error = cli::breakdown::breakdown_with(&scope, &practice.logs, PLACE, None, &finished);
+    assert!(cli::unseen::is_protected(&error.map(drop).unwrap_err()));
+}
+
+/// `vb generate` without any `--allow`.
+fn generate_from(files: &Path) -> Checked<()> {
+    let source = cli::rule_files::RuleSource {
+        directory: files,
+        allowed: proofs::Allowed::default(),
+        only_required: false,
+        ask: None,
+    };
+    let (rules, _) = source.read(&cli::unseen::PUBLIC, common::model("toymin"))?;
+    assert!(rules.rules.iter().any(|rule| rule.name == "ltu_constant"));
+    Ok(())
+}
+
+/// Each rule of the files is proved, and its origin is that of the log.
+fn check_files(practice: &Practice, files: &Path) {
+    generate_from(files).unwrap();
+    let finished = practice.logs.join("rules");
+    let scope = cli::unseen::PUBLIC;
+    let (text, problem) =
+        cli::breakdown::breakdown_with(&scope, &practice.logs, PLACE, None, &finished).unwrap();
+    assert!(
+        text.contains("The origins were compared with the log"),
+        "{text}"
+    );
+    assert_eq!(problem, None);
+    let proofs = fs::read_to_string(files.join("toymin.proofs")).unwrap();
+    for (origin, count) in [(" llm:run/practice\n", 2), (" hand-written\n", 0)] {
+        assert_eq!(proofs.matches(origin).count(), count, "{origin}");
+    }
 }
 
 #[test]

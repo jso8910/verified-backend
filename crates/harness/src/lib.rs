@@ -64,11 +64,11 @@ pub use optimization::{
     Idea, Job, Leading, News, OldRuleChange, OpenQuestion, Optimization, Options, Subject, Wanted,
     Worker, folder_in, lines_in,
 };
-pub use origins::origin_mismatches;
+pub use origins::{ReadLog, full_name, origin_mismatches};
 pub use proved::{Change, Logged, NotProved, rules_after};
 pub use review::{missing, work_list};
 pub use run::{CheckedRules, Run, SearchSummary};
 pub use shared::{
-    Contradictions, LargerRules, Settings, default_folder, files_of, log_of, proofs_in,
+    Contradictions, INCOMPLETE, LargerRules, Settings, default_folder, files_of, log_of, proofs_in,
 };
 pub use texts::{fill_in, section};

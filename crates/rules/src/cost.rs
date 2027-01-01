@@ -28,6 +28,8 @@ use crate::{
 pub struct Cost {
     /// See [`Rule::cost`].
     pub cycles: u32,
+    /// See [`Rule::overwritten`].
+    pub overwritten: u32,
     /// See [`Registers::additional`].
     pub registers: u32,
     /// See [`Rule::bytes_with_words`].
@@ -42,6 +44,7 @@ impl Cost {
     pub fn checked_add(self, other: Self) -> Option<Self> {
         Some(Self {
             cycles: self.cycles.checked_add(other.cycles)?,
+            overwritten: self.overwritten.checked_add(other.overwritten)?,
             registers: self.registers.checked_add(other.registers)?,
             bytes: self.bytes.checked_add(other.bytes)?,
             flags: self.flags.checked_add(other.flags)?,
@@ -49,7 +52,7 @@ impl Cost {
     }
 
     /// Whether replacing instructions with this cost by these is worthwhile for a `combine`
-    /// rule. Only the cycles count, and then the bytes. Registers and flags do not, so this
+    /// rule. Only the cycles count, and then the bytes. The other numbers do not, so this
     /// is not the order between two rules for the same operation.
     pub fn is_cheaper_step(self, before: Self) -> bool {
         (self.cycles, self.bytes) < (before.cycles, before.bytes)

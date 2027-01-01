@@ -31,6 +31,8 @@ mod attacks;
 mod base;
 #[allow(dead_code)] // This file needs only a few of them.
 mod common;
+#[path = "optimization/files.rs"]
+mod files;
 #[path = "optimization/from.rs"]
 mod from;
 #[path = "../../../tests/hand_written.rs"]

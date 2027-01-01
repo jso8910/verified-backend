@@ -170,12 +170,15 @@ struct RuleStep {
   ArrayRef<StepOperand> Operands;
   /// The fixed registers that it writes and nobody reads.
   ArrayRef<MCPhysReg> Unread;
+  /// The flags that it reads with other operators, but not with its own.
+  ArrayRef<MCPhysReg> NeverRead;
 };
 
 /// What instructions cost. `Cost` in crates/rules/src/cost.rs explains each number, and
 /// both must have the same width.
 struct Cost {
   uint32_t Cycles = 0;
+  uint32_t Overwritten = 0;
   uint32_t Registers = 0;
   uint32_t Bytes = 0;
   uint32_t Flags = 0;
@@ -190,6 +193,7 @@ struct RuleCost {
   /// 0 for a rewrite, like the numbers below: the cost of its result is not
   /// known here.
   uint32_t Cycles;
+  uint16_t Overwritten;
   uint16_t Registers;
   uint16_t Bytes;
   uint16_t Flags;
@@ -420,9 +424,11 @@ private:
   bool fitsRegisters(const Rule &R, const Match &M, Register Result,
                      SmallVectorImpl<Register> &Slots) const;
   /// Memory has the accesses that the instruction can make, and perhaps others of
-  /// the wrong kind. Unread has the fixed registers to mark as dead.
+  /// the wrong kind. Unread has the fixed registers to mark as dead, and NeverRead
+  /// those whose value does not matter to the instruction.
   void insert(const MCInstrDesc &Desc, SmallVectorImpl<MachineOperand> &Operands,
-              ArrayRef<MachineMemOperand *> Memory, ArrayRef<MCPhysReg> Unread);
+              ArrayRef<MachineMemOperand *> Memory, ArrayRef<MCPhysReg> Unread,
+              ArrayRef<MCPhysReg> NeverRead);
   /// Returns no register if none is left.
   Register newRegister();
   Register newVirtual();

@@ -453,9 +453,9 @@ fn inputs(model: &TargetModel, step: &Step) -> Vec<Place> {
         Operand::Register { input, .. } => input.clone(),
         _ => None,
     });
-    let implicit = model.instructions[step.form].implicit.iter();
+    let implicit = step.implicit(model).into_iter();
     let implicit = implicit.filter(|(_, access)| access.needs_old_value());
-    each_once(operands.chain(implicit.map(|(register, _)| Place::Fixed(*register))))
+    each_once(operands.chain(implicit.map(|(register, _)| Place::Fixed(register))))
 }
 
 /// Every register that an instruction writes, or may write, each once.

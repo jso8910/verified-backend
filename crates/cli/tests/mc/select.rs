@@ -771,7 +771,7 @@ pub fn check_undefined(tools: &Tools) {
         let print = tools.print_stages();
         let options = [level, "-o", "-", &print[0], &print[1], &print[2]];
         let printed = tools.llc(&options, &input);
-        for line in undefined_values(&printed.errors) {
+        for line in undefined_values(&tools.unused_flags, &printed.errors) {
             failures.push(format!("{level}: {}", line.trim()));
         }
 

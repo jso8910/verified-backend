@@ -4,7 +4,7 @@
 # mostly wrong, and each set has other costs, so this compares only the two searches.
 # Also compiles four expressions that reach a limit of the search.
 #
-#   scripts/compare-costs.sh OUT      needs one LLVM build for toymin
+#   scripts/compare-costs.sh OUT      needs one LLVM build, for toymin and Lanai
 #
 # VB_BUILD  the beginning of the build's name, by default that of this directory
 # VB_ASKED  a file with other questions, which `write_question` of these tests has written
@@ -22,7 +22,7 @@ if [[ ! ${VB_ASKED-} ]]; then
     VB_ASKED=$asked cargo test --quiet --package rules --test cheapest
 fi
 compare() { cargo run --quiet --package cli --example compare-costs "$@"; }
-compare target "$asked" "$out/targets/VBToymin"
+compare target "$asked" "$out/targets"
 scripts/build-llvm.sh --targets "$out/targets" "$build" llc
-compare run "$asked" "$out/targets/VBToymin" \
+compare run "$asked" "$out/targets" \
     "${VB_ROOT:-$HOME/Research/compiler/llvm-verified-backend}/build/$build" "$out/libraries"

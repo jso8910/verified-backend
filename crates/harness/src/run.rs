@@ -2,7 +2,7 @@
 //! agents change the rules. [`crate::shared`] has the rest.
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::Path,
+    path::{Path, PathBuf},
     slice,
     sync::{Arc, Mutex, OnceLock},
     time::Instant,
@@ -27,15 +27,18 @@ pub use crate::shared::{LargerRules, Settings};
 
 use crate::{
     in_steps::{AllSteps, HIDDEN_STEPS, fact_list, hide_steps, proved_facts},
-    log::{Event, Notes, Reason},
-    origins::{Source, no_source, source_of},
-    proved::{Marked, NotChanged, NotProved, ProvedRule, Rules, nameless, preview, prove, set_of},
+    log::{Contradiction, Event, Notes, Reason},
+    optimization::mark_optimizations,
+    origins::{LogOf, Source, no_source, source_of},
+    proved::{
+        Marked, NotChanged, NotProved, ProvedRule, Rules, View, nameless, preview, prove, set_of,
+    },
     review::{differences, endless, missing, objections, review},
     shared::{Harness, Shared, Step, current, fitting, fitting_by},
     tools::{
         self, Answer, Attempt, Call, Changed, CheckArguments, EntryDetails, FactList, ForOthers,
         Overview, ProblemKind, ProvedFact, ReportProblemArguments, Reported, RuleId, RuleWarning,
-        Tool, WorkListArguments,
+        SharedWarning, Tool, WorkListArguments,
     },
 };
 
@@ -49,6 +52,9 @@ pub struct Selection {
     searching: Mutex<()>,
     /// Set as soon as the search is complete. See [`Run::with_searches`].
     searches: OnceLock<Usable>,
+    /// What [`mark_optimizations`] needs, with the folder of all runs first. Only a run that was
+    /// opened again can have optimizations.
+    place: Option<(PathBuf, String, PathBuf)>,
 }
 
 /// The work list, and what the log says about its entries.
@@ -151,8 +157,15 @@ impl<'m> Harness<'m> for Selection {
         missing(&own.list)
     }
 
-    fn origin(own: &Entries, number: u64, run: &str) -> Result<Origin, String> {
-        own.origin(number, run)
+    fn origin(&self, own: &Entries, rule: &View, run: &str) -> Result<Origin, String> {
+        own.origin(rule.number, run)
+    }
+
+    fn tell_others(&self, model: &TargetModel, new: &[Contradiction]) -> Vec<String> {
+        let place = self.place.as_ref();
+        place.map_or(vec![], |(runs, run, finished)| {
+            mark_optimizations(model, (runs, run), finished, new)
+        })
     }
 
     fn tools(_: &Entries, _: &str) -> &'static [Tool] {
@@ -222,7 +235,10 @@ impl<'m> Run<'m> {
         finished: &Path,
         settings: Settings,
     ) -> Result<Self, String> {
-        let (run, unanswered) = Self::open_again(model, folder, name, finished, settings)?;
+        let tell = |new: &[Contradiction]| mark_optimizations(model, (folder, name), finished, new);
+        let (mut run, unanswered) =
+            Self::open_again(model, folder, name, finished, settings, tell)?;
+        run.harness.place = Some((folder.into(), name.into(), finished.into()));
         run.restore_searches()?;
         run.answer_rest(unanswered)?;
         Ok(run)
@@ -316,7 +332,7 @@ impl<'m> Run<'m> {
             covered: covered.len(),
             all: covered.len() + missing.len(),
             missing: missing.into_iter().cloned().collect(),
-            warnings,
+            warnings: SharedWarning::join(warnings),
         }))
     }
 
@@ -848,7 +864,7 @@ impl Entries {
     /// call, or of the search.
     fn origin(&self, number: u64, run: &str) -> Result<Origin, String> {
         let source = self.sources.get(&number);
-        let source = source.ok_or_else(|| no_source(number))?;
+        let source = source.ok_or_else(|| no_source(number, LogOf::Run))?;
         Ok(source(run.into()))
     }
 
@@ -870,7 +886,7 @@ impl Entries {
     /// understand them in the same way.
     fn add(&mut self, model: &TargetModel, number: u64, event: &Event) {
         self.search.add(number, event);
-        if let Some(source) = source_of(event) {
+        if let Some(source) = source_of(event, LogOf::Run) {
             self.sources.insert(number, source);
         }
         match event {
@@ -1399,7 +1415,7 @@ mod tests {
         let run = Run::start(model, &folder, RUN, Settings::new(LIMIT)).unwrap();
         run.assign("a", &["`add`", "`sub`"].map(String::from))
             .unwrap();
-        let small = "select small\n  (add $a #c)\n  if c >= 0 && c < 0x1234\n  \
+        let small = "select small\n  (add $a #c)\n  if c * 3 == 0x2370\n  \
                      ADDI rd=$dst ra=$a imm=c";
         let small = json!({ "rules": small });
         run.call_json("a", "submit_rule", &small).unwrap();

@@ -337,6 +337,11 @@ fn damaged_files_are_refused() {
             ("hand-written", "search", "no origin"),
             ("hand-written", "search:a:b", "no origin"),
             ("hand-written", "agent:a", "no origin"),
+            // An optimization has a run and its own name, and neither is a path.
+            ("hand-written", "llm:/a", "no origin"),
+            ("hand-written", "llm:a/", "no origin"),
+            ("hand-written", "llm:a/b/c", "no origin"),
+            ("hand-written", "search:a//b", "no origin"),
         ] {
             let error = check(&text.replacen(old, new, 1)).unwrap_err();
             assert!(error.contains(reason), "{error}");
@@ -674,6 +679,23 @@ fn a_file_has_rules_of_one_run_at_most() {
         file.entries[0].origin = Origin::Search("run-1".into());
         file.entries[1].origin = Origin::Llm("run-1".into());
         assert!(allow(&file, model, &versions, RULES, HAND_WRITTEN).is_ok());
+        // Q574: its optimizations belong to the run.
+        let mut optimized = file.clone();
+        optimized.entries[0].origin = Origin::Search("run-1/first".into());
+        optimized.entries[1].origin = Origin::Llm("run-1/second".into());
+        optimized.entries[2].origin = Origin::Llm("run-1".into());
+        assert!(allow(&optimized, model, &versions, RULES, Allowed::default()).is_ok());
+        optimized.save(&path).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("search:run-1/first"), "{text}");
+        assert!(text.contains("llm:run-1/second"), "{text}");
+        // The names of two runs can begin with the same text, and the one of an optimization
+        // can be that of a run.
+        for other in ["run-2/first", "run-12", "run-2/run-1"] {
+            optimized.entries[2].origin = Origin::Llm(other.into());
+            let error = allow(&optimized, model, &versions, RULES, UNPROVED).unwrap_err();
+            assert!(error.contains("one run: `run-1`, `run-"), "{error}");
+        }
         file.save(&path).unwrap();
         let saved = fs::read_to_string(&path).unwrap();
         let same = prove(

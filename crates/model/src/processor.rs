@@ -222,9 +222,10 @@ impl Processor {
             };
             match &facts.memory[..] {
                 [] => {
-                    let form = Form::new(&context, syntax)?;
-                    search.added(&form, &usable, &mut added)?;
-                    search.compared(&form, &usable, &flags, tests_registers, &mut compared)?;
+                    for form in search.without_flags(syntax, facts)? {
+                        search.added(&form, &usable, &mut added)?;
+                        search.compared(&form, &usable, &flags, tests_registers, &mut compared)?;
+                    }
                 }
                 [memory] => {
                     let Some(size) = [1, 2, 4].iter().position(|n| *n == memory.bytes) else {
@@ -250,21 +251,16 @@ impl Processor {
 
 impl Search<'_> {
     /// `None` for an instruction that goes somewhere else, is not described completely,
-    /// uses a certain register, or reads a flag.
+    /// uses a certain register, or always reads a flag.
     fn usable<'m>(&self, syntax: &ResolvedForm, facts: &'m InstructionModel) -> Option<Usable<'m>> {
         let is_large = |register: &ArchitecturalRegister| register.width != 1;
         let is_unusable = facts.transfer.is_some()
             || facts.reads_pc
             || undescribed_effect(syntax.form).is_some()
-            // Known gap: some instructions read a flag only for some of their operators, such
-            // as Lanai's loads from the sum of two registers. They do not count for the
-            // others either, because the check of rules does not look at the operator: a
-            // rule needs one more instruction that sets the flag. When that check looks at
-            // the operator, this is not needed any more.
-            || facts
-                .implicit
-                .iter()
-                .any(|(register, access)| is_large(register) || access.read);
+            || facts.implicit.iter().any(|(register, _)| is_large(register))
+            // Some read a flag only for some of their operators, such as Lanai's loads from
+            // the sum of two registers. `reads_no_flag` has the others.
+            || facts.can_read_flag() && facts.reads_no_flag.is_empty();
         if is_unusable {
             return None;
         }
@@ -343,6 +339,25 @@ impl Search<'_> {
         is_or_is_not(&facts.form, &usual, &facts.taken, &equal(first, second))
     }
 
+    /// The instruction, once for each way in which it reads no flag.
+    fn without_flags<'f>(
+        &'f self,
+        syntax: &'f ResolvedForm<'f>,
+        facts: &InstructionModel,
+    ) -> Result<Vec<Form<'f>>, String> {
+        let form = Form::new(self.context, syntax)?;
+        if !facts.can_read_flag() {
+            return Ok(vec![form]);
+        }
+        let mut forms = vec![];
+        for (operand, value) in &facts.reads_no_flag {
+            let mut chosen = vec![None; syntax.operands.len()];
+            chosen[*operand] = Some(syntax.operands[*operand].encode(*value)?);
+            forms.extend(form.with_operands(&chosen)?);
+        }
+        Ok(forms)
+    }
+
     /// Adds the ways to calculate the address of a load or store.
     fn address(
         &self,
@@ -414,6 +429,8 @@ impl Search<'_> {
         let numeric = self.context.operands_in(&address).into_iter();
         let numeric: Vec<_> = numeric.filter(|i| form.registers[*i].is_empty()).collect();
         for chosen in choices(syntax, &numeric) {
+            // With an operator that adds a flag, the address is none of those below for every
+            // value of the flag, so it does not count.
             let Some(form) = form.with_operands(&chosen)? else {
                 continue;
             };

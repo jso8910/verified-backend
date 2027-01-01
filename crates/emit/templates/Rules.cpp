@@ -879,7 +879,8 @@ struct Looked {
 };
 
 auto orderOf(const Cost &Sum) {
-  return std::tuple(Sum.Cycles, Sum.Registers, Sum.Bytes, Sum.Flags);
+  return std::tuple(Sum.Cycles, Sum.Overwritten, Sum.Registers, Sum.Bytes,
+                    Sum.Flags);
 }
 
 /// Everything that decides between two ways with rules. The least one is the best.
@@ -890,7 +891,7 @@ auto orderOf(const Rule &Outer, const Cost &Sum) {
 
 Cost costOf(const Rule &R) {
   const RuleCost &C = R.Numbers;
-  return {C.Cycles, C.Registers, C.Bytes, C.Flags};
+  return {C.Cycles, C.Overwritten, C.Registers, C.Bytes, C.Flags};
 }
 
 /// Whether a hidden option for tests names this rule. Then it wins if it has a way.
@@ -1117,6 +1118,7 @@ private:
     Fits &= To >= From;
   };
   Add(Sum.Cycles, Other.Cycles);
+  Add(Sum.Overwritten, Other.Overwritten);
   Add(Sum.Registers, Other.Registers);
   Add(Sum.Bytes, Other.Bytes);
   Add(Sum.Flags, Other.Flags);
@@ -1868,8 +1870,8 @@ RuleSelector::Search::search(function_ref<Found()> Find) {
     errs() << ':';
     if (Answer.Best) {
       const Cost &C = Answer.Best->Sum;
-      errs() << ' ' << C.Cycles << ' ' << C.Registers << ' ' << C.Bytes << ' '
-             << C.Flags;
+      errs() << ' ' << C.Cycles << ' ' << C.Overwritten << ' ' << C.Registers
+             << ' ' << C.Bytes << ' ' << C.Flags;
       print(*Answer.Best, errs());
     }
     errs() << '\n';
@@ -2265,7 +2267,7 @@ void RuleSelector::emit(const Rule &R, const Match &M,
     *Next++ = MachineOperand::CreateImm(Constant);
   for (Node Symbol : concat<const Node>(M.Symbols, M.Labels))
     *Next++ = *Symbol->Target;
-  insert(Desc, Operands, M.Memory, R.Changes);
+  insert(Desc, Operands, M.Memory, R.Changes, {});
 }
 
 void RuleSelector::emitStep(const RuleStep &Step, ArrayRef<Register> Slots,
@@ -2320,7 +2322,7 @@ void RuleSelector::emitStep(const RuleStep &Step, ArrayRef<Register> Slots,
   });
   insert(Desc, Operands,
          LoadsWord ? ArrayRef<MachineMemOperand *>() : ArrayRef(M.Memory),
-         Step.Unread);
+         Step.Unread, Step.NeverRead);
 }
 
 /// Tells LLVM that nobody reads what MI writes to these registers. Otherwise it
@@ -2331,10 +2333,21 @@ static void markDead(MachineInstr &MI, ArrayRef<MCPhysReg> Unread) {
       Operand.setIsDead();
 }
 
+/// Tells LLVM that MI does not need what is in these registers. LLVM's description of the
+/// instruction says for all operators that it reads them. Without this, LLVM would expect
+/// an earlier instruction to write them. A wrong mark is dangerous: LLVM could then remove
+/// that instruction.
+static void markUndefined(MachineInstr &MI, ArrayRef<MCPhysReg> NeverRead) {
+  for (MachineOperand &Operand : MI.implicit_operands())
+    if (Operand.isUse() && is_contained(NeverRead, Operand.getReg().id()))
+      Operand.setIsUndef();
+}
+
 void RuleSelector::insert(const MCInstrDesc &Desc,
                           SmallVectorImpl<MachineOperand> &Operands,
                           ArrayRef<MachineMemOperand *> Memory,
-                          ArrayRef<MCPhysReg> Unread) {
+                          ArrayRef<MCPhysReg> Unread,
+                          ArrayRef<MCPhysReg> NeverRead) {
   MachineFunction &MF = *MBB.getParent();
   const TargetSubtargetInfo &STI = MF.getSubtarget();
   // LLVM makes tied operands the same register before register allocation.
@@ -2371,6 +2384,7 @@ void RuleSelector::insert(const MCInstrDesc &Desc,
   for (const MachineOperand &Operand : Operands)
     MI.add(Operand);
   markDead(*MI, Unread);
+  markUndefined(*MI, NeverRead);
   // A load can be any of the pattern's loads, and a store any of its stores. The
   // proof shows that there are no others. With several, LLVM expects each of them,
   // and with none anything.

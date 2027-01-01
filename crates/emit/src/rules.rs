@@ -631,6 +631,7 @@ const UNKNOWN_COST: RuleCost = RuleCost {
     fixed: Reverse(0),
     cost: Cost {
         cycles: 0,
+        overwritten: 0,
         registers: 0,
         bytes: 0,
         flags: 0,
@@ -645,12 +646,16 @@ fn emit_cost(cost: &RuleCost, position: usize) -> String {
         cost:
             Cost {
                 cycles,
+                overwritten,
                 registers,
                 bytes,
                 flags,
             },
     } = cost;
-    format!("{{{covered}, {fixed}, {cycles}, {registers}, {bytes}, {flags}, {position}}}")
+    format!(
+        "{{{covered}, {fixed}, {cycles}, {overwritten}, {registers}, {bytes}, {flags}, \
+         {position}}}"
+    )
 }
 
 fn emit_rule(
@@ -682,7 +687,11 @@ fn emit_rule(
         }
         let operands = arrays.add("StepOperand", operands);
         let unread = registers(unread, arrays)?;
-        steps.push(format!("{{{}, {operands}, {unread}}}", step.form));
+        let never_read = registers(step.never_read(model), arrays)?;
+        steps.push(format!(
+            "{{{}, {operands}, {unread}, {never_read}}}",
+            step.form
+        ));
     }
     let steps = arrays.add("RuleStep", steps);
     let (is_rewrite, replacement) = match &rule.action {
@@ -1650,14 +1659,14 @@ mod tests {
         let fields = fields.split("};").next().unwrap().lines();
         let fields = fields.filter_map(|line| line.trim().strip_prefix("uint")?.split_once(' '));
         let fields: Vec<_> = fields.map(|(_, name)| name.trim_end_matches(';')).collect();
-        let names = "Covered Fixed Cycles Registers Bytes Flags Position";
+        let names = "Covered Fixed Cycles Overwritten Registers Bytes Flags Position";
         assert_eq!(fields.join(" "), names);
         for (name, numbers) in [
-            ("one", "{3, 2, 4, 0, 8, 4, 0}"),
-            ("other", "{1, 0, 4, 1, 4, 0, 1}"),
-            ("another", "{1, 1, 0, 0, 0, 0, 2}"),
-            // With the word near the code.
-            ("pool", "{1, 0, 5, 1, 16, 4, 3}"),
+            ("one", "{3, 2, 4, 0, 0, 8, 4, 0}"),
+            ("other", "{1, 0, 4, 0, 1, 4, 0, 1}"),
+            ("another", "{1, 1, 0, 0, 0, 0, 0, 2}"),
+            // It replaces `$a`. With the word near the code.
+            ("pool", "{1, 0, 5, 1, 1, 16, 4, 3}"),
         ] {
             let row = text.split(&format!("{{\"{name}\", ")).nth(1).unwrap();
             // A row ends with its numbers.
@@ -1687,8 +1696,10 @@ mod tests {
         let name = array.split([' ', '[']).nth(2).unwrap();
         let steps = text.lines().find(|line| line.contains("RuleStep "));
         let steps = steps.unwrap();
-        assert!(steps.contains(&format!("{name}}}, {{")), "{steps}");
-        assert!(steps.ends_with(", {}}};"), "{steps}");
+        // Each ends with the flags that it writes and nobody reads, and those that it never
+        // reads although LLVM's description says so.
+        assert!(steps.contains(&format!(", {name}, {{}}}}, {{")), "{steps}");
+        assert!(steps.ends_with(", {}, {}}};"), "{steps}");
     }
 
     /// `Rules.cpp` gets these facts also for rules without a pseudo-instruction.

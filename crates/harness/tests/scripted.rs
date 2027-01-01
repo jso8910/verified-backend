@@ -3119,7 +3119,9 @@ fn a_warning_names_the_rule_with_its_number() {
     assert_eq!(warning.rule, id("plain", &first));
     assert!(warning.text.starts_with("it is never used"));
     assert_eq!(again.rule, id("again", &second));
-    assert_eq!(overview(&run, "a", json!({})).warnings, second.warnings);
+    let shown = overview(&run, "a", json!({})).warnings.into_iter();
+    let shown: Vec<_> = shown.flat_map(|warning| warning.rules).collect();
+    assert_eq!(shown, [warning.rule.clone(), again.rule.clone()]);
     let shown = serde_json::to_value(warning).unwrap();
     let removed = change(&run, "a", "remove_rule", json!({ "rule": shown["rule"] }));
     assert!(removed.is_done, "{removed:?}");
@@ -3127,12 +3129,16 @@ fn a_warning_names_the_rule_with_its_number() {
 }
 
 const PLAIN: &str = "select plain\n  (load32 $a)\n  LW rd=$dst imm=0 ra=$a";
+const ROTATE_8: &str = "rewrite rotate_8\n  (rotl $a 8)\n  (or (shl $a 8) (shru $a 24))";
+const ROTATE: &str = "rewrite rotate\n  (rotl $a $b)\n  \
+                      (or (shl $a (and $b 31)) (shru (shru $a 1) (xor (and $b 31) 31)))";
 const GENERAL: &str = "select general\n  (load32 (add $a #c))\n  LW rd=$dst imm=c ra=$a";
 
 /// The warnings in `work_list`, by the names of their rules.
 fn warned(run: &Run) -> Vec<String> {
     let warnings = overview(run, "a", json!({})).warnings.into_iter();
-    warnings.map(|warning| warning.rule.name).collect()
+    let rules = warnings.flat_map(|warning| warning.rules);
+    rules.map(|rule| rule.name).collect()
 }
 
 fn remove(run: &Run, rule: &RuleId) -> Changed {
@@ -3160,6 +3166,80 @@ fn a_rule_that_an_entry_needs_gets_no_warning() {
     drop(run);
     let run = resume(model, &folder);
     assert_eq!(warned(&run), [""; 0]);
+}
+
+/// LLVM replaces `rotl` if no rule covers it for any registers (Q592).
+#[test]
+fn a_rule_for_one_constant_gets_a_warning_until_one_covers_all_registers() {
+    let start = |name: &str| {
+        let model = model("toymin");
+        let run = start_alone(model, &folder(name));
+        let all: Vec<_> = known(model).into_iter().map(|(text, _)| text).collect();
+        let texts: Vec<_> = all.iter().map(|text| &**text).collect();
+        for part in texts.chunks(settings().submission_rules) {
+            assert!(add(&run, "a", part).is_done);
+        }
+        run
+    };
+    let run = start("one-constant");
+    let text = |changed: &Changed| {
+        let [warning] = &changed.warnings[..] else {
+            panic!("{changed:?}");
+        };
+        warning.text.clone()
+    };
+    let first = add(&run, "a", &[ROTATE_8]);
+    assert!(first.is_done);
+    assert_eq!(first.warnings[0].rule, id("rotate_8", &first));
+    let why = text(&first);
+    assert!(why.starts_with("it is never used: LLVM replaces `rotl` with other operations"));
+    assert!(why.contains("`(rotl $a $b)` for any registers"), "{why}");
+    let is_warned = |run: &Run| warned(run).contains(&"rotate_8".into());
+    assert!(is_warned(&run));
+    let general = add(&run, "a", &[ROTATE]);
+    assert!(general.is_done, "{general:?}");
+    assert_eq!(general.warnings, []);
+    assert!(!is_warned(&run));
+    // Nobody hears of a rule whose operation the same submission covers.
+    let run = start("one-constant-together");
+    assert_eq!(add(&run, "a", &[ROTATE_8, ROTATE]).warnings, []);
+}
+
+/// Q598: there can be very many rules of the search for products by one constant.
+#[test]
+fn work_list_joins_the_warnings_with_the_same_reason() {
+    let run = start_alone(model("toymin"), &folder("same-reason"));
+    let sixteen = ROTATE_8.replace('8', "16").replace("24", "16");
+    let double = "rewrite double\n  (mul $a 2)\n  (shl $a 1)";
+    let added = add(&run, "a", &[ROTATE_8, double, &sixteen]);
+    // The answer about a submission has one for each rule.
+    let [eight, double, sixteen] = &added.warnings[..] else {
+        panic!("{added:?}");
+    };
+    assert_eq!(eight.text, sixteen.text);
+    let shared = format!("for each of these rules: {}", eight.text);
+    let shown = serde_json::to_value(overview(&run, "a", json!({})).warnings).unwrap();
+    let expected = json!([
+        { "rules": [eight.rule, sixteen.rule], "text": shared },
+        { "rules": [double.rule], "text": double.text },
+    ]);
+    assert_eq!(shown, expected);
+}
+
+/// It is about an operation that only a `rewrite` makes, for an entry that needs both.
+#[test]
+fn a_rule_that_a_rewrite_needs_gets_no_warning() {
+    const MINUS: &str = "select minus\n  (mul $a -1)\n  LUI rd=$z imm=0\n  SUB rd=$dst ra=$z rb=$a";
+    const DIFFERENCE: &str = "rewrite difference\n  (sub $a $b)\n  (add $a (mul $b -1))";
+    let run = start_alone(model("toymin"), &folder("rewrite-needs"));
+    let minus = add(&run, "a", &[ADD, MINUS]);
+    assert_eq!(minus.warnings[0].rule, id("minus", &minus));
+    let difference = add(&run, "a", &[DIFFERENCE]);
+    assert!(difference.is_done, "{difference:?}");
+    assert_eq!(difference.warnings, []);
+    assert_eq!(warned(&run), [""; 0]);
+    let refused = remove(&run, &id("minus", &minus));
+    assert!(!refused.is_done && refused.refused[0].contains("would no longer be covered"));
 }
 
 /// Q590: without time for the check, the warning comes, and the rule still cannot go.

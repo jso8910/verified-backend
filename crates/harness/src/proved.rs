@@ -842,14 +842,15 @@ impl<'m> Rules<'m> {
         texts.join("\n\n") + "\n"
     }
 
-    /// What the file with the proofs says about the rules, in their order. `origin_of` gets
-    /// the number of a rule. Nothing is proved for this: the answers are those that let the
+    /// What the file with the proofs says about the rules, in their order. `origin_of` says
+    /// where a rule is from. Nothing is proved for this: the answers are those that let the
     /// rules in.
     pub fn entries(
         &self,
-        origin_of: impl Fn(u64) -> Result<Origin, String>,
+        origin_of: impl Fn(&View) -> Result<Origin, String>,
     ) -> Result<Vec<Entry>, String> {
-        let entries = self.rules.iter().map(|Accepted { rule, number }| {
+        let rules = self.rules.iter().zip(self.views());
+        let entries = rules.map(|(Accepted { rule, .. }, view)| {
             let ProvedRule(marked, decision, steps) = rule;
             let steps = steps.as_ref();
             let name = &marked.rule.name;
@@ -863,7 +864,7 @@ impl<'m> Rules<'m> {
                 // A contradicted run writes no files any more. Files from before stay as they
                 // are, see `docs/harnesses.md`, "The file with the proofs".
                 contradicted: false,
-                origin: origin_of(*number).map_err(explain)?,
+                origin: origin_of(&view).map_err(explain)?,
             })
         });
         entries.collect()

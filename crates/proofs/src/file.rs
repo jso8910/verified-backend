@@ -127,13 +127,14 @@ const MISSING: [(Answer, Answer); 3] = [
     (Answer::Error, Answer::ErrorNotSp),
 ];
 
-/// Where a rule comes from.
+/// Where a rule comes from. The name is `RUN` for a run, and `RUN/NAME` for one of its
+/// optimizations.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Origin {
     HandWritten,
-    /// The search of the run with this name.
+    /// The search of this run, or at the start of this optimization.
     Search(String),
-    /// An LLM agent of the run with this name.
+    /// An LLM agent of this run or optimization.
     Llm(String),
 }
 
@@ -149,15 +150,21 @@ impl Display for Origin {
 }
 
 impl Origin {
+    /// The run, also for a rule of one of its optimizations.
     fn run(&self) -> Option<&str> {
         match self {
             Self::HandWritten => None,
-            Self::Search(run) | Self::Llm(run) => Some(run),
+            Self::Search(name) | Self::Llm(name) => Some(match name.split_once('/') {
+                Some((run, _)) => run,
+                None => name,
+            }),
         }
     }
 
-    /// The rules of a file come from one run at most: a run uses only its own rules. The
-    /// error names all runs. Hand-written rules may be beside those of a run.
+    /// The rules of a file come from one run at most: a run uses only its own rules. Those of
+    /// several optimizations of this run may be together, because one can start with the rules
+    /// of another (Q574). The error names all runs. Hand-written rules may be beside those of a
+    /// run.
     pub(crate) fn check_one_run<'o>(
         origins: impl IntoIterator<Item = &'o Self>,
     ) -> Result<(), String> {
@@ -526,9 +533,13 @@ fn read_entry(line: &str) -> Result<Entry, String> {
 }
 
 fn read_origin(word: &str) -> Result<Origin, String> {
-    let is_run = |run: &str| {
-        let is_part = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
-        !run.is_empty() && run.chars().all(is_part)
+    let is_part = |part: &str| {
+        let is_plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
+        !part.is_empty() && part.chars().all(is_plain)
+    };
+    let is_run = |name: &str| match name.split_once('/') {
+        Some((run, optimization)) => is_part(run) && is_part(optimization),
+        None => is_part(name),
     };
     match word.split_once(':') {
         None if word == "hand-written" => Ok(Origin::HandWritten),

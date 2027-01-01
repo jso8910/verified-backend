@@ -175,7 +175,7 @@ Decided on 29 December 2026:
 
 **Hand-written rules are never used for a real backend.** They may only test the tool, be compared with the results after a run, and show the format in a prompt for another ISA.
 - **A file of rules comes from one run at most** (30 December 2026, Q221, passed on by vb-advisor). If the origins name more than one run, that is an error that names both, wherever rules of a run are written or used, also with `--allow-hand-written`. `search` and `llm` of the same run may be together. [Built](prover.md#stored-proofs) for files with proofs.
-- **If the origin of a rule does not match the log of its run, that is an error, and the result of the run does not count** (30 December 2026, Q220, passed on by vb-advisor). The evaluation of a run checks it. The reason: `vb generate` tells hand-written rules apart only by this word, so a wrong word could bring one into a real backend. [Built](harnesses.md#the-breakdown-of-a-run) in `vb breakdown`, for selection runs. Optimization runs write no final rules into `rules/` yet, so nothing is compared for them.
+- **If the origin of a rule does not match the log of its run, that is an error, and the result of the run does not count** (30 December 2026, Q220, passed on by vb-advisor). The evaluation of a run checks it. The reason: `vb generate` tells hand-written rules apart only by this word, so a wrong word could bring one into a real backend. [Built](harnesses.md#the-breakdown-of-a-run) in `vb breakdown`, for selection runs and [optimizations](harnesses.md#the-final-rules-of-an-optimization).
   - **What if the origins cannot be compared, or only in part?** (Q567, option a for all three, 31 December 2026, passed on by vb-advisor) As long as they are not checked, the result does not count as final, and the message says so.
     - If the run has finished but its files are not there, `vb breakdown` shows everything, says at the top that the origins were not checked and why, and ends with an error code.
     - If the run has not finished, the files are compared with the log up to the point where they were written last. Without such a point, there is nothing to compare, and that is no error.
@@ -184,7 +184,7 @@ Decided on 29 December 2026:
   - **If everything matches, `vb breakdown` says so in one line:** "The origins were compared with the log" (chosen by Claude, 31 December 2026).
   - **Four cases that this did not name** (Q568, option a for all four, 31 December 2026, passed on by vb-advisor). Built.
     - Another order of the same rules is an error, like a changed rule, because [the order of the file](#rules-that-change-less) can decide which rule the compiler takes.
-    - An optimization run writes no rule files yet, so nothing can be compared. The output says so at the top, and that the result does not count as final. This is no error code.
+    - An optimization run wrote no rule files then, so nothing could be compared. The output said so at the top, and that the result does not count as final. This was no error code. Since 1 January 2027, [an optimization writes them](harnesses.md#the-final-rules-of-an-optimization), and is compared like a run.
     - If there are files, but the run has not finished and its log has no line about writing them, the output says so at the top and ends with an error code.
     - The same holds if a run has not finished, its log says that it wrote files, and they are missing.
 
@@ -653,7 +653,7 @@ LLVM asks each backend questions about its processor, for example which addresse
 - **An instruction counts if its operands can name at least half of the registers that programs may use** (chosen by Claude on 31 December 2026). This matters only for toyshort, whose short instructions cannot name all registers. Otherwise it would have no legal offset at all.
 - **For loops, fewer instructions count first and then fewer registers,** for all ISAs (Q555, same day). Both orders are measured on all four real ISAs. If this one is slower on average than LLVM's default on any of them, the designer hears about it before the merge.
   - **This stays so for all ISAs** (Q560, option a, same day). The designer knows that programs for OpenRISC have 0.4% more bytes at `-Os` than before, and that Lanai needs 0.1% more cycles than with LLVM's order if all its loads count.
-- **An instruction does not count if its description reads a flag for any of its operators** (Q559, option b, same day). The check of the rules does not see that only some of these operators read it. So it accepts such a load or store only after another instruction of the same rule that sets the flag, which costs one more instruction. Of the eight ISAs, only Lanai's answers change. Later, the check learns that the operator decides whether a flag is read (option c), as a strict piece of its own. Then this exception goes away. The exception is built, the better check is not.
+- **The operator decides whether an instruction reads a flag** (Q559, option c, same day). On Lanai, a load or store that adds two registers reads the carry flag only with `addc` and `subb`. [The check of the rules](rules.md#what-the-tool-works-out-itself) knows this, so with `add` such an instruction needs no earlier one that sets the flag, and it counts here too. It is built since 1 January 2027. Until then, no such instruction counted (option b), and this exception is gone.
 - **LLVM's pass LoopTermFold is switched on for all ISAs** if the benchmark gets faster on average with it, and on none of the four real ISAs slower (Q557, same day). It removes the counter of a loop and compares with the address of the end instead. Built: with it, the benchmark at `-O2` needs fewer cycles on average on each of the four.
 - **It is not in the version of the first real runs.** It is merged after them.
 - The answers and the pass only choose between equivalent programs, so no proof depends on them. But they change the code of every program.
@@ -759,7 +759,7 @@ Decided on 29 December 2026. Built in [#50](https://github.com/jso8910/verified-
 
 1. most operations, constants and symbols, then most fixed values and registers, as before
 2. a `select` before a `rewrite`. The cost comes after this, because the cost of a `rewrite` is not known yet. When the tool can calculate the cost of whole expressions, [another order](#choosing-by-the-cost-of-whole-expressions) replaces this one.
-3. fewer cycles
+3. fewer cycles, and then fewer operands that the rule overwrites (Q591, 1 January 2027)
 4. fewer additional registers, without flags: how many the rule needs at the same time besides its operands and its result, and not how many names it has. If `$t1` is only read to make `$t2`, and `$t2` only to make `$dst`, the rule needs none, because each value can take the place of the one before. Two values that must exist at the same time need one more. Each fixed register that is overwritten counts as one.
 5. fewer bytes
 6. fewer changed flags
@@ -772,7 +772,7 @@ Decided on 29 December 2026. Built in [#50](https://github.com/jso8910/verified-
 - **A delay slot does not count** in the cost of a rule with a jump, because nobody knows yet whether it gets a useful instruction.
 - **Factors of ARM's multiplications:** the real size counts only for numbers that the rule itself has. A constant of the program, such as `#c`, counts with the average, because the order is fixed when the compiler is generated.
 
-**A rule that overwrites one of its operands is worse** (Q591, option a for both parts, 1 January 2027, passed on by vb-advisor). Not built yet.
+**A rule that overwrites one of its operands is worse** (Q591, option a for both parts, 1 January 2027, passed on by vb-advisor). Built, except the new search.
 
 - **The number of operands that a rule overwrites counts directly after the cycles,** before the additional registers. If the program still needs the operand, LLVM has to copy it, and a copy costs a cycle. An additional register often costs nothing. The compiler, the search and the comparison of costs share this order.
 - **Copies that are always necessary count too,** one for each old value (Q593, option a, 1 January 2027, passed on by vb-advisor): of an operand that our own code copies because LLVM does not know that it shares a register with the result, for a result in a fixed register such as `$a -> r5`, and of a fixed register that the rule also reads, such as `rd=sp -> $dst`. The cycles of a rule do not include these copies.
@@ -790,22 +790,23 @@ Decided on 29 December 2026. Built in [#50](https://github.com/jso8910/verified-
 Decided on 30 December 2026, passed on by vb-advisor (Q281, Q282). Built, except for the numbers at the end of this section: the compiler and the work list [search for the cheapest way](instruction-costs.md#the-cheapest-way-to-write-an-expression). [Costs](harnesses.md#costs) says why the compiler compares whole expressions. The order is then:
 
 1. fewest cycles for the whole expression
-2. fewest additional registers
-3. fewest bytes
-4. fewest changed flags
-5. most operations, constants and symbols covered
-6. the order of the file
+2. fewest overwritten operands ([Q591](#rules-that-change-less), 1 January 2027)
+3. fewest additional registers
+4. fewest bytes
+5. fewest changed flags
+6. most operations, constants and symbols covered
+7. the order of the file
 
 A `rewrite` costs as much as the best instructions for its result, so it needs no place of its own.
 
 **Details** (Q333 to Q338, 30 December 2026, passed on by vb-advisor):
 
 - **The numbers, how they are added and the order come from one place,** in Rust, and are written into the compiler's table. The search itself exists twice, in the compiler and in Rust, like [the choice of rules](work-list.md#how-it-is-decided) before. The test that compares both on random expressions also compares the costs.
-- **Additional registers, bytes and changed flags are added up** over all rules of the expression, like the cycles.
+- **Overwritten operands, additional registers, bytes and changed flags are added up** over all rules of the expression, like the cycles.
   - **A value between two rules does not count as an additional register,** only one between two instructions of the same rule (Q520, option a, 31 December 2026, passed on by vb-advisor). So with equal cycles, separate rules win over one large rule with the same instructions, if both overwrite equally many operands. A large rule still wins when it needs fewer cycles.
   - **A value between two rules does count as an overwritten operand,** if the next rule replaces it (Q609, option a, 1 January 2027, passed on by vb-advisor). So a large rule can win over separate rules with the same instructions, because it [overwrites fewer operands](#rules-that-change-less). If a measurement shows a loss, the designer can still decide that such values do not count. [The document](instruction-costs.md) says so.
 - **A word near the code counts 4 bytes** for each `pool(...)` of a rule (Q340, 30 December 2026, passed on by vb-advisor). This is exact for a word that is used once, and too high for a shared one. Built.
-- **Point 5 compares the outermost rules** of the two ways. If they cover equally much, the one with most fixed values and registers wins, before the order of the file.
+- **Point 6 compares the outermost rules** of the two ways. If they cover equally much, the one with most fixed values and registers wins, before the order of the file.
 - **If rewrites lead back to each other, this way does not count,** and neither does one that needs more rewrites than the limit. It is an error only if no other way is left. Built in both. **The condition:** the compiler has a fixed limit for the number of steps, and tests use rules that go in circles and rules whose expressions keep growing.
 - **When the search reaches the fixed number of steps** (Q367, 30 December 2026, passed on by vb-advisor). Both halves are built.
   - **In the tool,** it is an error with a clear message, and the entry stays undecided in the work list. The limit is 1,000,000 steps at first. Each operation that the search looks at counts as one step, and so does each rule that fits there and is tried (Q385, 31 December 2026, passed on by vb-advisor).
@@ -1227,8 +1228,8 @@ Decided on 30 December 2026, passed on by vb-advisor (Q358 to Q365), and on 31 D
     - **Constants and casts between pointer and number do not count for the limit of 4 operations** (Q541, option a, 31 December 2026, passed on by vb-advisor), when the compiler chooses instructions and when it compares costs. The second review found that a constant below the limit counted as needed in a register, so a step could still make a long chain slower. `scripts/compare-costs.sh` and `mc` run again for this change.
   - **It knows that LLVM uses equal operations again** (Q525, option a, 31 December 2026, passed on by vb-advisor): if a new operation or constant is equal to one in the same block, LLVM takes the old one, and the comparison counts it so. So it compares the real costs.
 - **A rule for an operation that an earlier pass has already turned into a library call** has no effect in this part of the work, such as one for `x * 5` on an ISA without a multiplication. The tool says so, and the documents name it (Q362).
-  - **The tool warns about this for all kinds of rules** (Q592, option a, 1 January 2027, passed on by vb-advisor), so also for `select` and `rewrite`. It refuses nothing, because a later rule for any registers makes them useful. Not built yet.
-  - **`work_list` shows one text for all rules with the same reason,** with the list of their names (Q598, option b, 1 January 2027, passed on by vb-advisor). The designer saw and approved the text on 1 January 2027, in the coordinator's chat. Not built yet.
+  - **The tool warns about this for all kinds of rules** (Q592, option a, 1 January 2027, passed on by vb-advisor), so also for `select` and `rewrite`. It refuses nothing, because a later rule for any registers makes them useful. Built, also in the optimization harness: the answer about a submission has the field `warnings`, only for this warning.
+  - **`work_list` shows one text for all rules with the same reason,** with the list of their names (Q598, option b, 1 January 2027, passed on by vb-advisor). The designer saw and approved the text on 1 January 2027, in the coordinator's chat. Built: each warning there has `rules`, a list, in place of `rule`.
   - **A small trial measures** what it brings if multiplications by a constant reach the rules when one fits (same day). Nothing of this is built for good before the designer has seen the numbers.
 - **An operation without a selection rule:** `vb generate` refuses a `combine` rule that makes one, and the pass makes no step to an expression whose cost it does not know (Q363).
   - **It also makes no step from an expression without a known cost** (Q515, option a, 31 December 2026, passed on by vb-advisor). In the harness, such a rule waits, and the answer says which side has no cost. So a missing selection rule stays visible.
@@ -1275,7 +1276,7 @@ Decided on 29 December 2026. The tables and the simulator's cycles are built. Th
 
 Chosen by Claude, and open to change.
 
-- The rule that covers most of the program wins: most operations, constants and symbols, then most fixed values and registers. A `select` comes before a `rewrite`. [The rest of the order](#rules-that-change-less) is decided: cycles, additional registers, bytes, flags, and then the order of the file. [Whole expressions](#choosing-by-the-cost-of-whole-expressions) change this later.
+- The rule that covers most of the program wins: most operations, constants and symbols, then most fixed values and registers. A `select` comes before a `rewrite`. [The rest of the order](#rules-that-change-less) is decided: cycles, overwritten operands, additional registers, bytes, flags, and then the order of the file. [Whole expressions](#choosing-by-the-cost-of-whole-expressions) change this later.
 - The tool tries both orders of operands that commute, and swapped comparisons. An address without an offset matches a rule for one with an offset of 0. A constant that fits no rule is computed into a register first.
 - If the instructions of a rule pass a value in a fixed register or in flags, they are one pseudo-instruction until registers are allocated. Nothing can then come between them.
 - An access to the stack frame also stays a pseudo-instruction until its offset is known, because the offset decides which rule applies.
@@ -1824,7 +1825,7 @@ Decided on 30 December 2026, passed on by vb-advisor (Q286, Q289 to Q293). Not b
 - **The other cases that no visible program notices** (Q547, Q552 and Q553, option a for every part, 31 December 2026, passed on by vb-advisor). All rules are proved in any case, so this is only about useless rules:
   - **A new rule with unknown costs is refused,** and the answer says why. This holds for every `rewrite` rule, and for a `select` rule if the solver had no answer. It also holds if the number is only [an estimate](#costs-before-the-proof), because the search for costs reached its limit. The tool marks estimates for this.
   - **A new `select` rule for something that the other rules cannot write at all is accepted,** because it covers something new.
-  - **For new and removed `select` rules, the four numbers count that the compiler compares, in its order:** cycles, additional registers, bytes, changed flags. So the answer fits what the compiler does.
+  - **For new and removed `select` rules, the numbers count that the compiler compares, in its order:** cycles, overwritten operands, additional registers, bytes, changed flags. So the answer fits what the compiler does. The answer and the explanation of the order for agents name the overwritten operands too, and a price in an older log counts as having none (chosen by Claude, 1 January 2027).
   - **Replacing a `select` rule at equal cost is refused.** The new rule is compared with the accepted rules including the old one.
   - **If one of several new rules saves nothing, the submission is refused,** and the answer names this rule. The others can be submitted again without it.
   - **Two new `select` rules of the same cost in one submission are refused,** and the answer says that one of them is enough.
@@ -1938,7 +1939,7 @@ Decided on 31 December 2026, passed on by vb-advisor (Q387 to Q401, option a for
 9. Every number without a decision is a required option of the command, as for `vb run selection`. An option `--from` starts from the rules of a stopped optimization.
 10. Texts that both harnesses need move to a shared folder. The prompt of the selection harness stays the same, byte for byte. **One exception** (Q519, option a, 31 December 2026, passed on by vb-advisor): two links that agents cannot open and one sentence about our own code leave the rule format, in both harnesses.
 
-**`compile` of the selection harness also shows cycles** (Q400), because the prompt says that the lowest cost in cycles is best. The runs of stage 4 on 31 December start without this. It is needed before the runs whose results count.
+**`compile` of the selection harness also shows cycles** (Q400), because the prompt says that the lowest cost in cycles is best. The runs of stage 4 on 31 December start without this. It is needed before the runs whose results count. Built (Q581).
 
 ### More details of the optimization harness
 
@@ -2039,9 +2040,9 @@ Decided on 31 December 2026, in the morning, passed on by vb-advisor. Nothing he
   - If a submission already waits because of its costs and a later check of it takes too long, it goes on waiting.
   - The designer knows that it would have refused two slow submissions in the second run on ARM, which were right.
   - It was built before the answer, and the run on Lanai went on with it ([Q550 a](#small-details-that-the-coordinator-may-settle)). No result depends on it: it refused nothing there.
-- **The work list may skip a question to the solver if the answer follows from an earlier one** (Q580, option a, 1 January 2027, passed on by vb-advisor). It remembers what is decided for a group of constants, and this still holds for a smaller group. A test asks the solver anyway and compares, for the hand-written rules of all public ISAs and for random rules. The review is strict. In rare cases, rules are accepted that were refused before, because such a repeated question could run out of time. Not built yet.
+- **The work list may skip a question to the solver if the answer follows from an earlier one** (Q580, option a, 1 January 2027, passed on by vb-advisor). It remembers what is decided for a group of constants, and this still holds for a smaller group. A test asks the solver anyway and compares, for the hand-written rules of all public ISAs and for random rules. The review is strict. In rare cases, rules are accepted that were refused before, because such a repeated question could run out of time. Built.
 - **The work list compares Rust and the solver directly** (Q595, option c, 1 January 2027, passed on by vb-advisor). Rust calculates the conditions of a rule for example values, and Z3 for all values. For one example of each case, all conditions that were not compared for it yet are calculated in both ways, and a difference stops the work list. This is a small change of its own after #166. If a list takes more than about 5% longer, the designer sees the numbers before the merge. Not built yet.
-- **`compile` shows cycles in both harnesses,** with one tool and one text (Q581, option a, 1 January 2027, passed on by vb-advisor). The answer gets the field `cycles`, which is empty if the program was stopped at its limit. Not built yet.
+- **`compile` shows cycles in both harnesses,** with one tool and one text (Q581, option a, 1 January 2027, passed on by vb-advisor). The answer gets the field `cycles`, which is empty if the program was stopped at its limit. Built.
 - **The checks of the warning "it is never used" have a limit for each answer** (Q590, option b, 1 January 2027, passed on by vb-advisor): after 30 seconds, no further check starts, and the other new warnings come without one. They can be wrong, but `remove_rule` still checks every removal. The 30 seconds are a setting. This adds to Q384. The time starts with the first check, and goes on if another change makes the answer start again. Built. Measured before: one check takes 0.3 to 1.3 seconds on RV32IM, OpenRISC and Lanai, and 5.6 to 11.6 on ARM. Of the warnings with the rules of stage 4, 14 of 106 on RV32IM were wrong, 11 of 83 on OpenRISC, 7 of 89 on Lanai and 2 of 189 on ARM.
 - **The half sentence "unless the effect says what happens otherwise" stays** in the explanation of `find_instructions` (Q571, option a, 1 January 2027, passed on by vb-advisor). Both runs of 1 January had it.
 
@@ -2069,7 +2070,7 @@ Decided on 31 December 2026, in the morning, passed on by vb-advisor. [Built](ha
 - `--continue` also refuses if the log of the run with the first rules cannot be read (chosen by Claude, 31 December 2026, in the daily list of 1 January 2027).
 - **If the prover contradicts itself about the new rule of `--search-again`,** the log of the run gets the contradiction, and nobody can start from this run any more (Q572, option a, 1 January 2027, passed on by vb-advisor). This is the strictest option.
 
-**The final rules of an optimization** (Q573 to Q577, option a for all, 1 January 2027, passed on by vb-advisor). Not built yet.
+**The final rules of an optimization** (Q573 to Q577, option a for all, 1 January 2027, passed on by vb-advisor). [Built](harnesses.md#the-final-rules-of-an-optimization).
 
 - **The files go to `rules/ISA/RUN.NAME/`,** such as `rules/arm7tdmi/stage4-arm7tdmi.second/` (Q573). The name of a run cannot have a point.
 - **`vb generate` accepts a file with rules of several parts of one run** (Q574), because an optimization can start from a stopped one. It still refuses rules of two runs and hand-written ones. `vb breakdown` compares the parts with the logs, and without this check no result is final.

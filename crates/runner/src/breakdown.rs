@@ -11,7 +11,7 @@ use std::{
 };
 
 use harness::{
-    Group, Logged,
+    Group, Logged, ReadLog,
     log::{
         CompilerNote, Event, Line, MovesSp, OptimizationEvent, Questions, Reason, RunnerEvent,
         SearchChecked, Searched, word,
@@ -54,8 +54,6 @@ pub enum Origins {
     /// The run has not finished, and its log has no line about writing files, but there are
     /// some. So the log is incomplete, or they are from somewhere else. That is an error.
     UnknownFiles,
-    /// An optimization writes no rule files yet, so there is nothing to compare.
-    Optimization,
 }
 
 impl Origins {
@@ -70,7 +68,6 @@ impl Origins {
             Self::UnknownFiles => {
                 Some("there are files of the run, but its log does not say that it wrote them")
             }
-            Self::Optimization => Some("an optimization writes no rule files yet"),
             Self::NothingWritten => Some("the run has not finished and has written no files yet"),
         }
     }
@@ -78,19 +75,18 @@ impl Origins {
 
 /// Compares the origins in the files of a run with its log, up to the line where the run wrote
 /// them last. Other answers and versions are no difference, because somebody can have used
-/// `vb prove` later (Q567). `None`
-/// means that the rule file or the file with the proofs is not there.
+/// `vb prove` later (Q567). `None` means that the rule file or the file with the proofs is not
+/// there. The name of an optimization is `RUN/NAME`, and `read` gives the other logs that its
+/// start names.
 pub fn origins(
     model: &TargetModel,
-    run: &str,
+    name: &str,
     lines: &[Line],
     rules: Option<&str>,
     proofs: Option<&str>,
+    read: &ReadLog,
 ) -> Result<Origins, String> {
     let events = || lines.iter().map(|line| &line.event);
-    if matches!(events().next(), Some(Event::Optimizes(_))) {
-        return Ok(Origins::Optimization);
-    }
     // A run that is stopped writes its files too. What it changed later is not in them.
     let is_writing = |line: &Line| matches!(line.event, Event::Writing { .. });
     let is_finished = events().any(|event| matches!(event, Event::Finished));
@@ -103,7 +99,7 @@ pub fn origins(
     let (Some(rules), Some(proofs)) = (rules, proofs) else {
         return Ok(Origins::NoFiles);
     };
-    let found = origin_mismatches(model, run, &lines[..end], rules, proofs)?;
+    let found = origin_mismatches(model, name, &lines[..end], rules, proofs, read)?;
     Ok(match found.is_empty() {
         true => Origins::Same,
         false => Origins::Mismatch(found),
@@ -155,7 +151,11 @@ pub fn breakdown(
         }
         rules.extend(read);
     }
-    let hand_written = options.hand_written.map(|text| read(model, text));
+    let hand_written = options.hand_written.map(|text| {
+        let rules = read(model, text)?;
+        refuse_combines(&rules)?;
+        Ok::<_, String>(rules)
+    });
     let hand_written = hand_written
         .transpose()
         .map_err(|error| format!("the hand-written rules: {error}"))?;
@@ -172,8 +172,6 @@ pub fn breakdown(
 
 fn read(model: &TargetModel, text: &str) -> Result<Vec<Rule>, String> {
     let rules = RuleSet::split(model, text).map_err(String::from)?;
-    // They would look like rules that cover something.
-    refuse_combines(rules.iter().map(|(_, rule)| rule))?;
     Ok(rules.into_iter().map(|(_, rule)| rule).collect())
 }
 
@@ -555,7 +553,7 @@ impl<'a> Reading<'a> {
 
     fn with_entries(&self, rules: Vec<Rule>) -> WithEntries<'a> {
         let rules = rules.into_iter().map(|rule| {
-            let entries = self.entries.iter().filter(|entry| entry.is_for(&rule));
+            let entries = self.entries.iter().filter(|entry| is_for(entry, &rule));
             let entries = entries.map(|entry| &*entry.name).collect();
             (rule, entries)
         });
@@ -703,6 +701,12 @@ fn why(answer: &Result<Value, String>) -> String {
         .chain(problems)
         .collect();
     all.join(" / ")
+}
+
+/// Whether the rule covers something of the entry. A `combine` rule covers nothing, so it is in no
+/// table (Q596).
+fn is_for(entry: &Entry, rule: &Rule) -> bool {
+    !rule.is_combine() && entry.is_for(rule)
 }
 
 /// How many instructions a rule needs. A rewrite needs other rules, so it has no number.

@@ -2,6 +2,7 @@
 //! texts are in `prompts/optimization/tools.md`.
 use std::collections::{BTreeMap, BTreeSet};
 
+use rules::work_list::Warning;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -501,6 +502,10 @@ pub struct SubmissionDetails {
     /// Why it is not worthwhile yet, for each such rule.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub not_worthwhile: Vec<String>,
+    /// New rules that the compiler can never use with the rules of now and this submission. This
+    /// refuses nothing, and the warning goes away when another rule helps.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<Warning>,
     /// Why it is not measured, although it is proved.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub not_measured: Option<&'static str>,

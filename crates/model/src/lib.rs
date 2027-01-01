@@ -124,6 +124,11 @@ pub struct InstructionModel {
     /// Registers accessed without an operand that names them, such as flags
     /// and link registers. Leaves out the PC and hard-wired registers.
     pub implicit: Vec<(ArchitecturalRegister, Access)>,
+    /// Operands with names, and the values for which the instruction reads no flag,
+    /// whatever the other operands are. Empty if it never reads one. Lanai's stores to
+    /// the sum of two registers read the carry flag only if this operand is `addc` or
+    /// `subb`.
+    pub reads_no_flag: Vec<(usize, i64)>,
     /// Whether an effect reads the PC, unless an operand names it. What the
     /// instruction does then depends on its address.
     pub reads_pc: bool,
@@ -138,6 +143,36 @@ pub struct InstructionModel {
     /// Instructions executed after this one before a transfer takes effect, if
     /// no operand names the PC as a destination.
     pub delay_slots: u8,
+}
+
+impl InstructionModel {
+    /// Like [`Self::implicit`], for an instruction whose operands have these values. An
+    /// operand without a known value is `None`, and then it can have any.
+    pub fn implicit_with(
+        &self,
+        value: impl Fn(usize) -> Option<i64>,
+    ) -> Vec<(ArchitecturalRegister, Access)> {
+        let mut chosen = self.reads_no_flag.iter();
+        let reads_no_flag = chosen.any(|(operand, known)| value(*operand) == Some(*known));
+        let implicit = self.implicit.iter().map(|&(register, mut access)| {
+            // A write that may not happen keeps the old value, so it reads it.
+            let keeps_value = access.write == Write::Sometimes;
+            access.read &= !reads_no_flag || !is_flag(register) || keeps_value;
+            (register, access)
+        });
+        implicit.filter(|(_, a)| *a != Access::default()).collect()
+    }
+
+    /// Whether it reads a flag for any values of its operands.
+    pub fn can_read_flag(&self) -> bool {
+        let mut implicit = self.implicit.iter();
+        implicit.any(|(register, access)| is_flag(*register) && access.read)
+    }
+}
+
+/// A flag has one bit.
+fn is_flag(register: ArchitecturalRegister) -> bool {
+    register.width == 1
 }
 
 /// What an instruction does to a register.

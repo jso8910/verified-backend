@@ -129,6 +129,7 @@ checks! {
     checks_before_operations: |t| select::check_checks(t.isa, t.tools);
     undefined_values: |t| select::check_undefined(t.tools);
     unread_registers: |t| unread::check(t.model, t.tools);
+    flags_by_operator: |t| unread::check_operators(t.isa, t.model, t.tools);
     special_operations: |t| operations::check(t.isa, t.model, t.tools);
     fixed_point: |t| operations::check_fixed_point(t.tools);
     wide_copies: |t| copies::check(t.model, t.tools);

@@ -155,6 +155,24 @@ fn continuing_takes_the_rule_from_the_log() {
     assert_eq!(next.rules, first(&folder, NAME).rules);
     assert_eq!(next.searched_again, Some(again.clone()));
 
+    // In the files of both, only this rule is from the search of the first one.
+    let rules = folder.join("rules");
+    for name in [NAME, "next"] {
+        let run = try_resume(model("toymin"), &folder, (RUN, name), options()).unwrap();
+        run.write_unfinished(&rules, &versions(model("toymin")))
+            .unwrap();
+        let files = harness::files_of(&rules, "toymin", &format!("{RUN}/{name}"));
+        let proofs = fs::read_to_string(files.join("toymin.proofs")).unwrap();
+        let proofs = proofs::ProofFile::read(&proofs).unwrap();
+        for entry in &proofs.entries {
+            let expected = match entry.name == again.new_name {
+                true => format!("search:{RUN}/{NAME}"),
+                false => format!("llm:{RUN}"),
+            };
+            assert_eq!(entry.origin.to_string(), expected, "{}", entry.name);
+        }
+    }
+
     // No other rule has this origin.
     let log = log_of(&folder, NAME);
     let text = fs::read_to_string(&log).unwrap();

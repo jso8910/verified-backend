@@ -36,7 +36,7 @@ use nix::{
 use programs::{
     ElfFile, Output, Tools, check, compile_file, entries, functions, host_output, is_from_outside,
     link, load,
-    measure::{self, OMIT_FRAME_POINTER},
+    measure::{self, Cost, OMIT_FRAME_POINTER},
     options_of, outside, prevent_core_dumps, programs, stem, unseen,
 };
 use rules::RuleSet;
@@ -834,7 +834,7 @@ impl<'m> Trials<'m> {
         let program = link(&tools, stem(file), &[object], &made.objects, &[]);
         let program = program.map_err(|errors| not_linked(&errors, &made.failed))?;
         let size = ElfFile::read(&program)?.text.len();
-        let instructions = self.run(&tools, file, level, &program, expected)?;
+        let cost = self.run(&tools, file, level, &program, expected)?;
         let used = match fs::read_to_string(&used) {
             Ok(text) => text,
             Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
@@ -845,8 +845,9 @@ impl<'m> Trials<'m> {
             program: stem(file).to_owned(),
             level,
             size,
-            instructions,
-            stopped: instructions
+            cycles: cost.map(|cost| cost.cycles),
+            instructions: cost.map(|cost| cost.steps),
+            stopped: cost
                 .is_none()
                 .then(|| format!("the program was stopped after {MOST_INSTRUCTIONS} instructions")),
             rules: rules.into_iter().collect(),
@@ -854,7 +855,7 @@ impl<'m> Trials<'m> {
         }))
     }
 
-    /// How many instructions a program runs, or None if it runs too long. Compares what it
+    /// The instructions and cycles of a program, or None if it runs too long. Compares what it
     /// prints with the output on this computer.
     fn run(
         &self,
@@ -863,7 +864,7 @@ impl<'m> Trials<'m> {
         level: Level,
         program: &Path,
         expected: &mut BTreeMap<PathBuf, Vec<u8>>,
-    ) -> Result<Option<u64>, Failed> {
+    ) -> Result<Option<Cost>, Failed> {
         let wrong = |why| Failed::WrongResult {
             program: stem(file).to_owned(),
             level,
@@ -886,7 +887,10 @@ impl<'m> Trials<'m> {
         }
         let expected = Ok(expected[file].clone());
         check(&exit, Some(&expected)).map_err(wrong)?;
-        Ok(Some(exit.steps))
+        Ok(Some(Cost {
+            steps: exit.steps,
+            cycles: exit.cycles,
+        }))
     }
 }
 

@@ -43,6 +43,40 @@ fn asked_proofs(folder: &Path) -> usize {
     asked.sum()
 }
 
+/// LLVM replaces `rotl` if no rule covers it for any registers (Q592). This refuses nothing.
+#[test]
+fn a_rule_that_the_compiler_can_never_use_gets_a_warning() {
+    const ROTATE_8: &str = "rewrite rotate_8\n  (rotl $a 8)\n  (or (shl $a 8) (shru $a 24))";
+    const ROTATE: &str = "rewrite rotate\n  (rotl $a $b)\n  \
+                          (or (shl $a (and $b 31)) (shru (shru $a 1) (xor (and $b 31) 31)))";
+    let test = Test::new("never-used");
+    together(&test, "rotate", RUNS - 5, OTHERS);
+    let run = test.start();
+    let answer = submit(&run, "a", ROTATE_8, json!([])).unwrap();
+    let warning = &answer["warnings"][0];
+    assert_eq!(warning["rule"], "rotate_8", "{answer}");
+    let text = warning["text"].as_str().unwrap();
+    assert!(text.contains("LLVM replaces `rotl`"), "{text}");
+    let shown = finish(&run, "a", 1);
+    assert_eq!(shown["state"], "measured", "{shown}");
+    assert_eq!(shown["warnings"][0], *warning);
+
+    // With the other rule in the same submission, and then also for the first one.
+    let both = format!("{}\n\n{ROTATE}", ROTATE_8.replace("rotate_8", "again"));
+    let answer = submit(&run, "a", &both, json!([])).unwrap();
+    assert_eq!(answer.get("warnings"), None, "{answer}");
+    finish(&run, "a", 2);
+    let answer = accept_and_work(&run, "a", 2).unwrap();
+    assert_eq!(answer["is_accepted"], true, "{answer}");
+    assert_eq!(show(&run, "a", 1).get("warnings"), None);
+
+    // The reason why a `combine` rule waits says the same.
+    let eight = "combine eight\n  (rotr $a 8)\n  (rotl $a 24)";
+    let answer = submit(&run, "a", eight, json!([])).unwrap();
+    assert_eq!(answer["state"], "not_worthwhile_yet", "{answer}");
+    assert_eq!(answer.get("warnings"), None, "{answer}");
+}
+
 #[test]
 fn a_wrong_combine_rule_is_refused_before_its_costs() {
     let model = model("toymin");
@@ -175,7 +209,9 @@ fn a_select_rule_waits_only_if_it_always_costs_more() {
     let start = "`long` waits without a proof, because the other rules already do the same";
     assert!(why.starts_with(start), "{why}");
     assert!(
-        why.contains("Other rules: 1 cycles, 0 additional registers, 4 bytes"),
+        why.contains(
+            "Other rules: 1 cycles, 0 overwritten operands, 0 additional registers, 4 bytes"
+        ),
         "{why}"
     );
     assert!(why.contains("This rule: 3 cycles"), "{why}");
@@ -190,6 +226,32 @@ fn a_select_rule_waits_only_if_it_always_costs_more() {
         let shown = show(&run, "a", number);
         assert_eq!(shown["state"], "proved", "{shown}");
     }
+}
+
+/// Prices in logs did not always have the number of overwritten operands. It counts as 0.
+#[test]
+fn an_older_log_without_overwritten_operands_still_replays() {
+    let model = model("toymin");
+    let folder = small_base("waiting-older");
+    let run = with_agents(model, &folder);
+    note(&run, "a", "idea", "text");
+    let answer = submit(&run, "a", LONG, json!([])).unwrap();
+    assert_eq!(answer["state"], "not_worthwhile_yet", "{answer}");
+    let before = show(&run, "a", 1);
+    drop(run);
+
+    let text = fs::read_to_string(log(&folder)).unwrap();
+    let number = "\"overwritten\":0,";
+    // Both prices of the one example.
+    assert_eq!(text.matches(number).count(), 2, "{text}");
+    fs::write(log(&folder), text.replace(number, "")).unwrap();
+
+    let run = resume(model, &folder, options()).unwrap();
+    assert_eq!(show(&run, "a", 1), before);
+    work(&run);
+    assert_eq!(show(&run, "a", 1), before);
+    // The costs are compared again, and are the same.
+    assert_eq!(waits(&folder), 1);
 }
 
 /// It costs more than `add` for all constants, but `add` is gone afterwards.
