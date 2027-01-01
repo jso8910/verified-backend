@@ -2102,6 +2102,27 @@ mod tests {
         panic!("no pair is right for one and was not compared with the other");
     }
 
+    /// The result must name the right one of two patterns. On toymin, only the bit field has
+    /// pairs that were not compared.
+    #[test]
+    fn names_only_the_pattern_that_was_not_compared() {
+        let mut targets = cli::targets().into_iter();
+        let (machine, abi) = targets.find(|(m, _)| m.name == "toymin").unwrap();
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let mut both = patterns();
+        both.retain(|p| ["(fshl $a $b #c)", "(bfxu $a $b #c)"].contains(&&*p.node.text(&model)));
+        assert_eq!(both.len(), 2);
+        assert_eq!(both[0].shape, both[1].shape);
+        for _ in 0..2 {
+            let limits = everything(&[u32::MAX; 2]);
+            let found = pairs(&model, &both, limits, &Progress::quiet()).unwrap();
+            let named = found.not_compared.iter();
+            let named: Vec<_> = named.map(|i| both[*i].node.text(&model)).collect();
+            assert_eq!(named, ["(bfxu $a $b #c)"]);
+            both.reverse();
+        }
+    }
+
     /// Searches only for the pattern of this rule, and hands both to `look`.
     fn search_for<T>(
         isa: &str,

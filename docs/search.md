@@ -278,7 +278,7 @@ Nothing. A mistake here can miss a rule, or take longer, but cannot make a wrong
   - checks on two ISAs that leaving out pairs early by the cost of their forms leaves out exactly those that cost more
   - checks on Lanai that two wrong sequences that agree by chance are left out, and that a right one for few constants stays. On toymin, it checks the same for three wrong ones without constants, which agree for the first 16 inputs.
   - keeps only 1, 2 or 10 candidates for each of nine patterns on two toy ISAs, and expects the same result as when all are kept. For some of them, the best ones are all wrong or undecided. It also checks that the log names each undecided pattern.
-  - checks that a pattern is named as not compared, also if the same sequence is right for another pattern
+  - checks that a pattern is named as not compared, also if the same sequence is right for another pattern, and that only this pattern is named
   - uses up the time for all proofs of a pattern before, during and after the first one, and expects that no new proof starts, that random inputs still find the wrong candidate, and that another pattern has its own time
   - puts a larger pattern into both rounds, and expects that the time of the first one counts in the second
   - gives the candidates of a pattern in two parts, and expects that a rule that was proved before is not forgotten behind the first part, and that the time for all proofs counts over both
