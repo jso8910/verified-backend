@@ -745,7 +745,7 @@ All but the first are inside of `optimization`. An accepted submission has the l
 The orchestrator has:
 
 - `overview` shows all areas, open questions, submissions with their results, reports of agents, and the used share of the budget without the reserve. Each submission has the names of its new rules. With an agent and a number, it shows everything about one submission.
-- `list_rules` and `read_notes` show the rules and notes of everybody. One answer of `list_rules` has at most 30,000 characters (`listed_characters`), here and for the agents of areas. It says how many rules are left out, and that a narrower `pattern` shows others.
+- `list_rules` and `read_notes` show the rules and notes of everybody. One answer of `list_rules` has at most 30,000 characters (`listed_characters`), here and for the agents of areas. It says how many rules are left out, and that a `pattern`, or a narrower one, shows the rest.
 - `start_agent` makes an area and wants an agent for it. It refuses a limit above the normal one, more agents in a round than the settings allow, and lists that do not fit together.
 - `wait_for_news` waits for a question, the end of an agent, an accepted change or a report of an agent. It returns at once if no agent works.
 - `change_areas` changes lists, and `decide` answers a question with one of two choices. No agent gets the reason.
@@ -1443,7 +1443,7 @@ The comparison with Clang has 34 programs in 21 groups. The benchmark is [only p
 
 **What went wrong in the harness:**
 
-- **Nobody wrote the final report.** One answer of `list_rules` had 106,000 characters for all rules. Eight agents for the report asked for it one after the other, and each conversation became too long. This used up the 1 million tokens of the reserve. The accepted rules are not affected. Three agents for areas lost their conversations the same way.
+- **Nobody wrote the final report.** One answer of `list_rules` had 106,000 characters for 611 of the 920 rules. Eight agents for the report asked for it one after the other, and each conversation became too long. This used up the 1 million tokens of the reserve. The list now has [a shorter limit](decisions.md#more-details-of-the-optimization-harness). The accepted rules are not affected. Three agents for areas lost their conversations the same way.
 - **Each accepted change makes all waiting submissions be measured again.** One submission needed three calls of `accept` in seven minutes.
 - **The orchestrator chose areas by the costs of instructions,** because no tool shows how often the programs use a rule. Two of its areas ended without a submission.
 - It asked for more than the eight agents of a round seven times, and agents often guessed names of sample programs. The errors helped them.

@@ -6,9 +6,17 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-The next question is Q561.
+The next question is Q562.
 
-Both questions are about [the answers that the generator gives LLVM about the processor](decisions.md#what-llvm-asks-about-the-processor). **Only the merge of this part waits for them,** and the steps of LLVM that are built after it. The ordered runs do not wait.
+**Q561: How do agents see all rules of a long group on ARM?** Only the ordered run on ARM waits for this, and it comes after OpenRISC. `list_rules` now shows at most 30,000 characters, and a narrower pattern shows the rest. But nothing is narrower than `(mul _ #_)`. On RV32IM, this group grew from 6,700 to 25,800 characters during the run. On ARM it starts with 16,300, so with the same growth it would reach about 35,000. Then no agent can see its newest rules, which are cut first (numbers and estimate by the reviewer).
+
+- a) The newest rules come first if the list is cut.
+- b) The tool gets an argument for the next part of the list, and the note names it.
+- c) A larger limit if the agent gave a pattern.
+
+Recommendation: b. It always works, and the other two only move the limit.
+
+The other two questions are about [the answers that the generator gives LLVM about the processor](decisions.md#what-llvm-asks-about-the-processor). **Only the merge of this part waits for them,** and the steps of LLVM that are built after it. The ordered runs do not wait.
 
 With all answers and LLVM's pass LoopTermFold, compared with today (rules of stage 4, means over the groups of the visible half, measured by the writer on `469d98bb`, and the coordinator has compared the numbers with the files of results):
 

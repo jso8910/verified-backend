@@ -219,7 +219,7 @@ The tool cannot yet show how often the benchmark uses a rule
 
 ### more rules
 
-These are not all rules. To see others, call this again with a narrower `pattern`, such as `(add _ #_)`. The tool cannot yet show how often the benchmark uses a rule
+These are not all rules that fit. To see the rest, call this again with a `pattern`, or with a narrower one, such as `(add _ #_)`. The tool cannot yet show how often the benchmark uses a rule
 
 ### no submission
 
