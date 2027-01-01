@@ -6,20 +6,47 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-The next question is Q621.
+The next question is Q636.
 
-**Q619 and Q620: two points from the strict review of [#172](https://github.com/jso8910/verified-backend/pull/172)** (three gaps about rules that were called proved and later wrong, Q604 to Q606). Nothing waits for them: #172 can be merged without the answers. None of the nine runs is affected, because they do not use `--from`, and so far nobody has found a contradiction in one of them.
+**Q631 to Q635: details of the command that measures the hidden half.** The author of the command and the coordinator recommend the same options. Nothing starts because of an answer: [the one measurement of the nine runs](decisions.md#test-programs) still waits for your own message in the coordinator's chat after the ninth run.
 
-**Q619: does a start with `--from RUN/OTHER` also refuse if another optimization has called an accepted rule of `OTHER` wrong?** Such a start takes the rules that `OTHER` had accepted when it stopped. The start checks contradictions about rules of `RUN` (Q483), and `--continue` checks also those about accepted rules (Q605), but this start does not. The reviewer tested it: the start works, and the end refuses to write the rules. So the whole budget could be used up for nothing. No file says "proved" by mistake.
+**Q631: when does it measure the programs?**
 
-- a) Yes, before any agent works, with the same check as `--continue`.
-- b) No. It is only documented.
+- a) All programs of the benchmark, before the secret file is opened. Then it opens the file, picks the hidden groups in memory, and prints their means.
+- b) Only the hidden programs, after it has opened the file.
 
-**Recommended:** a. It is a small change with an existing check, and it only refuses what would be refused at the end.
+**Recommended:** a. Then no compiler, file, process, error or time can show which programs are hidden, because everything that runs is the same for both halves. After the opening, there is only arithmetic. A mistake in the build also costs no second opening. **Against it:** it takes about twice as long, and the numbers of single hidden programs are in the memory of the command before you open the file. Nobody sees them, they are never written to a file, and this part also starts only after your message. It is a small exception to Q403, which allows numbers of single programs only for the visible half.
 
-**Q620: does `vb prove` also ignore the names of values when it compares an old answer with a new one?** By Q606, names do not count "everywhere where contradictions are compared". `vb prove` still counts the name of the rule and those of its values, because the file with old proofs (`ISA.proofs`) has only a hash of each old rule, not its text (from the reports of the author and the reviewer, who read the code). So if somebody renames a value and the prover then gives another answer than before, `vb prove` does not say that the answers contradict each other. The new answer counts in any case, so no wrong rule is used. Only the hint about a mistake in one version of the prover is missing.
+**Q632: how do you open the file?** Q629 says that you type one line that opens it and starts the command.
 
-- a) It stays so, and the documents name this exception.
-- b) The file also gets a hash of the rule without names. All stored proofs are then written again once.
+- a) Two lines. The first starts the command, which prepares and measures everything, and then says "ready". The second opens the file. The command reads it at once and takes the permissions away again before that.
+- b) One line, as in Q629. Then the file stays open while everything is built and measured, which takes long.
+- c) One line, and the command opens the file by itself. Then everybody who starts the command opens the file.
 
-**Recommended:** a. Rules in files are rarely renamed without another change, and in the runs, where agents choose the names, #172 already compares without them.
+**Recommended:** a. The file is open for a moment only, and nothing opens it without you. This changes Q629 a little.
+
+**Q633: what if only one or two groups are left in a mean?** The mean of one group is the number of this group. If a kind has only one, the mean of all and that of the other kind show it too.
+
+- a) With fewer than three integer or floating-point groups, only the mean of all is shown. With fewer than three in total, nothing is shown. The command says so without a number.
+- b) The means are always shown.
+
+**Recommended:** a. We did not count the real groups.
+
+**Q634: which failures take the means from a run?** Q630 says that a run in which a program fails gets none.
+
+- a) Any program of the benchmark, visible or hidden. If one fails with the rules of the start, or if the time or the memory was not enough, the command stops before the file is opened, and it can be started again.
+- b) Only hidden programs.
+
+**Recommended:** a, if Q631 is a. Otherwise the message would say in which half the program is. A failure is no surprise then, because our normal tests already run all these programs with names.
+
+**Q635: how exact are the numbers, and where is the log of the openings?**
+
+- a) Three digits after the point, so steps of 0.1%. The log is a file in git, with the time, the commit, the ISA, and the name and hash of each set of rules. It has no name of a program. The line is written before the file is opened, so an opening without a line cannot happen.
+- b) Two digits, and the same log.
+- c) Four digits, as in our other reports, and the same log.
+
+**Recommended:** a. Two digits could hide the difference between two models, and more than three say nothing useful.
+
+**Source:** the code of our measurements, read by the author. The author tried here, with invented files, that the folder of the compiled programs exists only in memory and disappears with the command. Not checked: how long it takes.
+
+**Waits:** the end of the command and its review, so an answer today or tomorrow morning is early enough.

@@ -738,7 +738,7 @@ If the tool does not know a cost, or only has an estimate, the old rule stays, a
 
 **If a rule is wrong, no rule is written, and nobody can start from `RUN` any more** ([decided](decisions.md#stored-proofs), Q317 and Q624). Its log gets the contradiction, and so do the files that have the rule. This holds for a rule that stays and for a new one, and also if only the log of `RUN` or of one of its optimizations calls the new rule wrong, because `SEARCH` has proved it. The log of `SEARCH` does not get the contradiction.
 
-**`--search-again RULE`** also replaces a rule of `RUN` that today's prover refuses (Q623), with the same conditions as [at the start of an optimization](#starting-and-continuing-an-optimization) and the same code. It searches for the pattern of this rule itself, with the limits of the search of `RUN`, and does not look into `SEARCH`. The line `better_rules` then also has what the first line of an optimization would have. Afterwards, the old "proved" about this rule does not count any more in `RUN`, and no later start needs the option. The refusal counts like every other "wrong": if an agent submits the rule and the prover proves it, this is a contradiction.
+**`--search-again RULE`** also replaces a rule of `RUN` that today's prover refuses (Q623), with the same conditions as [at the start of an optimization](#starting-an-optimization) and the same code. It searches for the pattern of this rule itself, with the limits of the search of `RUN`, and does not look into `SEARCH`. The line `better_rules` then also has what the first line of an optimization would have. Afterwards, the old "proved" about this rule does not count any more in `RUN`, and no later start needs the option. The refusal counts like every other "wrong": if an agent submits the rule and the prover proves it, this is a contradiction.
 
 **Then the log gets two lines,** and no old one changes: `better_rules`, and `changed` with the new rules. `better_rules` has the old and the new rules with both costs as the reason, the name of the search and a hash of its log, the version of the prover, and all answers. It also names the rules that the compiler never uses any more, although it did before. They stay, and the output lists them. After that, the run ends as always: all rules are proved once more, and the files are written.
 
@@ -1715,6 +1715,19 @@ So this one choice is worth about 4% of the cycles, and the whole run brought 0.
 - **The orchestrator started only two of eight possible agents in the second round,** and then ended the run. Several agents also saved tokens, because they took the "$1.2" that Claude Code shows them for their own budget. It is that of the whole run.
 
 **The stop:** one submission stood in a search for rewrites that lead back to each other from 7:08 on, and everything waited. The coordinator stopped the run at 10:00 and continued it with [a limit for checks](decisions.md#more-details-of-the-optimization-harness) (Q579). The agent gave up before the limit was reached, so no result depends on it.
+
+### Three models compared on RV32IM
+
+Since 1 January 2027, 15:04, as [the designer ordered](progress.md#the-nine-runs-that-compare-three-models): three runs each with Haiku 5.5, Sonnet 5.6 and Opus 5.6, one after the other, each once. All start from the 650 rules of [stage 4](#three-real-isas), with the same version of the tool (`6b259f6`) and the same settings. **Not finished yet,** so nothing is compared here so far.
+
+Changes against the start, as means over the groups of the visible half:
+
+| Run | Cycles `-O2` | Bytes `-Os` | Cycles `-Os` | Bytes `-O2` | Accepted | Rules at the end | Weighted tokens | Cost | Minutes |
+|---|---|---|---|---|---|---|---|---|---|
+| Haiku 1 | -1.71% | -1.44% | -1.69% | -1.31% | 11 of 21 | 763 | 2.68 million | $0.27 | 18 |
+
+- **No proved rule gave a wrong program so far.** After each run, GCC's complete tests run with its final rules, in the simulator and in QEMU. One known program, `pr44942` at `-O0`, still has [another message than our list](#the-first-real-run-rv32im).
+- **Haiku 1:** two submissions brought nearly everything, `select` with a zero in one arm and rotations by a constant. The orchestrator ended the run after two of three rounds, with 78% of the budget left.
 
 ## Experiment: areas or a message board
 
