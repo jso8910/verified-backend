@@ -18,6 +18,30 @@ mod measured;
 mod practice;
 use measured::compiler;
 
+#[test]
+fn final_rules_has_few_options() {
+    let parse = |place: &str, more: &[&str]| FinalRules::parse(place, more);
+    let rules = parse("run/a", &[]).unwrap();
+    assert_eq!((&*rules.run, &*rules.name), ("run", "a"));
+    assert!(!rules.has_limit);
+    let rules = parse("run/a", &["--seconds", "7", "--proofs-at-once", "2"]).unwrap();
+    assert!(rules.has_limit);
+    assert_eq!(rules.settings.proof_limit, Duration::from_secs(7));
+    assert_eq!(rules.settings.proofs_at_once.get(), 2);
+    for (place, more) in [
+        ("run", &[][..]),
+        ("run/a/b", &[]),
+        ("../a", &[]),
+        ("run/a", &["--seconds"]),
+        ("run/a", &["--seconds", "0"]),
+        ("run/a", &["--seconds", "x"]),
+        ("run/a", &["--continue"]),
+        ("run/a", &["--budget", "5"]),
+    ] {
+        assert!(parse(place, more).is_err(), "{place} {more:?}");
+    }
+}
+
 /// Agents hear whether the rules that they start with come from the search too.
 #[test]
 fn the_start_says_whether_the_run_has_searched() {

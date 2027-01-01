@@ -9,7 +9,10 @@ use std::{
     thread,
 };
 
-use harness::{Leading, Optimization, log::RunnerEvent};
+use harness::{
+    Leading, Optimization,
+    log::{Event, Line, OptimizationEvent, RunnerEvent},
+};
 use serde_json::{Value, json};
 use server::{
     Prompt, Role,
@@ -124,6 +127,52 @@ pub fn optimize_until_end<'m>(
         }
         optimize(run, settings, &options, interrupts)
     })
+}
+
+/// How the work of an optimization has ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ended {
+    /// Not because of its budget, so nobody works on it any more (Q575).
+    Finished,
+    /// A larger budget lets it go on.
+    BudgetUsed,
+}
+
+/// Whether the work has ended, from the log alone, so that its rules can be written without an
+/// LLM (Q576). An error if only `--continue` can tell: after Ctrl-C, after an error, or if the
+/// program was killed.
+pub fn how_ended(lines: &[Line]) -> Result<Ended, String> {
+    let mut progress = Progress::default();
+    let (mut is_written, mut is_last) = (false, false);
+    for line in lines {
+        match &line.event {
+            Event::Ending | Event::Finished => return Ok(Ended::Finished),
+            Event::Optimization(OptimizationEvent::ReportWritten { .. }) => {
+                (is_written, is_last) = (true, true);
+            }
+            Event::Runner(event) => {
+                // After the report, agents only work again with a larger budget.
+                let raises = progress.budget_raises.len();
+                progress.add(event);
+                if matches!(event, RunnerEvent::Stopped { .. })
+                    || progress.budget_raises.len() > raises
+                {
+                    is_last = false;
+                }
+            }
+            _ => {}
+        }
+    }
+    // After a stop by the budget, there is a report too, and then a line about the stop.
+    match progress.budget_stopped {
+        true if is_written || progress.reserve_used => Ok(Ended::BudgetUsed),
+        false if is_last => Ok(Ended::Finished),
+        _ => Err(
+            "the work of this optimization has not ended, or its log does not say so. Use \
+             `vb run optimization` with --continue, which also writes its rules at the end"
+                .into(),
+        ),
+    }
 }
 
 pub(crate) fn until_end<R: Record>(
@@ -458,5 +507,78 @@ impl Work for Team<'_, '_, '_> {
 
     fn process_stopped(&self, agent: &str) -> Result<(), Stop> {
         self.run.process_stopped(agent).map_err(Stop::Run)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WRITTEN: &str = r#"{"optimization":{"report_written":{"agent":"a","text":"all"}}}"#;
+    const ENDED: &str = r#"{"optimization":{"run_ended":{"note":"n"}}}"#;
+    const USED: &str = r#"{"runner":"budget_stopped"}"#;
+    const RESERVE: &str = r#"{"runner":"reserve_used"}"#;
+    const STOPPED: &str = r#"{"runner":{"stopped":{"reason":"stopped by Ctrl-C"}}}"#;
+
+    fn ended(events: &[&str]) -> Result<Ended, String> {
+        let lines = events.iter().enumerate().map(|(number, event)| Line {
+            number: number as u64,
+            milliseconds: 0,
+            event: serde_json::from_str(event).unwrap(),
+        });
+        how_ended(&lines.collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn a_log_says_how_the_work_has_ended() {
+        let began = |previous: Option<f64>| {
+            let settings = json!({ "budget": 9.0, "previous_budget": previous, "options": {} });
+            let began = json!({
+                "version": "1", "model": "m", "cache": "5m", "variables": [],
+                "settings": settings,
+            });
+            json!({ "runner": { "began": began } }).to_string()
+        };
+        let (start, raised) = (began(None), began(Some(5.0)));
+        let (start, raised) = (&*start, &*raised);
+        for events in [
+            &[start, ENDED, WRITTEN][..],
+            // It was killed after the report, or Ctrl-C came before it.
+            &[start, ENDED, WRITTEN, start],
+            &[start, STOPPED, start, ENDED, WRITTEN],
+            &[start, USED, WRITTEN, STOPPED, raised, WRITTEN],
+            // Only the end writes these.
+            &[start, USED, WRITTEN, STOPPED, raised, "\"ending\""],
+            &[start, ENDED, WRITTEN, STOPPED, start, "\"finished\""],
+        ] {
+            assert_eq!(ended(events), Ok(Ended::Finished), "{events:?}");
+        }
+        for events in [
+            &[start, USED, WRITTEN, STOPPED][..],
+            &[start, USED, WRITTEN],
+            &[start, USED, RESERVE, STOPPED],
+            &[start, USED, WRITTEN, STOPPED, start],
+            &[start, USED, WRITTEN, STOPPED, raised, USED, STOPPED],
+        ] {
+            assert_eq!(ended(events), Ok(Ended::BudgetUsed), "{events:?}");
+        }
+        for events in [
+            &[][..],
+            &[start],
+            &[start, STOPPED],
+            // The final report is missing.
+            &[start, ENDED],
+            &[start, ENDED, STOPPED],
+            &[start, USED],
+            &[start, USED, STOPPED],
+            // Nobody knows whether everything was done.
+            &[start, ENDED, WRITTEN, STOPPED],
+            // Agents can have accepted more since then.
+            &[start, USED, WRITTEN, STOPPED, raised],
+            &[start, USED, WRITTEN, STOPPED, raised, STOPPED],
+        ] {
+            let error = ended(events).expect_err(&format!("{events:?}"));
+            assert!(error.contains("--continue"), "{error}");
+        }
     }
 }

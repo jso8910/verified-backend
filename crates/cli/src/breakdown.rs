@@ -6,11 +6,11 @@
 //! - The runner puts no results of programs in it.
 //! - A text from the log that names an unseen ISA, or any program of the benchmark, is
 //!   withheld. Nobody may know which programs are hidden, so all count.
-use std::{env, path::Path};
+use std::{borrow::Cow, cell::Cell, env, path::Path};
 
 use anyhow::{Error, Result, bail};
 use harness::{
-    default_folder, files_of,
+    default_folder, files_of, full_name,
     log::{complete, parse},
     log_of, proofs_in,
 };
@@ -19,16 +19,16 @@ use runner::breakdown::{self, Options, Origins};
 use crate::{
     benchmark::names_program,
     rule_files::read_if_there,
-    unseen::{Scope, is_protected, names_unseen, require_public_text},
+    unseen::{Protected, Scope, is_protected, names_unseen, require_public_text},
     with_model,
 };
 
 /// The folder for the files of all finished runs. In git, so the commands that use it belong
 /// in the main folder of the repository.
-pub const RULES: &str = "rules";
+pub const RULES: &str = runner::RULES;
 
 pub fn usage() -> &'static str {
-    "       vb breakdown <run> [--hand-written <file>] [--rules <folder of the rules of all runs>]"
+    "       vb breakdown <run>[/<optimization>] [--hand-written <file>] [--rules <folder of the rules of all runs>]"
 }
 
 /// Reads the log of the run in the default folder, and its files in the folder for all
@@ -41,7 +41,7 @@ pub fn breakdown(
     finished: &Path,
 ) -> Result<(String, Option<String>)> {
     let folder = default_folder().map_err(Error::msg)?;
-    read(scope, &folder, name, hand_written, finished)
+    breakdown_with(scope, &folder, name, hand_written, finished)
 }
 
 pub fn breakdown_in(
@@ -50,10 +50,11 @@ pub fn breakdown_in(
     name: &str,
     hand_written: Option<&str>,
 ) -> Result<String> {
-    read(scope, folder, name, hand_written, Path::new(RULES)).map(|(text, _)| text)
+    breakdown_with(scope, folder, name, hand_written, Path::new(RULES)).map(|(text, _)| text)
 }
 
-fn read(
+/// The same for other folders, and also says whether the result counts.
+pub fn breakdown_with(
     scope: &Scope,
     folder: &Path,
     name: &str,
@@ -76,7 +77,21 @@ fn read(
     let proofs = read_if_there(scope, &proofs)?;
     let text = with_model(isa, |model, _| {
         let (rules, proofs) = (rules.as_deref(), proofs.as_deref());
-        let origins = breakdown::origins(model, name, &lines, rules, proofs);
+        let is_protected_log = Cell::new(false);
+        let (run, _) = name.split_once('/').unwrap_or((name, ""));
+        // The other logs that the start of an optimization names.
+        let other = |wanted: Option<&str>| {
+            let name = wanted.map_or(run.into(), |part| full_name(run, part));
+            let log = scope.read(log_of(folder, &name)?).map_err(|error| {
+                is_protected_log.set(is_protected_log.get() || is_protected(&error));
+                format!("the log of {name} cannot be read")
+            })?;
+            parse(complete(log.as_bytes())).map(Cow::Owned)
+        };
+        let origins = breakdown::origins(model, name, &lines, rules, proofs, &other);
+        if is_protected_log.get() {
+            bail!(Protected);
+        }
         let origins = origins.map_err(Error::msg)?;
         let options = Options {
             name,
@@ -120,7 +135,7 @@ fn problem(is_contradicted: bool, origins: &Origins) -> Option<String> {
              that it wrote its files. Its result does not count as final until they are"
                 .into(),
         ),
-        Origins::NothingWritten | Origins::Optimization | Origins::Same => None,
+        Origins::NothingWritten | Origins::Same => None,
     }
 }
 

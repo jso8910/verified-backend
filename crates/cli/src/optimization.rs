@@ -9,17 +9,22 @@ use std::{
     process,
     sync::Arc,
     thread,
+    time::Duration,
 };
 
-use anyhow::Result as Ended;
+use anyhow::{Error, Result as Checked};
 
 use cli::{
     benchmark::{self, Group},
-    targets, versions,
+    targets,
+    unseen::Scope,
+    versions,
 };
 use harness::{
-    Calculations, Compiler, Measuring, Optimization, default_folder, folder_in, lines_in,
-    log::Event, log_of,
+    Calculations, Compiler, Measuring, Optimization, default_folder, folder_in, full_name,
+    lines_in,
+    log::{Event, complete, parse},
+    log_of,
 };
 use model::TargetModel;
 use programs::{
@@ -29,8 +34,8 @@ use programs::{
     suites::{Suite, lists::Target},
 };
 use runner::{
-    Budget, Interrupts, Open, Optimizing, Settings, Stop, end_program, optimize_until_end,
-    report::optimization::OptimizationReport,
+    Budget, Ended, Interrupts, Open, Optimizing, Settings, Stop, end_program, how_ended,
+    optimize_until_end, report::optimization::OptimizationReport,
 };
 use server::optimization::StartingRules;
 use source_hash::Hash;
@@ -98,7 +103,10 @@ pub fn usage() -> String {
          [--open-questions <of one agent to the orchestrator, usually {OPEN_QUESTIONS}>]\n           \
          {PROOFS_AT_ONCE}\n           \
          [{CHECK_SECONDS} <limit for what one check asks about all rules, usually 600>]\n           \
-         Only the designer may use --raise-budget-to.",
+         Only the designer may use --raise-budget-to.\n       \
+         vb {FINAL_RULES} <run>/<optimization whose work has ended>\n           \
+         [--seconds <limit for each way to prove a rule, usually the last one of its log>]\n           \
+         {PROOFS_AT_ONCE}",
         efforts = runner::Effort::NAMES.join("|"),
     )
 }
@@ -237,6 +245,9 @@ impl Options {
         if let Some(rule) = self.search_again.as_ref().filter(|_| !self.is_continued) {
             Optimization::has_rule(model, &logs, &self.run, rule)?;
         }
+        if let Some(report) = self.end_again(model, (&logs, rules))? {
+            return Ok(report);
+        }
         let visible = visible()?;
         let interrupts = Interrupts::listen()?;
         interrupts.end_at_second(|| {
@@ -245,6 +256,26 @@ impl Options {
             let model = (model, calculations);
             self.work(model, machine_number, (&logs, rules), &visible, &interrupts)
         })
+    }
+
+    /// If nobody works on it any more, only completes its files, without anything that agents
+    /// need, and gives the report again.
+    fn end_again(
+        &self,
+        model: &TargetModel,
+        (logs, finished): (&Path, &Path),
+    ) -> Result<Option<String>, String> {
+        let (run, name) = (&*self.run, &*self.name);
+        if !self.is_continued
+            || how_ended(&lines_in(&folder_in(logs, run, name)?)?) != Ok(Ended::Finished)
+        {
+            return Ok(None);
+        }
+        if self.numbers.raise_budget_to.is_some() {
+            return Err("only a run stopped by its budget can use --raise-budget-to".into());
+        }
+        let settings = self.harness.clone();
+        write_rules(model, (logs, finished), (run, name), settings).map(Some)
     }
 
     /// `logs` is the folder of all runs, and `finished` the one with their files.
@@ -341,12 +372,111 @@ impl Options {
             &self.numbers.optimizing(starting(folders.0, &self.run)?),
             interrupts,
         )?;
-        match ended {
-            Ok(()) | Err(Stop::BudgetUsed) => {}
+        let ended = match ended {
+            Ok(()) => Ended::Finished,
+            Err(Stop::BudgetUsed) => Ended::BudgetUsed,
             Err(stop) => return Err(stop.reason()),
+        };
+        write_files(&run, ended, folders.1)?;
+        report_of(&run, &self.name)
+    }
+}
+
+/// Q575: after a used budget, it can still go on, and then replaces the files.
+fn write_files(run: &Optimization, ended: Ended, finished: &Path) -> Result<(), String> {
+    let versions = versions(run.model()).map_err(|error| error.to_string())?;
+    // The report says whether rules are missing.
+    match ended {
+        Ended::Finished => run.finish(finished, &versions)?,
+        Ended::BudgetUsed => run.write_unfinished(finished, &versions)?,
+    };
+    Ok(())
+}
+
+fn report_of(run: &Optimization, name: &str) -> Result<String, String> {
+    let lines = lines_in(run.folder())?;
+    Ok(OptimizationReport::new(name, &lines)?.to_string())
+}
+
+/// Writes the rules of an optimization on which nobody works any more, and gives its report.
+/// Nobody needs an LLM, a compiler or programs for it. The caller has shown what
+/// [`Optimization::tell_run`] says.
+fn write_rules(
+    model: &TargetModel,
+    (logs, finished): (&Path, &Path),
+    names: (&str, &str),
+    settings: harness::Settings,
+) -> Result<String, String> {
+    let mut ended = None;
+    let run = Optimization::reopen_at_end(model, logs, names, finished, settings, |lines| {
+        ended = Some(how_ended(lines)?);
+        Ok(())
+    })?;
+    let ended = ended.ok_or("nobody has looked at how it ended")?;
+    write_files(&run, ended, finished)?;
+    report_of(&run, names.1)
+}
+
+/// The command for optimizations from before they wrote their rules, and for those that were
+/// stopped while they did (Q576).
+pub const FINAL_RULES: &str = "final-rules";
+
+/// `vb final-rules`: what it needs before the model of the ISA.
+pub struct FinalRules {
+    run: String,
+    name: String,
+    has_limit: bool,
+    settings: harness::Settings,
+}
+
+impl FinalRules {
+    /// `place` is `RUN/NAME`.
+    pub fn parse(place: &str, arguments: &[&str]) -> Result<Self, String> {
+        let (run, name) = parts(place)?;
+        let mut values = super::run::named(arguments, &[])?;
+        let limit = values.remove("--seconds");
+        let limit = limit.map(|limit| seconds("--seconds", limit)).transpose()?;
+        let mut settings = harness::Settings::new(limit.unwrap_or_default());
+        proofs_at_once(&mut values, &mut settings)?;
+        no_more(&values)?;
+        Ok(Self {
+            run: run.into(),
+            name: name.into(),
+            has_limit: limit.is_some(),
+            settings,
+        })
+    }
+
+    /// The ISA, from the log. Without `--seconds`, this also takes the last limit for proofs in
+    /// it. `logs` is the folder of all runs.
+    pub fn read_log(&mut self, scope: &Scope, logs: &Path) -> Checked<String> {
+        let log = log_of(logs, &full_name(&self.run, &self.name)).map_err(Error::msg)?;
+        let log = scope.read(log)?;
+        let lines = parse(complete(log.as_bytes())).map_err(Error::msg)?;
+        if !self.has_limit {
+            let last = lines.iter().rev().find_map(|line| match &line.event {
+                Event::Continued { proof_seconds, .. } => Some(*proof_seconds),
+                Event::Optimizes(start) => Some(start.proof_seconds),
+                _ => None,
+            });
+            let last = last.and_then(|limit| Duration::try_from_secs_f64(limit).ok());
+            self.settings.proof_limit =
+                last.ok_or_else(|| Error::msg("the log has no limit for proofs: use --seconds"))?;
         }
-        let lines = lines_in(run.folder())?;
-        Ok(OptimizationReport::new(&self.name, &lines)?.to_string())
+        let isa = runner::breakdown::isa(&lines).map_err(Error::msg)?;
+        Ok(isa.to_owned())
+    }
+
+    pub fn write(
+        self,
+        model: &TargetModel,
+        (logs, finished): (&Path, &Path),
+    ) -> Result<String, String> {
+        let names = (&*self.run, &*self.name);
+        for problem in Optimization::tell_run(model, logs, names, finished, true)? {
+            eprintln!("{problem}");
+        }
+        write_rules(model, (logs, finished), names, self.settings)
     }
 }
 
@@ -355,8 +485,8 @@ impl Options {
 /// afterwards, nobody can end it, so this ends the whole program, as `main` would.
 pub fn with_calculations(
     model: &TargetModel,
-    work: impl for<'m> FnOnce(&'m TargetModel<'m>, &Arc<Calculations<'m>>) -> Ended<()>,
-) -> Ended<()> {
+    work: impl for<'m> FnOnce(&'m TargetModel<'m>, &Arc<Calculations<'m>>) -> Checked<()>,
+) -> Checked<()> {
     thread::scope(|scope| {
         let calculations = Calculations::new(|job| drop(scope.spawn(job)));
         // The scope would wait for the calculations after a panic too.

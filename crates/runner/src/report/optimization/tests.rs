@@ -626,6 +626,25 @@ fn texts_of_agents_do_not_look_like_the_report() {
     );
     assert!(!text.contains("Nobody has written"), "{text}");
     has(&text, &["ended it, and the final report is written"]);
+    assert!(!text.contains("with their proofs"), "{text}");
+    // Writing the files does not hide who ended it.
+    log.add(json!({ "writing": { "files": { "toymin.rules": "" } } }));
+    log.add(json!("ending"));
+    log.add(json!("finished"));
+    let text = report(&log.0);
+    has(
+        &text,
+        &[
+            "ended it, and the final report is written",
+            "Its rules are in rules/toymin/run.opt, with their proofs.",
+        ],
+    );
+    assert!(!text.contains("INCOMPLETE"), "{text}");
+    log.add(json!({ "writing": { "files": { "INCOMPLETE.txt": "" } } }));
+    has(
+        &report(&log.0),
+        &["They are INCOMPLETE. INCOMPLETE.txt there"],
+    );
     log.add(json!({ "runner": "reserve_used" }));
     has(&report(&log.0), &["The budget is used up"]);
 }

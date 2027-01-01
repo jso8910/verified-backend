@@ -39,7 +39,7 @@ fn registry() -> &'static [Target] {
 /// The command would use protected material without naming its ISA. `run` prints
 /// only the fixed status for this error.
 #[derive(Debug)]
-struct Protected;
+pub struct Protected;
 
 impl std::fmt::Display for Protected {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

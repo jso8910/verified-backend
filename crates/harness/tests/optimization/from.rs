@@ -17,7 +17,7 @@ use super::{
 };
 
 /// Starts `name` from the optimization `from`, and gives its first line.
-fn try_after(test: &Test, from: &str, name: &str) -> Result<Optimization<'static>, String> {
+pub fn try_after(test: &Test, from: &str, name: &str) -> Result<Optimization<'static>, String> {
     let _only = only_start();
     Optimization::start_after(
         model("toymin"),
@@ -33,7 +33,7 @@ fn error_after(test: &Test, from: &str, name: &str) -> String {
     try_after(test, from, name).map(|_| ()).unwrap_err()
 }
 
-fn log_of(folder: &Path, name: &str) -> PathBuf {
+pub fn log_of(folder: &Path, name: &str) -> PathBuf {
     folder.join(RUN).join(name).join("log.jsonl")
 }
 
@@ -229,7 +229,7 @@ fn text_of(first: &Optimizes, name: &str) -> String {
 }
 
 /// As if somebody had found two answers about each of these rules.
-fn add_contradictions(log: &Path, rules: &[&str]) {
+pub fn add_contradictions(log: &Path, rules: &[&str]) {
     let old = fs::read_to_string(log).unwrap();
     let all = rules.iter().map(|rule| -> Contradiction {
         serde_json::from_value(json!({ "rule": rule, "reason": "two answers" })).unwrap()

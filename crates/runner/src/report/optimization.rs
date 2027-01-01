@@ -6,10 +6,13 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::{self, Display, Formatter},
+    path::{Path, PathBuf},
 };
 
 use harness::{
+    INCOMPLETE,
     areas::{Allowed, Decision, Part, Refused},
+    files_of, full_name,
     log::{
         Asked, ComparedProgram, Count, DecidedAbout, Event, Held, LevelRatios, Line, Measurement,
         OptimizationEvent as Happened, Optimizes, ProgramResult, Progress as State, Reason,
@@ -20,7 +23,9 @@ use harness::{
 use serde_json::Value;
 
 use super::{kinds, list};
-use crate::{Commit, breakdown::is_contradicted, messages, progress::Progress, tokens::Weights};
+use crate::{
+    Commit, RULES, breakdown::is_contradicted, messages, progress::Progress, tokens::Weights,
+};
 
 const NOT_IN_LOG: &str = "not in the log";
 
@@ -30,6 +35,10 @@ pub struct OptimizationReport<'a> {
     start: &'a Optimizes,
     is_contradicted: bool,
     end: End<'a>,
+    /// The folder for its files, and whether the rules have changed since it wrote them.
+    written: Option<(PathBuf, bool)>,
+    /// They are not enough for a whole compiler.
+    is_incomplete: bool,
     /// Between the first and the last line, also while the program was stopped.
     milliseconds: u64,
     /// How much of it the program was stopped, until now: from the last line before each start
@@ -187,6 +196,8 @@ impl<'a> OptimizationReport<'a> {
             start,
             is_contradicted: is_contradicted(lines),
             end: End::Unknown,
+            written: None,
+            is_incomplete: false,
             milliseconds: last.milliseconds.saturating_sub(first.milliseconds),
             stopped: 0,
             at: first.milliseconds,
@@ -235,6 +246,13 @@ impl<'a> OptimizationReport<'a> {
                 self.stopped += line.milliseconds.saturating_sub(self.at);
             }
             Event::Finished => self.end = End::Finished,
+            Event::Writing { files } => {
+                // `name` is only for people.
+                let name = full_name(&self.start.run, self.name);
+                let folder = files_of(Path::new(RULES), &self.start.isa, &name);
+                self.written = Some((folder, false));
+                self.is_incomplete = files.contains_key(INCOMPLETE);
+            }
             Event::Called { agent, call } => {
                 calls.insert(line.number, (agent, call));
             }
@@ -248,6 +266,9 @@ impl<'a> OptimizationReport<'a> {
                     .find(|(_, one)| (one.owner, one.number) == (*agent, arguments.submission))
                     .ok_or("an unknown submission was accepted")?;
                 submission.is_accepted = true;
+                if let Some((_, is_old)) = &mut self.written {
+                    *is_old = true;
+                }
                 self.accepted.push(*call);
             }
             Event::Answered {
@@ -279,7 +300,6 @@ impl<'a> OptimizationReport<'a> {
             | Event::Refused { .. }
             | Event::CompilerNoted { .. }
             | Event::ProvedAgain(_)
-            | Event::Writing { .. }
             | Event::Ending
             // Only in the selection harness.
             | Event::Started { .. }
@@ -669,16 +689,33 @@ impl<'a> OptimizationReport<'a> {
             )?;
         }
         match self.end {
-            End::Finished => writeln!(f, "It has ended.")?,
-            End::Budget => writeln!(f, "The budget is used up, so it stopped.")?,
-            End::Stopped(reason) => writeln!(f, "It was stopped, and can go on: {reason}")?,
-            End::Unknown if self.note.is_some() && self.report.is_some() => {
+            End::Unknown | End::Finished if self.note.is_some() && self.report.is_some() => {
                 writeln!(
                     f,
                     "The orchestrator has ended it, and the final report is written."
                 )?;
             }
+            End::Finished => writeln!(f, "It has ended.")?,
+            End::Budget => writeln!(f, "The budget is used up, so it stopped.")?,
+            End::Stopped(reason) => writeln!(f, "It was stopped, and can go on: {reason}")?,
             End::Unknown => writeln!(f, "The log does not say that it has ended or stopped.")?,
+        }
+        if let Some((folder, is_old)) = &self.written {
+            let folder = folder.display();
+            match is_old {
+                true => writeln!(
+                    f,
+                    "{folder} has its rules with their proofs from before the last change, and not \
+                     those of now."
+                )?,
+                false => writeln!(f, "Its rules are in {folder}, with their proofs.")?,
+            }
+            if self.is_incomplete {
+                writeln!(
+                    f,
+                    "They are INCOMPLETE. {INCOMPLETE} there says what is missing."
+                )?;
+            }
         }
         writeln!(
             f,

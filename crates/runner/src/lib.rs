@@ -47,7 +47,10 @@ pub mod messages;
 pub mod process;
 pub mod tokens;
 
-pub use optimize::{Optimizing, optimize, optimize_until_end};
+pub use optimize::{Ended, Optimizing, how_ended, optimize, optimize_until_end};
+
+/// The folder for the files of all finished runs, inside of the repository.
+pub const RULES: &str = "rules";
 pub use process::Effort;
 use process::{CacheTime, Files};
 pub use progress::Place;

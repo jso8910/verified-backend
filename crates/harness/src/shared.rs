@@ -35,6 +35,7 @@ use crate::{
         CompilerNote, Contradiction, Event, Limit, Line, Log, Notes, OptimizationEvent, Proof,
         Questions, Reason, RunnerEvent, StackPointer, Verdict, milliseconds,
     },
+    optimization::folder_in,
     proved::{
         Marked, NotAgain, NotChanged, NotProved, ProvedRule, Rules, View, contradiction,
         only_selection, prove, set_of,
@@ -169,6 +170,7 @@ pub struct Shared<'m, H: Harness<'m>> {
     /// What the solver has said about work lists and costs, until the program ends. No file
     /// has it.
     pub(crate) cases: Arc<KnownCases<'m>>,
+    /// `RUN`, or `RUN/NAME` for an optimization. Its origins and its files have this name.
     pub(crate) name: String,
     /// Where the log is.
     pub(crate) folder: PathBuf,
@@ -213,8 +215,8 @@ pub trait Harness<'m>: Default {
     /// Why the compiler would fail with the rules of this run.
     fn missing(own: &Self::Own) -> Vec<String>;
 
-    /// Who added the rule with this number to the run with this name.
-    fn origin(own: &Self::Own, number: u64, run: &str) -> Result<Origin, String>;
+    /// Who added this rule. `name` is that of the [`Shared`].
+    fn origin(&self, own: &Self::Own, rule: &View, name: &str) -> Result<Origin, String>;
 
     /// The tools of this agent.
     fn tools(own: &Self::Own, agent: &str) -> &'static [Tool];
@@ -388,12 +390,14 @@ impl<'m, H: Harness<'m>> Shared<'m, H> {
     ///
     /// `finished` is the folder that [`Self::finish`] and [`Self::write_unfinished`] get. If
     /// two answers about a rule contradict each other, the proofs there say so too (Q317).
+    /// `tell_others` is [`Harness::tell_others`].
     pub(crate) fn open_again(
         model: &'m TargetModel<'m>,
         folder: &Path,
         name: &str,
         finished: &Path,
         settings: Settings,
+        tell_others: impl FnOnce(&[Contradiction]) -> Vec<String>,
     ) -> Result<(Self, Unanswered), String> {
         let isa = &model.machine.name;
         let folder = folder_of(folder, name)?;
@@ -405,7 +409,6 @@ impl<'m, H: Harness<'m>> Shared<'m, H> {
             Some(Event::Optimizes(_)) => Err(format!("{name} is an optimization, and no run")),
             _ => Err(format!("the run {name} has not started")),
         };
-        let nobody = |_: &[Contradiction]| vec![];
         Self::open_again_if(
             model,
             folder,
@@ -413,7 +416,7 @@ impl<'m, H: Harness<'m>> Shared<'m, H> {
             finished,
             settings,
             may_continue,
-            nobody,
+            tell_others,
         )
     }
 
@@ -440,13 +443,9 @@ impl<'m, H: Harness<'m>> Shared<'m, H> {
         let proofs = has_files.then(|| proofs_in(&files_of(finished, isa, name), isa));
         let contradictions = contradictions_in(&lines);
         if let Some(reason) = reason_of(&contradictions) {
-            // The program can have been killed before it had changed the file.
-            return Err(with_files(
-                model,
-                reason,
-                &contradictions,
-                proofs.as_deref(),
-            ));
+            // The program can have been killed before it had changed the files.
+            let reason = with_files(model, reason, &contradictions, proofs.as_deref());
+            return Err(also(reason, tell_others(&contradictions)));
         }
         let mut answers = others.read_another(model, &lines);
         answers.extend(others);
@@ -1371,7 +1370,7 @@ impl<'m, H: Harness<'m>> Shared<'m, H> {
         let missing = H::missing(&state.own);
         let proofs = ProofFile {
             versions: versions.clone(),
-            entries: rules.entries(|number| H::origin(&state.own, number, &self.name))?,
+            entries: rules.entries(|rule| self.harness.origin(&state.own, rule, &self.name))?,
         };
         let rules_file = format!("{isa}.rules");
         let mut files = Files::from([
@@ -1382,7 +1381,7 @@ impl<'m, H: Harness<'m>> Shared<'m, H> {
             let title = "These rules are INCOMPLETE. Programs that need one of these entries of \
                          the work list do not compile:";
             let text = format!("{title}\n\n{}\n", missing.join("\n"));
-            files.insert("INCOMPLETE.txt".into(), text);
+            files.insert(INCOMPLETE.into(), text);
         }
         let is_finished = matches!(state.history.end, Some(End::Finished));
         // Nothing changes any more, also if another version of the tool has proved the rules
@@ -1422,6 +1421,10 @@ impl<'m, H: Harness<'m>> Shared<'m, H> {
         Ok(missing)
     }
 }
+
+/// The file that says for which entries of the work list there are no rules. Otherwise, it is not
+/// there.
+pub const INCOMPLETE: &str = "INCOMPLETE.txt";
 
 pub(crate) const HAS_ENDED: &str =
     "the run has ended, and its rules do not change any more. Stop here";
@@ -1779,8 +1782,13 @@ pub fn with_files(
     also(reason, problems.unwrap_or_default())
 }
 
-/// See [`with_files`]. Returns only why it was not possible.
-pub fn store(model: &TargetModel, all: &[Contradiction], proofs: &Path) -> Vec<String> {
+/// Writes contradictions into a file with proofs. Returns the errors, and the names of the rules
+/// that the file does not have, under any name.
+pub fn store_in(
+    model: &TargetModel,
+    all: &[Contradiction],
+    proofs: &Path,
+) -> (Vec<String>, Vec<String>) {
     let (mut rules, mut errors) = (vec![], vec![]);
     for why in all {
         match RuleSet::parse(model, &why.rule) {
@@ -1795,6 +1803,12 @@ pub fn store(model: &TargetModel, all: &[Contradiction], proofs: &Path) -> Vec<S
             vec![]
         }
     };
+    (errors, missing)
+}
+
+/// See [`with_files`]. Returns only why it was not possible.
+pub fn store(model: &TargetModel, all: &[Contradiction], proofs: &Path) -> Vec<String> {
+    let (errors, missing) = store_in(model, all, proofs);
     let mut problems = vec![];
     if !errors.is_empty() {
         problems.push(format!(
@@ -1813,9 +1827,10 @@ pub fn store(model: &TargetModel, all: &[Contradiction], proofs: &Path) -> Vec<S
     problems
 }
 
-/// The folder with the files of a run, inside of the one for all finished runs.
-pub fn files_of(finished: &Path, isa: &str, run: &str) -> PathBuf {
-    finished.join(isa).join(run)
+/// The folder with the files of a run, inside of the one for all finished runs. For an
+/// optimization `RUN/NAME`, it is `RUN.NAME` (Q573): no run has a point in its name.
+pub fn files_of(finished: &Path, isa: &str, name: &str) -> PathBuf {
+    finished.join(isa).join(name.replace('/', "."))
 }
 
 /// The file with the proofs in the folder of a run.
@@ -1863,9 +1878,13 @@ pub fn write_whole(folder: &Path, files: &Files, earlier: &[Files]) -> Result<()
     remove_old()
 }
 
-/// The file with the log of a run, for whoever only reads it.
+/// The file with the log of a run `RUN` or an optimization `RUN/NAME`, for whoever only reads it.
 pub fn log_of(folder: &Path, name: &str) -> Result<PathBuf, String> {
-    let file = folder_of(folder, name)?.join(crate::log::FILE);
+    let folder = match name.split_once('/') {
+        Some((run, part)) => folder_in(folder, run, part)?,
+        None => folder_of(folder, name)?,
+    };
+    let file = folder.join(crate::log::FILE);
     match file.is_file() {
         true => Ok(file),
         false => Err(format!("there is no log of a run {name}")),

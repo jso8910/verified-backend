@@ -9,7 +9,8 @@ mod leading;
 mod search_again;
 
 use std::{
-    collections::{BTreeMap, BTreeSet, btree_map::Entry},
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::ErrorKind,
     mem,
@@ -43,6 +44,7 @@ use crate::{
         StartRule, Version,
     },
     measuring::{self, Measurer, Measuring},
+    origins::{LogOf, ReadLog, Source, full_name, source_of, start_origins},
     proved::{
         Logged, Marked, NotChanged, NotProved, ProvedRule, Rules, View, preview, prove,
         prove_longer, rules_after, set_of,
@@ -51,7 +53,7 @@ use crate::{
     shared::{
         COMPILER, Harness, Settings, Shared, State, Step, also, contradictions_in, current,
         files_of, first_part, fitting, folder_of, log_of, no_longer_than, not_again, proofs_in,
-        reason_of, seen, shown_length, store,
+        reason_of, seen, shown_length, store, store_in,
     },
     texts::{answer as text, fill},
     tools::{
@@ -118,6 +120,8 @@ pub struct Improvement<'m> {
     place: Option<Place>,
     /// The same, if it measures.
     measurer: Option<Measurer<'m>>,
+    /// The same. Where the rules of the start are from, by their text.
+    origins: BTreeMap<String, Origin>,
     outside: Mutex<leading::Outside>,
     /// The costs of the accepted `combine` rules, for `list_rules`.
     sides: ShownCosts,
@@ -137,6 +141,11 @@ pub struct Work<'m> {
     notes: BTreeMap<(String, String), String>,
     /// The calls without an answer that change something. Their lines have the texts.
     calls: BTreeMap<u64, Call>,
+    /// Who made each change of the rules, in their order, if the log says so. So the first one
+    /// is that of the rules with the number 1.
+    added_by: Vec<Option<Source>>,
+    /// The lines of all calls that can change the rules.
+    accept_calls: BTreeMap<u64, Source>,
     /// The calls of `accept` without an answer, and which submission each one is about.
     accepts: BTreeMap<u64, u64>,
     /// The calls without an answer that will tell the agent something about a submission.
@@ -516,6 +525,8 @@ impl<'m> Harness<'m> for Improvement<'m> {
             agents: BTreeMap::new(),
             notes: BTreeMap::new(),
             calls: BTreeMap::new(),
+            added_by: vec![],
+            accept_calls: BTreeMap::new(),
             accepts: BTreeMap::new(),
             telling: BTreeMap::new(),
             callers: BTreeMap::new(),
@@ -541,8 +552,21 @@ impl<'m> Harness<'m> for Improvement<'m> {
         missing(&own.list)
     }
 
-    fn origin(_: &Work, _: u64, _: &str) -> Result<Origin, String> {
-        Err("writing the rules of an optimization is not built yet".into())
+    fn origin(&self, own: &Work, rule: &View, name: &str) -> Result<Origin, String> {
+        let Some(change) = rule.number.checked_sub(1) else {
+            let origin = self.origins.get(rule.text).cloned();
+            return origin
+                .ok_or_else(|| "nobody knows where this rule of the start is from".into());
+        };
+        let source = usize::try_from(change).ok();
+        let source = source.and_then(|change| own.added_by.get(change).copied().flatten());
+        let source = source.ok_or_else(|| {
+            format!(
+                "the log does not say who added it with the change {}",
+                rule.number
+            )
+        })?;
+        Ok(source(name.into()))
     }
 
     fn tools(own: &Work, agent: &str) -> &'static [Tool] {
@@ -730,7 +754,7 @@ fn read_stopped(
     started(&lines, isa, (run, name))?;
     not_contradicted(&lines)?;
     let mut events = lines.iter().map(|line| &line.event);
-    // Whether this is allowed is open (Q453).
+    // Only the designer can let it go on, with a larger budget (Q453).
     if events.any(|event| matches!(event, Event::Finished)) {
         return Err(format!(
             "the optimization {name} has ended normally, and only a stopped one can be a start"
@@ -773,68 +797,35 @@ fn start_rules(
     rules.collect()
 }
 
-/// Whether an optimization still begins with rules of its own run: each one must be in the
-/// change that it names, in the log of the run or of the earlier optimization. It is not, for
-/// example, if somebody made the run again under the same name. Those rules can have been
-/// replaced later, so the end of a log does not count.
-fn check_origins(
-    model: &TargetModel,
-    runs: &Path,
-    run: &str,
-    rules: &[StartRule],
-) -> Result<(), String> {
-    // Each log is only read once: both it and `rules` can have thousands of rules.
-    let mut logs: BTreeMap<Option<&str>, BTreeSet<(u64, String)>> = BTreeMap::new();
-    for rule in rules {
-        let origin = rule.optimization.as_deref();
-        let added = match logs.entry(origin) {
-            Entry::Occupied(added) => added.into_mut(),
-            Entry::Vacant(place) => {
-                let folder = match origin {
-                    Some(name) => folder_in(runs, run, name)?,
-                    None => folder_of(runs, run)?,
-                };
-                place.insert(added_rules(model, origin, &lines_in(&folder)?))
-            }
-        };
-        if !added.contains(&(rule.line, rule.text.clone())) {
-            let origin = origin.map_or(format!("the run {run}"), |name| {
-                format!("the optimization {name}")
-            });
-            return Err(format!(
-                "this rule is not in line {} of {origin}, where it should be from. Perhaps the \
-                 log is another one now: {}",
-                rule.line + 1,
-                rule.text
-            ));
+/// Reads the logs that the start of an optimization of this run names, except those of `known`.
+fn read_logs<'l>(
+    runs: &'l Path,
+    run: &'l str,
+    known: &'l [(Option<&'l str>, &'l [Line])],
+) -> impl Fn(Option<&str>) -> Result<Cow<'l, [Line]>, String> + 'l {
+    move |wanted| {
+        if let Some((_, lines)) = known.iter().find(|(name, _)| *name == wanted) {
+            return Ok(Cow::Borrowed(*lines));
         }
+        let folder = match wanted {
+            Some(name) => folder_in(runs, run, name)?,
+            None => folder_of(runs, run)?,
+        };
+        lines_in(&folder).map(Cow::Owned)
     }
-    Ok(())
 }
 
-/// The text of each rule that a change in a log added, with the line of its call, and the one
-/// that the start of this optimization `name` has searched for. A text that nobody can read has
-/// no rules.
-fn added_rules(model: &TargetModel, name: Option<&str>, lines: &[Line]) -> BTreeSet<(u64, String)> {
-    let found = lines.iter().filter_map(|line| match &line.event {
-        Event::Optimizes(first) => {
-            let again = first.searched_again.as_ref()?;
-            // Another one has its own log.
-            let is_own = Some(&*again.optimization) == name;
-            is_own.then(|| (line.number, again.new.clone()))
-        }
-        _ => None,
-    });
-    let changes = lines.iter().filter_map(|line| match &line.event {
-        Event::Changed(change) => Some(change),
-        _ => None,
-    });
-    let added = changes.flat_map(|change| {
-        let rules = change.added().iter();
-        let rules = rules.flat_map(|text| RuleSet::split(model, text).unwrap_or_default());
-        rules.map(|(text, _)| (change.call(), text))
-    });
-    added.chain(found).collect()
+/// Where the first rules of the optimization `name` are from, by their text: no two of them have
+/// the same name. See [`start_origins`].
+fn origins_by_text(
+    model: &TargetModel,
+    name: &str,
+    (line, first): (u64, &Optimizes),
+    read: &ReadLog,
+) -> Result<BTreeMap<String, Origin>, String> {
+    let origins = start_origins(model, name, (line, first), read)?;
+    let texts = first.rules.iter().map(|rule| rule.text.clone());
+    Ok(texts.zip(origins).collect())
 }
 
 /// An optimization, and where the logs and the files of its run are.
@@ -1014,6 +1005,10 @@ impl Place {
             let proofs = proofs_in(&files_of(&self.finished, isa, &self.run), isa);
             told.problems.extend(store(model, &in_proofs, &proofs));
         }
+        add_new(&mut in_proofs, &told.found);
+        let run = (&*self.runs, &*self.run);
+        let marked = mark_optimizations(model, run, &self.finished, &in_proofs);
+        told.problems.extend(marked);
         let what = match told.of_run.is_empty() && !told.is_unsure {
             true => "This also writes what is missing",
             false => "That only writes what is missing, and then refuses",
@@ -1044,29 +1039,78 @@ impl Place {
             _ => Answers::of_run(model, &self.run, &lines_of(&folder, &log)?),
         }
     }
+}
 
-    /// All optimizations of the run, also those that cannot be read: whoever reads them then
-    /// gets the error.
-    fn all(&self) -> Result<Vec<String>, String> {
-        let folder = folder_of(&self.runs, &self.run)?;
-        let explain = |error| format!("{}: {error}", folder.display());
-        let mut names = vec![];
-        for entry in fs::read_dir(&folder).map_err(explain)? {
-            let entry = entry.map_err(explain)?;
-            // `exists` would be false for a folder that nobody may open.
-            let has_none = match fs::metadata(entry.path().join(log::FILE)) {
-                Ok(_) => false,
-                Err(error) => {
-                    matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
-                }
-            };
-            if !has_none {
-                names.push(entry.file_name().to_string_lossy().into_owned());
+/// All optimizations of the run, also those that cannot be read: whoever reads them then gets
+/// the error.
+fn optimizations_of(runs: &Path, run: &str) -> Result<Vec<String>, String> {
+    let folder = folder_of(runs, run)?;
+    let explain = |error| format!("{}: {error}", folder.display());
+    let mut names = vec![];
+    for entry in fs::read_dir(&folder).map_err(explain)? {
+        let entry = entry.map_err(explain)?;
+        // `exists` would be false for a folder that nobody may open.
+        let has_none = match fs::metadata(entry.path().join(log::FILE)) {
+            Ok(_) => false,
+            Err(error) => {
+                matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
             }
+        };
+        if !has_none {
+            names.push(entry.file_name().to_string_lossy().into_owned());
         }
-        names.sort();
-        Ok(names)
     }
+    names.sort();
+    Ok(names)
+}
+
+/// Q577: writes contradictions into the files of all optimizations of this run that have the
+/// rule, under any name. Files that do not have it stay as they are. Returns what was not
+/// possible.
+pub fn mark_optimizations(
+    model: &TargetModel,
+    (runs, run): (&Path, &str),
+    finished: &Path,
+    all: &[Contradiction],
+) -> Vec<String> {
+    if all.is_empty() {
+        return vec![];
+    }
+    let isa = &model.machine.name;
+    let mark = |name: &String| {
+        let lines = lines_in(&folder_in(runs, run, name)?)?;
+        let mut events = lines.iter().map(|line| &line.event);
+        // As for the run. Before this line, the files are not its own.
+        if !events.any(|event| matches!(event, Event::Writing { .. })) {
+            return Ok(());
+        }
+        let proofs = proofs_in(&files_of(finished, isa, &full_name(run, name)), isa);
+        // It can have been killed before it wrote them.
+        if !proofs.try_exists().map_err(|error| error.to_string())? {
+            return Ok(());
+        }
+        let (errors, _) = store_in(model, all, &proofs);
+        match errors.is_empty() {
+            true => Ok(()),
+            false => Err(errors.join("; ")),
+        }
+    };
+    let names = match optimizations_of(runs, run) {
+        Ok(names) => names,
+        Err(error) => {
+            return vec![format!(
+                "nobody knows whether files of an optimization of {run} have a rule of this: {error}"
+            )];
+        }
+    };
+    let problems = names.iter().filter_map(|name| {
+        let error = mark(name).err()?;
+        Some(format!(
+            "the files of the optimization {name} may not say this, so nobody may use its rules: \
+             {error}"
+        ))
+    });
+    problems.collect()
 }
 
 /// The same for each rule that differs only in its name. The steps of its proof do not count:
@@ -1138,7 +1182,8 @@ fn lines_of(folder: &Path, log: &[u8]) -> Result<Vec<Line>, String> {
     log::parse(log::complete(log)).map_err(explain)
 }
 
-/// The rules that the optimization `name` starts with, proved again.
+/// The rules that the optimization `name` starts with, proved again, and where they are from, by
+/// their text.
 fn start_from<'m>(
     cases: &Arc<KnownCases<'m>>,
     name: &str,
@@ -1146,7 +1191,7 @@ fn start_from<'m>(
     settings: &Settings,
     options: &Options,
     others: &Answers,
-) -> Result<(Event, Rules<'m>), String> {
+) -> Result<(Event, Rules<'m>, BTreeMap<String, Origin>), String> {
     let model = cases.model;
     let isa = &model.machine.name;
     let &Base {
@@ -1202,9 +1247,8 @@ fn start_from<'m>(
     if let Some(replacement) = replacement {
         replacement.put_into(&mut first);
     }
-    if from.is_some() {
-        check_origins(model, runs, run, &first.rules)?;
-    }
+    let known = [(from, &lines[..]), (None, &of_run.1[..])];
+    let origins = origins_by_text(model, name, (0, &first), &read_logs(runs, run, &known))?;
     let costs = "the costs of `rewrite` rules, and whether programs outside of the benchmark get \
                  slower if a rule is removed, because the tool does not compare that yet";
     first.not_checked.push(costs.into());
@@ -1216,13 +1260,14 @@ fn start_from<'m>(
     answers.extend(others.clone());
     let restored = Rules::restore(cases, &[line], &mut answers, settings);
     let (rules, questions) = restored.map_err(|why| {
+        let found = why.contradictions().to_vec();
         let (Some((mut log, _)), Some(from)) = (stopped, from) else {
             let proofs = proofs_in(&files_of(base.finished, isa, run), isa);
             let (reason, problem) = not_again(model, &mut of_run.0, Some(&proofs), why);
-            return also(reason, problem);
+            let marked = mark_optimizations(model, (runs, run), base.finished, &found);
+            return also(reason, problem.into_iter().chain(marked));
         };
-        let found = why.contradictions().to_vec();
-        // An optimization has no such file yet.
+        // `tell` changes its file.
         let (reason, problem) = not_again(model, &mut log, None, why);
         // The next step opens it.
         drop(of_run);
@@ -1244,7 +1289,7 @@ fn start_from<'m>(
         ));
     }
     first.questions = questions;
-    Ok((Event::Optimizes(Box::new(first)), rules))
+    Ok((Event::Optimizes(Box::new(first)), rules, origins))
 }
 
 /// An error if the log has areas or submissions that this version of the tool cannot read.
@@ -1413,7 +1458,7 @@ impl<'m> Optimization<'m> {
             log_of(runs, run)?;
             // Any of them can know what the run has not heard yet (Q483).
             (
-                place.all()?,
+                optimizations_of(runs, run)?,
                 folder_of(runs, run)?,
                 format!("the run {run}"),
             )
@@ -1519,8 +1564,11 @@ impl<'m> Optimization<'m> {
         let mut measuring = None;
         let mut notes = vec![];
         let mut again = None;
+        let mut origins = BTreeMap::new();
         let begin = |cases: &Arc<KnownCases<'m>>| {
-            let (mut first, rules) = start_from(cases, name, base, &settings, &options, &of_run)?;
+            let (mut first, rules, from) =
+                start_from(cases, name, base, &settings, &options, &of_run)?;
+            origins = from;
             if let Some(chosen) = &options.measuring {
                 let (trials, measurer) = measuring.insert(measure_in(model, &folder, chosen)?);
                 let numbers = measurer.start(trials, &rules, &mut notes)?;
@@ -1533,7 +1581,13 @@ impl<'m> Optimization<'m> {
             }
             Ok((first, rules))
         };
-        let mut opened = Self::open_with(model, folder.clone(), name, settings.clone(), begin)?;
+        let mut opened = Self::open_with(
+            model,
+            folder.clone(),
+            &full_name(base.run, name),
+            settings.clone(),
+            begin,
+        )?;
         let of_run = match &again {
             Some(again) => of_run.without_refused(model, again),
             None => of_run,
@@ -1542,6 +1596,7 @@ impl<'m> Optimization<'m> {
         opened.locked()?.answers.extend(of_run);
         opened.harness.options = Some(options);
         opened.harness.place = Some(base.place(name));
+        opened.harness.origins = origins;
         opened.measure_with(measuring);
         opened.note_compiler(None, notes)?;
         Ok(opened)
@@ -1557,6 +1612,36 @@ impl<'m> Optimization<'m> {
         settings: Settings,
         options: Options,
     ) -> Result<Self, String> {
+        let may_continue = |lines: &[Line]| {
+            may_continue(lines, &model.machine.name, (run, name), &options).map(|_| ())
+        };
+        let opened = Self::open_if(model, runs, (run, name), finished, settings, may_continue)?;
+        opened.let_go_on(options)
+    }
+
+    /// Opens one only to write its rules with [`Self::finish`] or [`Self::write_unfinished`], if
+    /// `may_end` has no reason against its log. Nobody can work on it, so nothing is measured, and
+    /// it does not matter whether the compiler or the simulator has changed (Q576).
+    pub fn reopen_at_end(
+        model: &'m TargetModel<'m>,
+        runs: &Path,
+        names: (&str, &str),
+        finished: &Path,
+        settings: Settings,
+        may_end: impl FnOnce(&[Line]) -> Result<(), String>,
+    ) -> Result<Self, String> {
+        Self::open_if(model, runs, names, finished, settings, may_end)
+    }
+
+    /// Opens the log of one that has started, and proves its accepted rules again.
+    fn open_if(
+        model: &'m TargetModel<'m>,
+        runs: &Path,
+        (run, name): (&str, &str),
+        finished: &Path,
+        settings: Settings,
+        may_open: impl FnOnce(&[Line]) -> Result<(), String>,
+    ) -> Result<Self, String> {
         let folder = folder_in(runs, run, name)?;
         let isa = &model.machine.name;
         let base = Base {
@@ -1567,9 +1652,12 @@ impl<'m> Optimization<'m> {
         };
         let place = base.place(name);
         let told = Self::tell_first(model, runs, (run, name), finished, true)?;
+        let mut origins = BTreeMap::new();
         let may_continue = |lines: &[Line]| {
-            let start = may_continue(lines, isa, (run, name), &options)?;
-            check_origins(model, runs, run, &start.rules)?;
+            let start = started(lines, isa, (run, name))?;
+            may_open(lines)?;
+            let first = (lines[0].number, start);
+            origins = origins_by_text(model, name, first, &read_logs(runs, run, &[]))?;
             readable(model, lines)?;
             let of_run = place.answers_of_run(model, told.answers)?;
             Ok(match &start.searched_again {
@@ -1580,32 +1668,41 @@ impl<'m> Optimization<'m> {
         let tell = |new: &[Contradiction]| place.tell(model, &[name.into()], new).problems;
         let (mut opened, unanswered) = Self::open_again_if(
             model,
-            folder.clone(),
-            name,
+            folder,
+            &full_name(run, name),
             finished,
             settings,
             may_continue,
             tell,
         )?;
-        let measuring = options.measuring.as_ref();
-        let measuring = measuring.map(|chosen| measure_in(model, &folder, chosen));
-        opened.measure_with(measuring.transpose()?);
-        opened.harness.options = Some(options);
         opened.harness.place = Some(place);
+        opened.harness.origins = origins;
         opened.answer_rest(unanswered)?;
+        Ok(opened)
+    }
+
+    /// Prepares what the agents need after [`Self::open_if`].
+    fn let_go_on(mut self, options: Options) -> Result<Self, String> {
+        let measuring = options.measuring.as_ref();
+        let measuring = measuring.map(|chosen| measure_in(self.model, &self.folder, chosen));
+        self.measure_with(measuring.transpose()?);
+        self.harness.options = Some(options);
+        if self.state()?.why_ended().is_some() {
+            return Ok(self);
+        }
         // The program can have stopped after an answer that did not arrive.
         let unsure: Vec<_> = {
-            let state = opened.state()?;
+            let state = self.state()?;
             let agents = state.own.agents.iter();
             let unsure = agents.filter(|(_, agent)| !agent.answered.is_empty());
             unsure.map(|(name, _)| name.clone()).collect()
         };
         unsure
             .iter()
-            .try_for_each(|agent| opened.process_stopped(agent))?;
+            .try_for_each(|agent| self.process_stopped(agent))?;
         // It may have read a question without an answer to it.
-        opened.state()?.own.ask_again();
-        Ok(opened)
+        self.state()?.own.ask_again();
+        Ok(self)
     }
 
     /// What calculates for its checks, so that they have a limit. The same one for the whole
@@ -4276,6 +4373,9 @@ impl<'m> Work<'m> {
                 if matches!(call, Call::SubmitChange(_) | Call::WriteNotes(_)) {
                     self.calls.insert(line, call.clone());
                 }
+                if let Some(source) = source_of(event, LogOf::Optimization) {
+                    self.accept_calls.insert(line, source);
+                }
                 // It is kept until the answer, because a change only names its call.
                 if let Call::Accept(arguments) = call
                     && let Ok(submission) = self.submission(agent, arguments.submission)
@@ -4283,7 +4383,11 @@ impl<'m> Work<'m> {
                     self.accepts.insert(line, submission);
                 }
             }
-            Event::Changed(change) => self.accepted(model, line, change.call()),
+            Event::Changed(change) => {
+                let source = self.accept_calls.get(&change.call()).copied();
+                self.added_by.push(source);
+                self.accepted(model, line, change.call());
+            }
             Event::Answered {
                 call,
                 answer,
@@ -5183,6 +5287,28 @@ mod tests {
         (start_in(&folder, name, vec![]), folder)
     }
 
+    /// The first line of an optimization of the run `run`.
+    fn first_line(model: &TargetModel, rules: Vec<StartRule>) -> Optimizes {
+        Optimizes {
+            from: None,
+            isa: model.machine.name.clone(),
+            run: "run".into(),
+            proof_seconds: 0.0,
+            question_seconds: 0.0,
+            prover: ::search::Versions::current(),
+            versions: BTreeMap::new(),
+            has_areas: true,
+            rules,
+            steps: BTreeMap::new(),
+            programs: None,
+            left_out: vec![],
+            numbers: vec![],
+            not_checked: vec![],
+            searched_again: None,
+            questions: Questions::default(),
+        }
+    }
+
     fn start_in(folder: &Path, name: &str, rules: Vec<StartRule>) -> Optimization<'static> {
         start_on(model("toymin"), folder, name, rules, Settings::new(LIMIT))
     }
@@ -5204,24 +5330,7 @@ mod tests {
             question_characters: 100,
             measuring: None,
         };
-        let first = Event::Optimizes(Box::new(Optimizes {
-            from: None,
-            isa: model.machine.name.clone(),
-            run: "run".into(),
-            proof_seconds: 0.0,
-            question_seconds: 0.0,
-            prover: ::search::Versions::current(),
-            versions: BTreeMap::new(),
-            has_areas: true,
-            rules,
-            steps: BTreeMap::new(),
-            programs: None,
-            left_out: vec![],
-            numbers: vec![],
-            not_checked: vec![],
-            searched_again: None,
-            questions: Questions::default(),
-        }));
+        let first = Event::Optimizes(Box::new(first_line(model, rules)));
         let line = Line {
             number: 0,
             milliseconds: 0,
@@ -5351,14 +5460,54 @@ mod tests {
         let model = model("toymin");
         let runs = folder("optimization-origins");
         let both = [ADD, SUB].join("\n\n");
+        let called = |tool: &str, arguments: Value| -> Event {
+            let call = json!({ "tool": tool, "arguments": arguments });
+            let call = json!({ "called": { "agent": "a", "call": call } });
+            serde_json::from_value(call).unwrap()
+        };
+        let submitted = || called("submit_rule", json!({ "rules": "", "replaces": [] }));
+        let accepted = || called("accept", json!({ "submission": 1 }));
+        let first = |from: Option<&str>, rules: &[StartRule]| Optimizes {
+            from: from.map(Into::into),
+            ..first_line(model, rules.to_vec())
+        };
+        let started = |first| Event::Optimizes(Box::new(first));
         // Nobody can read the last change, and nobody needs it.
         write_log(
             &runs.join("run"),
-            vec![change(1, &[&both]), change(7, &[LONG]), change(8, &["?"])],
+            vec![
+                Event::Ending,
+                submitted(),
+                accepted(),
+                Event::Ending,
+                Event::Ending,
+                Event::Ending,
+                Event::Ending,
+                submitted(),
+                change(1, &[&both]),
+                change(7, &[LONG]),
+                change(8, &["?"]),
+                // Nothing says who made these.
+                change(2, &[SUB]),
+                change(3, &[LONG]),
+            ],
         );
-        write_log(&runs.join("run/first"), vec![change(4, &[ADD])]);
-        fs::create_dir_all(runs.join("run/damaged")).unwrap();
-        fs::write(runs.join("run/damaged").join(log::FILE), "damaged\n").unwrap();
+        let of_first = |start| {
+            vec![
+                started(start),
+                submitted(),
+                Event::Ending,
+                Event::Ending,
+                accepted(),
+                change(4, &[ADD]),
+                change(1, &[LONG]),
+            ]
+        };
+        let folder = |name: &str| runs.join("run").join(name);
+        write_log(&folder("first"), of_first(first(Some("damaged"), &[])));
+        write_log(&folder("stranger"), of_first(first(None, &[])));
+        fs::create_dir_all(folder("damaged")).unwrap();
+        fs::write(folder("damaged").join(log::FILE), "damaged\n").unwrap();
         let rule = |text: &str, line, optimization: Option<&str>| StartRule {
             text: text.into(),
             line,
@@ -5370,11 +5519,17 @@ mod tests {
             rule(LONG, 7, None),
             rule(ADD, 1, None),
         ];
+        let of = |first: &Optimizes| {
+            let read = read_logs(&runs, "run", &[]);
+            start_origins(model, "new", (0, first), &read)
+        };
         let check = |others: &[StartRule]| {
             let rules = [&right[..], others].concat();
-            check_origins(model, &runs, "run", &rules)
+            of(&first(Some("first"), &rules))
         };
-        assert_eq!(check(&[]), Ok(()));
+        let llm = |name: &str| Origin::Llm(name.into());
+        let origins = ["run", "run/first", "run", "run"].map(llm);
+        assert_eq!(check(&[]), Ok(origins.to_vec()));
         let damaged = rule(ADD, 4, Some("damaged"));
         for (wrong, place) in [
             // The rule is in another line, in another log, or nowhere.
@@ -5385,6 +5540,8 @@ mod tests {
                 "line 5 of the optimization first,",
             ),
             (rule("?", 8, None), "line 9 of the run run,"),
+            // No search of this start has found it.
+            (rule(ADD, 0, Some("new")), "line 1 of the optimization new,"),
         ] {
             let error = check(&[wrong.clone(), damaged.clone()]).unwrap_err();
             let start = format!("this rule is not in {place} where it should be from");
@@ -5394,6 +5551,40 @@ mod tests {
             assert!(error.contains("damaged"), "{error}");
             assert!(error.contains(": line 1: "), "{error}");
         }
+        for (wrong, expected) in [
+            // It is in the change, but that names a line which adds no rules in this log.
+            (
+                rule(SUB, 2, None),
+                "the run run: line 3 of the log neither submits",
+            ),
+            (
+                rule(LONG, 3, None),
+                "the run run: line 4 of the log neither submits",
+            ),
+            (
+                rule(LONG, 1, Some("first")),
+                "the optimization first: line 2 of the log accepts no",
+            ),
+        ] {
+            let error = check(&[wrong]).unwrap_err();
+            assert!(error.starts_with(expected), "{error}");
+        }
+        // Q452: only those count that this one started from, directly or not.
+        let stranger = first(None, &[rule(ADD, 4, Some("stranger"))]);
+        let error = of(&stranger).unwrap_err();
+        assert!(
+            error.contains("no start from the optimization stranger"),
+            "{error}"
+        );
+        let itself = first(Some("new"), &[rule(ADD, 4, Some("first"))]);
+        write_log(&folder("new"), vec![started(itself.clone())]);
+        assert!(of(&itself).unwrap_err().contains("starts from itself"));
+        let mut other = first(None, &[]);
+        other.run = "other".into();
+        write_log(&folder("other"), of_first(other));
+        let other = first(Some("other"), &[rule(ADD, 4, Some("other"))]);
+        let error = of(&other).unwrap_err();
+        assert!(error.contains("other is no optimization of run"), "{error}");
     }
 
     /// The answers that [`Place::tell`] has read are those of the log, and do not count once the

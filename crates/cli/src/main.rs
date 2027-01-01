@@ -267,6 +267,17 @@ fn dispatch_public(scope: &Scope<'_>, arguments: &[&str], question_limit: Durati
                 })
             })
         }
+        [optimization::FINAL_RULES, name, options @ ..] => {
+            let logs = harness::default_folder().map_err(Error::msg)?;
+            let mut rules = optimization::FinalRules::parse(name, options)
+                .map_err(|error| anyhow!("{error}\n{}", usage()))?;
+            let isa = rules.read_log(scope, &logs)?;
+            with_model_within(&isa, question_limit, |model, _| {
+                let report = rules.write(model, (&logs, Path::new(run::RULES)));
+                write!(std::io::stdout(), "{}", report.map_err(Error::msg)?)?;
+                Ok(())
+            })
+        }
         [compare::COMMAND, isa, options @ ..] => {
             let options = compare::Options::parse(options)
                 .map_err(|error| anyhow!("{error}\n{}", usage()))?;

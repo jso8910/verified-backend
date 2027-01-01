@@ -522,9 +522,9 @@ fn a_run_that_has_written_no_files_says_so() {
     assert!(text.contains("does not count as final"), "{text}");
 }
 
-/// Q567: it cannot be compared yet, and the breakdown says so at the top.
+/// Q567, as for a run: without files, they can only be missing once it has finished.
 #[test]
-fn an_optimization_says_that_its_origins_were_not_checked() {
+fn an_optimization_without_files_says_so() {
     let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("breakdown-optimization");
     let _ = fs::remove_dir_all(&folder);
     fs::create_dir_all(folder.join("run")).unwrap();
@@ -544,9 +544,14 @@ fn an_optimization_says_that_its_origins_were_not_checked() {
     for length in 1..=lines.len() {
         fs::write(folder.join("run/log.jsonl"), lines[..length].concat()).unwrap();
         let (text, error) = with_files(&folder, &folder.join("rules"));
-        assert!(!error.contains("Error"), "{error}");
+        let is_finished = length == 2;
+        assert_eq!(error.contains("Error"), is_finished, "{error}");
         assert!(text.contains(NOT_CHECKED), "{text}");
-        assert!(text.contains("an optimization writes no rule files yet"));
+        let why = match is_finished {
+            true => "its file with the proofs is not there",
+            false => "has written no files yet",
+        };
+        assert!(text.contains(why), "{text}");
         assert!(text.contains("does not count as final"), "{text}");
         assert!(!text.contains(COMPARED), "{text}");
     }
