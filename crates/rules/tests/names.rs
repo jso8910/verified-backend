@@ -1,7 +1,7 @@
 //! Two rules that differ only in the names of their values are the same one.
 mod common;
 
-use common::{Target, toymin};
+use common::{Target, toymin, toyshort};
 use model::TargetModel;
 use rules::{Rule, RuleSet};
 
@@ -107,5 +107,23 @@ fn everything_else_counts() {
                 assert_ne!(rule(model, text), rule(model, &changed), "{changed}");
             }
         }
+    });
+}
+
+/// The result is in a fixed register. Then `$dst` is a value in between like any other.
+#[test]
+fn a_fixed_result_counts_and_dst_is_a_name() {
+    const FIXED: &str = "select x\n (add $a $b) -> lr\n ADD rd=$a -> $dst rs=$b\n SETLR rs=$dst";
+    toyshort().with(|model| {
+        let renamed = FIXED.replace("$dst", "$t");
+        assert_eq!(rule(model, FIXED), rule(model, &renamed));
+        // No text has only another result, because the instructions write it too.
+        let [fixed] = &RuleSet::parse(model, FIXED).unwrap().rules[..] else {
+            panic!("one rule");
+        };
+        let mut other = fixed.clone();
+        other.into = Some(model.abi.registers.stack_pointer);
+        assert_ne!(fixed.into, other.into);
+        assert_ne!(fixed.without_names(), other.without_names());
     });
 }

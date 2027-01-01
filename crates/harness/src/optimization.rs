@@ -641,7 +641,9 @@ impl<'m> Harness<'m> for Improvement<'m> {
     }
 
     fn may_write(&self, model: &TargetModel, rules: &Rules) -> Result<(), String> {
-        self.ask_others(model, rules, "are not written")
+        let place = self.place.as_ref();
+        let old = place.map_or("", |place| place.nor_use_old_files(model));
+        self.ask_others(model, rules, &format!("are not written{old}"))
     }
 
     fn may_use(&self, model: &TargetModel, rules: &Rules) -> Result<(), String> {
@@ -1139,6 +1141,18 @@ impl Place {
         })
     }
 
+    /// What an error adds to "are not written" if files of an earlier end are there. They can
+    /// say "proved", because nobody can mark them if a log cannot be read.
+    fn nor_use_old_files(&self, model: &TargetModel) -> &'static str {
+        let name = full_name(&self.run, &self.name);
+        let folder = files_of(&self.finished, &model.machine.name, &name);
+        // One that nobody may look at can be there.
+        match folder.try_exists().unwrap_or(true) {
+            true => ", and nobody may use the files that are there",
+            false => "",
+        }
+    }
+
     /// Q605: an error if another optimization has found a contradiction about a rule that this
     /// one has now, before anybody works on it. A rule that it has replaced or removed since does
     /// not count, as for a start (Q483).
@@ -1149,10 +1163,11 @@ impl Place {
             rules.extend(without_names(model, &rule.text)?);
         }
         let name = full_name(&self.run, &self.name);
+        let old = self.nor_use_old_files(model);
         let asked = self.ask_others(model, &rules);
         let told = asked.map_err(|why| {
             why.explain(&format!(
-                "{name} does not go on with its rules, and its final rules are not written"
+                "{name} does not go on with its rules, and its final rules are not written{old}"
             ))
         })?;
         // This one has replaced the rule, but the log of the run has it now, and Q475 is about
@@ -5871,11 +5886,15 @@ mod tests {
         let is_last = |line: &Line| matches!(line.event, Event::Finished);
         let proofs = proofs_in(&files_of(&finished, "toymin", &run.name), "toymin");
         let proofs = fs::read_to_string(proofs).unwrap();
-        // Nobody waits for anybody, and trying again ends in the same way.
-        assert_eq!(
-            run.finish(&finished, &versions(model)).is_ok(),
-            ended.is_ok()
-        );
+        // Nobody waits for anybody, and trying again ends in the same way. The files are still
+        // there, and can have no mark.
+        let again = run.finish(&finished, &versions(model));
+        assert_eq!(again.is_ok(), ended.is_ok());
+        if let Err(error) = again {
+            let expected = "the final rules of run/opt are not written, and nobody may use the \
+                            files that are there, because ";
+            assert!(error.starts_with(expected), "{error}");
+        }
         (ended, has_ended.iter().any(is_last), proofs)
     }
 

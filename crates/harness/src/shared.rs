@@ -1806,7 +1806,7 @@ pub fn with_files(
 }
 
 /// Writes contradictions into a file with proofs. Returns the errors, and the names of the rules
-/// that the file does not have, under any name.
+/// that the file does not have, with any names.
 pub fn store_in(
     model: &TargetModel,
     all: &[Contradiction],
@@ -1842,7 +1842,7 @@ pub fn store(model: &TargetModel, all: &[Contradiction], proofs: &Path) -> Vec<S
     }
     if !missing.is_empty() {
         problems.push(format!(
-            "the file with the proofs of this run does not have this rule, under any name, so it \
+            "the file with the proofs of this run does not have this rule, with any names, so it \
              does not say this: `{}`",
             missing.join("`, `")
         ));

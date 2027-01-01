@@ -185,10 +185,10 @@ impl Answers {
     }
 
     /// These answers of a run, without each "proved" that does not count any more in an
-    /// optimization whose log has this (Q570): one about this rule with any names (Q613), from before the
-    /// refusal, and known to be from another version than the one that refused it. Everything
-    /// else still counts, such as an answer about the stack pointer. Nobody may use this for the
-    /// answers of an optimization.
+    /// optimization whose log has this (Q570): one about this rule with any names (Q613), from
+    /// before the refusal, and known to be from another version than the one that refused it.
+    /// Everything else still counts, such as an answer about the stack pointer. Nobody may use
+    /// this for the answers of an optimization.
     pub fn without_refused(&self, model: &TargetModel, again: &SearchedAgain) -> Self {
         let old = &again.old.text;
         let old = self.rule(old).cloned().or_else(|| read_rule(model, old));

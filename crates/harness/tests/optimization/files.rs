@@ -472,8 +472,21 @@ fn nothing_is_written_if_another_optimization_has_a_contradiction() {
     let (model, rules) = (model("toymin"), finished(&test));
     let _ = Optimization::tell_run(model, &test.folder, (RUN, "x"), &rules, false);
     assert_eq!(marked(&test, NAME), 1);
-    assert!(write().unwrap_err().contains("two answers"));
+    let old = "are not written, and nobody may use the files that are there";
+    let error = write().unwrap_err();
+    assert!(
+        error.contains("two answers") && error.contains(old),
+        "{error}"
+    );
     assert_eq!(marked(&test, NAME), 1);
+    // `--continue` says it too, also if nobody could mark them.
+    drop(run);
+    fs::write(&other, format!("damaged\n{right}")).unwrap();
+    let error = at_end(&test, NAME).map(drop).unwrap_err();
+    assert!(
+        error.contains("does not go on") && error.contains(old),
+        "{error}"
+    );
 }
 
 /// The log of an older run does not say that it wrote files.

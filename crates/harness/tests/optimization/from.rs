@@ -531,7 +531,10 @@ fn no_optimization_continues_with_a_rule_that_another_one_contradicts() {
     let run = test.start();
     measured(&run, "a", DOUBLE, json!([]));
     accept(&run, "a", 1).unwrap();
-    measured(&run, "a", ADD_SUB, json!([id(&run, "a", "double")]));
+    // It also replaces a rule of RUN.
+    let swapped = "select swapped\n  (add $a $b)\n  ADD rd=$dst ra=$b rb=$a";
+    let old = ["double", "add"].map(|name| id(&run, "a", name));
+    measured(&run, "a", &format!("{ADD_SUB}\n\n{swapped}"), json!(old));
     accept(&run, "a", 2).unwrap();
     drop(run);
     let names = (RUN, "next");
@@ -582,6 +585,15 @@ fn no_optimization_continues_with_a_rule_that_another_one_contradicts() {
         add_contradictions(&other, &[rule]);
         resume().unwrap();
     }
+    // RUN still has this one (Q475). Last, because the log of RUN has the contradiction then.
+    fs::write(&other, &right).unwrap();
+    add_contradictions(&other, &[base::ADD]);
+    let before = fs::read_to_string(&own).unwrap();
+    let error = resume().unwrap_err();
+    for part in ["two answers", "the optimization next"] {
+        assert!(error.contains(part), "{error}");
+    }
+    assert_eq!(fs::read_to_string(&own).unwrap(), before);
 }
 
 /// The program is killed between any two of the files, or cannot write some of them. The next
