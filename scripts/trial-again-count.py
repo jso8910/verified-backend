@@ -32,9 +32,9 @@ def compile(job):
     elif version == "clang-gisel":
         command = ["clang", *MATURE[isa], "-fglobal-isel", "-Wno-global-isel", "-mllvm", "-global-isel-abort=2"]
     else:
-        command = [clang, f"--target={isa}", "-mllvm", f"-{isa}-rules={library}"]
+        command = [clang, f"--target=vb{isa}", "-mllvm", f"-vb{isa}-rules={library}"]
         if "+" in version:
-            command += ["-mllvm", f"-{isa}-test-again={version.split('+')[1]}"]
+            command += ["-mllvm", f"-vb{isa}-test-again={version.split('+')[1]}"]
     run = subprocess.run(["timeout", "120", *command, level, *COMMON, file], capture_output=True, text=True)
     if run.returncode:
         return job, None, run.stderr[-300:]
