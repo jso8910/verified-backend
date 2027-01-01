@@ -418,6 +418,48 @@ fn another_agent_writes_the_report() {
     assert_eq!(run.report().unwrap().as_deref(), Some("the report"));
 }
 
+/// A long list fills the conversation of whoever asks for it, and of each agent that takes over.
+#[test]
+fn a_long_list_of_rules_is_shortened() {
+    let listed = |name, characters| {
+        let mut settings = settings();
+        settings.listed_characters = characters;
+        let (run, _) = begin_with(model("toymin"), name, settings);
+        two_agents(&run);
+        move |agent, arguments| call(&run, agent, "list_rules", arguments).unwrap()
+    };
+    let names = |answer: &Value| -> Vec<_> {
+        let rules = answer["rules"].as_array().unwrap().iter();
+        rules.map(|rule| rule["id"]["name"].clone()).collect()
+    };
+    let whole = listed("whole-list", 100_000);
+    let all = whole("o", json!({}));
+    assert_eq!(all["left_out"], 0);
+    assert!(!all["note"].as_str().unwrap().contains("pattern"), "{all}");
+
+    let most = all["rules"].to_string().len() / 2;
+    let short = listed("short-list", most);
+    for (agent, arguments) in [("o", json!({})), ("a", json!({ "others": true }))] {
+        let part = short(agent, arguments);
+        let (shown, all) = (names(&part), names(&all));
+        assert!(!shown.is_empty() && shown.len() < all.len(), "{part}");
+        assert_eq!(shown, all[..shown.len()]);
+        assert_eq!(part["left_out"], all.len() - shown.len());
+        assert!(part["rules"].to_string().len() <= most + 2 + shown.len());
+        assert!(
+            part["note"].as_str().unwrap().contains("`pattern`"),
+            "{part}"
+        );
+    }
+    // The advice of the note helps.
+    let add = json!({ "pattern": "(add _ _)" });
+    let (narrow, same) = (short("o", add.clone()), whole("o", add));
+    assert_eq!(
+        (&narrow["left_out"], &narrow["rules"]),
+        (&json!(0), &same["rules"])
+    );
+}
+
 /// The program can be killed after each line. Then every call has an answer, no answer says
 /// that nothing changed if something did, and the same calls lead to the same end.
 #[test]
