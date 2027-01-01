@@ -148,12 +148,12 @@ Steps 5 and 6 ask the solver for which constants the rules apply. Each question 
 
 **`work_list` joins the warnings with the same text** (Q598): `rules` has all their rules, and `text` starts with "for each of these rules:" if there is more than one. Answers about a submission still have one warning for each rule, and so has `vb work-list`.
 
-**The warning that nobody knows whether a rewrite ends** (Q622) comes from the check of a submission with a new `rewrite`. A later change without one keeps it for the rules that stay. It is not in the log as a state of the run, and a run that continues does not search again, because this can take minutes. So for now, `work_list` has it again only after the next submission with a `rewrite`. Whether this stays is an open question (Q636).
+**The warning that nobody knows whether a rewrite ends** (Q622) comes from the check of a submission with a new `rewrite`. A later change without one keeps it for the rules that stay, and nothing searches again. So it can be outdated: the rewrite may end now, because a rule that it led to is gone. It is not in the log as a state of the run, and a run that continues does not search again, because this can take minutes. So `work_list` has it again only after the next submission with a `rewrite` ([decided](decisions.md#choosing-by-the-cost-of-whole-expressions), Q636).
 
 **In the optimization harness,** the answer about a submission has `warnings` only for two kinds of rules:
 
 - Rules [whose pattern no program has](work-list.md#warnings) with the accepted rules and this submission (Q592). They are calculated for each answer, without the solver. A rule whose reason in `not_worthwhile` says the same has none.
-- Rewrites of which nobody knows whether they end (Q622), from the last check of the submission. They can be accepted ones that the submission leads to.
+- Rewrites of which nobody knows whether they end (Q622), from the last check of the submission. They can be accepted ones that the submission leads to. After `--continue`, a submission that still goes on is checked again and has them again, but one that is accepted already does not.
 
 They refuse nothing, and a refused submission has none.
 

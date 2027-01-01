@@ -292,7 +292,8 @@ struct Submission {
     /// Why it may have rules outside of the area, from its last check.
     needed: Vec<Needed>,
     /// The rewrites that the last check could not follow to their end (Q622). This does not
-    /// follow from the log, but the next program checks it again.
+    /// follow from the log. The next program checks only submissions again that still go on, so
+    /// one that is accepted already has none there.
     undecided: Vec<Warning>,
     /// Whether any measurement had a wrong result of a program, also an outdated one.
     had_wrong_result: bool,

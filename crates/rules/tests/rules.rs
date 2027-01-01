@@ -1008,6 +1008,43 @@ fn says_which_rewrites_it_could_not_follow() {
     assert_eq!(found(&(both + sub)), (vec![], vec![]));
 }
 
+/// Q622: a circle counts if the same search reaches its limit only after it. One that comes too
+/// late gives the warning. With `count` rules of each kind, the search for `rotl` needs
+/// `2 * count * count + 2 * count + 3` steps: 2,967 for 38, and 3,123 for 39.
+#[test]
+fn a_circle_counts_if_it_comes_before_the_limit() {
+    let (machine, abi) = toymin();
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let own = "rewrite own\n (rotl $a $b)\n (rotl $a $b)\n";
+    let others = |count: u32| -> String {
+        let pair = |i: u32| {
+            format!(
+                "rewrite a{i}\n (rotl $a $b)\n (rotr (xor $a {i}) $b)\n\
+                 rewrite b{i}\n (rotr $a $b)\n (sub (xor $a {}) $b)\n",
+                64 * i
+            )
+        };
+        (1..=count).map(pair).collect()
+    };
+    for (text, is_found) in [
+        (others(38) + own, true),
+        (others(39) + own, false),
+        (own.to_owned() + &*others(39), true),
+    ] {
+        let rules = RuleSet::parse(&model, &text).unwrap();
+        let Cycles { found, undecided } = cycles(&KnownCases::new(&model), &rules).unwrap();
+        let found: Vec<_> = found.into_iter().map(|cycle| cycle.rules).collect();
+        let is_own = |warning: &Warning| warning.rule == "own";
+        if is_found {
+            assert_eq!(found, [["own"]]);
+            assert_eq!(undecided, []);
+        } else {
+            assert_eq!(found, [[""; 0]; 0]);
+            assert!(undecided.iter().any(is_own), "{undecided:?}");
+        }
+    }
+}
+
 /// Q622: the limit of steps is far enough away for the rules that the LLM wrote.
 #[test]
 fn follows_all_rewrites_of_stage_4() {
