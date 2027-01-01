@@ -3110,16 +3110,16 @@ fn a_warning_names_the_rule_with_its_number() {
     let run = start_alone(model("toymin"), &folder("warning"));
     let first = add(&run, "a", &[PLAIN]);
     assert_eq!(first.warnings, []);
-    // The new rule has another number than the one that is never used now.
-    let second = add(&run, "a", &[GENERAL]);
-    let [warning] = &second.warnings[..] else {
+    // The new rules have another number than the one that is never used now. An entry needs one
+    // of the two equal rules.
+    let second = add(&run, "a", &[GENERAL, &PLAIN.replace("plain", "again")]);
+    let [warning, again] = &second.warnings[..] else {
         panic!("{:?}", second.warnings);
     };
     assert_eq!(warning.rule, id("plain", &first));
     assert!(warning.text.starts_with("it is never used"));
+    assert_eq!(again.rule, id("again", &second));
     assert_eq!(overview(&run, "a", json!({})).warnings, second.warnings);
-    let again = add(&run, "a", &[&PLAIN.replace("plain", "again")]);
-    assert_eq!(again.warnings[0].rule, id("again", &again));
     let shown = serde_json::to_value(warning).unwrap();
     let removed = change(&run, "a", "remove_rule", json!({ "rule": shown["rule"] }));
     assert!(removed.is_done, "{removed:?}");
@@ -3188,35 +3188,34 @@ fn an_older_log_shows_every_warning() {
     assert!(!remove(&run, &plain).is_done);
 }
 
-/// Each of two equal rules can go, but not both. After the first is gone, the warning about the
-/// other one is a new one, or the tool refuses to remove it.
+/// Each of two equal rules can go, but not both. Only new warnings are checked, so the second
+/// one stays. That does no harm, because `remove_rule` asks again.
 #[test]
 fn two_rules_are_unneeded_only_one_by_one() {
     let run = start_alone(model("toymin"), &folder("one-by-one"));
     let plain = id("plain", &add(&run, "a", &[PLAIN, ADD, CONSTANT]));
-    let again = add(&run, "a", &[&PLAIN.replace("plain", "again")]);
-    let again_id = id("again", &again);
-    assert_eq!(again.warnings[0].rule, again_id);
-    let hides = add(&run, "a", &[GENERAL]);
-    assert!(hides.warnings.iter().any(|warning| warning.rule == plain));
+    let again = add(&run, "a", &[&PLAIN.replace("plain", "again"), GENERAL]);
     assert_eq!(warned(&run), ["plain", "again"]);
-    assert!(remove(&run, &plain).is_done);
-    assert!(!remove(&run, &again_id).is_done);
-    assert_eq!(names(&run), ["add", "constant", "again", "general"]);
-}
-
-/// Only new warnings are checked, so a later change can make one wrong. That does no harm,
-/// because `remove_rule` asks again.
-#[test]
-fn an_outdated_warning_removes_nothing() {
-    let run = start_alone(model("toymin"), &folder("outdated"));
-    let plain = id("plain", &add(&run, "a", &[PLAIN]));
-    assert_eq!(add(&run, "a", &[GENERAL]).warnings[0].rule, plain);
-    let needs = add(&run, "a", &[ADD, CONSTANT]);
-    assert_eq!(needs.warnings, []);
+    let again = id("again", &again);
+    let removed = remove(&run, &again);
+    assert!(removed.is_done);
+    assert_eq!(removed.warnings, []);
     assert_eq!(warned(&run), ["plain"]);
     let refused = remove(&run, &plain);
     assert!(!refused.is_done && refused.refused[0].contains("would no longer be covered"));
+    assert_eq!(names(&run), ["plain", "add", "constant", "general"]);
+}
+
+/// The other way round: nobody hears that a rule is not needed any more, but it can go.
+#[test]
+fn an_outdated_result_only_hides_a_warning() {
+    let run = start_alone(model("toymin"), &folder("outdated"));
+    let plain = id("plain", &add(&run, "a", &[PLAIN]));
+    assert_eq!(add(&run, "a", &[GENERAL]).warnings, []);
+    let again = add(&run, "a", &[&PLAIN.replace("plain", "again")]);
+    assert_eq!(again.warnings[0].rule, id("again", &again));
+    assert_eq!(warned(&run), ["again"]);
+    assert!(remove(&run, &plain).is_done);
 }
 
 #[test]
