@@ -4,15 +4,16 @@
 //! errors after it is open are fixed texts that only say which check failed.
 use std::{
     fs::{self, File, Permissions},
-    io::{Read, Write},
+    io::Write,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, Result, anyhow, ensure};
-use cli::benchmark::{self, Pair};
-
-use super::choose::{halves, hash_line};
+use anyhow::{Context, Result, ensure};
+use cli::{
+    benchmark,
+    secret::{ensure_locked, open_and_lock, pairs_of, read_halves},
+};
 
 pub const NAME: &str = "visible-half.txt";
 
@@ -54,20 +55,9 @@ pub fn run(list: &str, files: &Files) -> Result<()> {
         ensure!(!exists, "{} exists already", path.display());
     }
     let expected = fs::read_to_string(hash).with_context(|| hash.display().to_string())?;
-    let groups = benchmark::read(list).map_err(|error| anyhow!(error))?;
-    let pairs = benchmark::pairs(&groups).map_err(|error| anyhow!(error))?;
+    let pairs = pairs_of(list)?;
 
-    let mut text = String::new();
-    let read = open_once(secret)?.read_to_string(&mut text);
-    ensure!(read.is_ok(), "the secret file cannot be read as text");
-    let is_right = hash_line(&text, secret)? == expected;
-    ensure!(is_right, "the secret file does not have the public hash");
-    let halves = halves(&text).context("the secret file does not have the format of the draw")?;
-    ensure!(
-        have_one_of_each_pair(&halves, &pairs),
-        "the two halves do not have exactly one group of each pair of the list"
-    );
-    let [_, mut names] = halves;
+    let [_, mut names] = read_halves(open_once(secret)?, secret, &expected, &pairs)?;
     // The secret file has them in the order of the pairs.
     names.sort();
     let names = format!("{HEADER}{}\n", names.join("\n"));
@@ -87,39 +77,14 @@ pub fn run(list: &str, files: &Files) -> Result<()> {
     Ok(())
 }
 
-/// Opens a file that has no permissions. It has none again before anybody reads from the result,
-/// so neither an error nor a stop later on can leave it open for others.
+/// Opens a file that has no permissions. Only its owner can read it for a moment.
 pub fn open_once(path: &Path) -> Result<File> {
-    let explain = || path.display().to_string();
-    let found = path.symlink_metadata().with_context(explain)?;
-    ensure!(found.is_file(), "{} is not a file", path.display());
-    ensure!(
-        found.permissions().mode() & 0o7777 == 0,
-        "{} has permissions, but should have none. Somebody may have opened it, or this command \
-         was stopped. Do not read it. Find out why, before `chmod 000` takes them away",
-        path.display()
-    );
-    // Nothing between these three lines may return or panic.
+    ensure_locked(path)?;
+    // Nothing between these two lines may return or panic.
     let unlocked = fs::set_permissions(path, Permissions::from_mode(0o400));
-    let file = File::open(path);
-    let locked = fs::set_permissions(path, Permissions::from_mode(0o000));
-    locked.with_context(|| {
-        format!(
-            "the permissions could not be taken away. Run `chmod 000 {}`",
-            path.display()
-        )
-    })?;
-    unlocked.with_context(explain)?;
-    file.with_context(explain)
-}
-
-/// Whether each half has one group of each pair, and nothing else.
-fn have_one_of_each_pair([hidden, visible]: &[Vec<&str>; 2], pairs: &[Pair]) -> bool {
-    // No group is in two pairs. So with these lengths, there is no room for others.
-    let lengths = [hidden.len(), visible.len()];
-    let is_split = |a, b| hidden.contains(a) && visible.contains(b);
-    let mut pairs_are_split = pairs.iter().map(|[a, b]| is_split(a, b) || is_split(b, a));
-    lengths == [pairs.len(); 2] && pairs_are_split.all(|is_split| is_split)
+    let file = open_and_lock(path);
+    unlocked.with_context(|| path.display().to_string())?;
+    file
 }
 
 /// Writes a file completely or not at all, and never replaces one. `new` is the file until it is

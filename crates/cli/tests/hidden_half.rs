@@ -9,14 +9,17 @@ use std::{
     process::{Command, exit},
 };
 
-use cli::benchmark::{read, visible};
+use cli::{
+    benchmark::{pairs, read, visible},
+    secret::{hash_line, sha256},
+};
 
 #[path = "../examples/hidden-half/choose.rs"]
 #[allow(dead_code, reason = "the tests never use the real paths")]
 mod choose;
 #[path = "../examples/visible-half/write.rs"]
 mod write;
-use choose::{RANDOM_BYTES, create_locked, hash_line, once, pairs, sha256, split};
+use choose::{RANDOM_BYTES, create_locked, once, split};
 use write::{Files, open_once};
 
 /// Four integer groups and one that is left over, three with floating point, two that

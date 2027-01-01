@@ -6,12 +6,11 @@
 use std::{fs::File, io::Read, path::Path};
 
 use anyhow::{Result, ensure};
-use cli::benchmark::LIST;
+use cli::{
+    benchmark::LIST,
+    secret::{HASH, secret_path},
+};
 
-#[allow(
-    dead_code,
-    reason = "the example `visible-half` reads what this writes"
-)]
 mod choose;
 
 fn main() -> Result<()> {
@@ -22,10 +21,5 @@ fn main() -> Result<()> {
     );
     let mut random = [0; choose::RANDOM_BYTES];
     File::open("/dev/urandom")?.read_exact(&mut random)?;
-    choose::once(
-        LIST,
-        &choose::secret_path()?,
-        Path::new(choose::HASH),
-        &random,
-    )
+    choose::once(LIST, &secret_path()?, Path::new(HASH), &random)
 }

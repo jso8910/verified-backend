@@ -7,14 +7,11 @@
 use std::{fs, path::Path};
 
 use anyhow::{Result, bail};
-use cli::benchmark::LIST;
+use cli::{
+    benchmark::LIST,
+    secret::{HASH, secret_path},
+};
 
-#[path = "../hidden-half/choose.rs"]
-#[allow(
-    dead_code,
-    reason = "this only reads what the example `hidden-half` wrote"
-)]
-mod choose;
 mod write;
 use write::Files;
 
@@ -24,8 +21,8 @@ fn main() -> Result<()> {
         ["once"] => {
             let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests");
             let files = Files {
-                secret: choose::secret_path()?,
-                hash: choose::HASH.into(),
+                secret: secret_path()?,
+                hash: HASH.into(),
                 visible: tests.join(write::NAME),
             };
             write::run(LIST, &files)

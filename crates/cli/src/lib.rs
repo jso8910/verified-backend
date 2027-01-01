@@ -8,6 +8,7 @@ pub mod generate;
 pub mod mature;
 mod names;
 pub mod rule_files;
+pub mod secret;
 pub mod unseen;
 
 use std::time::Duration;
