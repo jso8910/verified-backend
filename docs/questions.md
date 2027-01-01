@@ -8,11 +8,11 @@ Every recommendation is Claude's and not a decision. Work that does not depend o
 
 The next question is Q591.
 
-**Q579: does one check get a time limit?** **The run on Lanai has stood still since 7:08 on 1 January because of this.** One agent submitted three rewrites that split a multiplication by a constant again and again. The search for rewrites that lead back to each other did about 9 steps per second in a measurement on the server, and its limit is 1,000,000 steps: about 30 hours, for the first of several questions. The run uses no tokens meanwhile, and nothing is lost.
+**Q579: does one check get a time limit?** Only the merge of this limit ([#162](https://github.com/jso8910/verified-backend/pull/162), reviewed) waits, and no run. But without it, one submission can block a run for days.
 
-**What happens without an answer:** Claude prepares option a, only in the harness, so that this run can go on with `--continue` and the same budget. After its review, Claude uses it for this run only, because its [order](progress.md#the-second-run-on-arm-and-the-first-on-lanai) allows a reviewed correction, and [Q550 a](decisions.md#small-details-that-the-coordinator-may-settle) allows the strictest choice, which is to refuse the submission. The designer decides afterwards whether it stays.
+**Why it came up:** the first run on Lanai stood still from 7:08 to 10:00 on 1 January 2027. One agent had submitted three rewrites that split a multiplication by a constant again and again. The search for rewrites that lead back to each other did about 9 steps per second in a measurement on the server, and its limit is 1,000,000 steps: about 30 hours, for the first of several questions. Claude built option a, only in the harness, and let it be reviewed. Then the same run went on with it, as its [order](progress.md#the-second-run-on-arm-and-the-first-on-lanai) and [Q550 a](decisions.md#small-details-that-the-coordinator-may-settle) allow. It ended normally at 10:15. **No result depends on the answer:** the agent gave up its submission before the 10 minutes were over, so the limit refused nothing.
 
-Three details of it, also only for this run until the designer decides:
+Three details of option a:
 
 1. The limit holds for the steps that look at all rules: the work list, the search for rewrites that lead back to each other, and the comparison of costs. Random tests and proofs have limits of their own and do not count. Otherwise, a submission with many right rules could be refused.
 2. A calculation that was given up cannot be stopped from outside, so it goes on and keeps one processor busy. With the fourth one, the run stops and can be continued. The number 4 is a guess. It protects the memory of the computer.
@@ -102,6 +102,8 @@ Lanai used the hand-written rules, and the others those of stage 4. On the four 
 
 - a) (recommended) Yes, the same rule for every operand that has names: if the description reads no flag with this name, the instruction needs no earlier one that sets it. Nothing is special for one ISA, and every rule still needs its proof. The prover gives a flag that nothing has set any value, so a rule that depends on it cannot be proved.
 - b) Only for the operators of loads and stores. This needs a special case in the check, and refuses a few right rules that are hardly useful.
+
+**New from the first run on Lanai:** two agents wanted rules for loads and stores that add two registers, and the check refused them because of the carry flag. So both answers help there, and the run could have found more with the better check.
 
 **A second part: may a test allow exactly one kind of undefined value?** LLVM's description of such a load lists the carry flag for all operators. If nothing has set the flag before, LLVM's own checks should require the mark `undef` for it (read in LLVM's source, not tried). But in the machine code of all test programs, [our test](testing.md) refuses every `undef`, because proved rules rely on the fact that no instruction reads an undefined value. So 24 of Lanai's 60 `mc` tests fail with the better check at the moment. All failures that the author saw are of this kind, but what comes after that point in these tests is not tested yet.
 
