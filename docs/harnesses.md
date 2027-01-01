@@ -746,7 +746,7 @@ All but the first are inside of `optimization`. An accepted submission has the l
 The orchestrator has:
 
 - `overview` shows all areas, open questions, submissions with their results, reports of agents, and the used share of the budget without the reserve. Each submission has the names of its new rules. With an agent and a number, it shows everything about one submission.
-- `list_rules` and `read_notes` show the rules and notes of everybody. One answer of `list_rules` has at most 30,000 characters (`listed_characters`), here and for the agents of areas. If that is not enough, the answer says how many rules follow and which name shows them as `after` ([Q561](decisions.md#more-details-of-the-optimization-harness)), and that a narrower `pattern` makes the list shorter. A single rule that is longer comes alone.
+- `list_rules` and `read_notes` show the rules and notes of everybody. One answer of `list_rules` has at most 30,000 characters (`listed_characters`), here and for the agents of areas. If that is not enough, the answer says how many rules follow. It recommends a narrower `pattern` first, because a complete list can fill a conversation, and then names the rule that shows the next ones as `after` ([Q561](decisions.md#more-details-of-the-optimization-harness)). A single rule that is longer comes alone.
 - `start_agent` makes an area and wants an agent for it. It refuses a limit above the normal one, more agents in a round than the settings allow, and lists that do not fit together.
 - `wait_for_news` waits for a question, the end of an agent, an accepted change or a report of an agent. It returns at once if no agent works.
 - `change_areas` changes lists, and `decide` answers a question with one of two choices. No agent gets the reason.

@@ -48,8 +48,8 @@ use crate::{
     review::{endless, missing, objections, review, selection},
     shared::{
         COMPILER, Harness, Settings, Shared, State, Step, also, contradictions_in, current,
-        files_of, fitting, folder_of, log_of, no_longer_than, not_again, proofs_in, reason_of,
-        shown_length, store,
+        files_of, fitting, fitting_by, folder_of, log_of, no_longer_than, not_again, proofs_in,
+        reason_of, shown_length, store,
     },
     texts::{answer as text, fill},
     tools::{
@@ -2046,14 +2046,10 @@ impl<'m> Optimization<'m> {
         });
         let wanted: Vec<_> = wanted.collect();
         let count = wanted.len();
-        // At least one, even if it is too long. Otherwise, nobody could get past it.
-        let mut used = 0;
-        let rules = wanted.into_iter().take_while(|rule| {
-            let is_first = used == 0;
-            used += shown_length(rule);
-            is_first || used <= self.settings.listed_characters
-        });
-        let rules: Vec<_> = rules.collect();
+        let most = self.settings.listed_characters;
+        // A rule that is too long alone fills a whole answer. Otherwise, nobody would ever see it.
+        let length = |rule: &ListedRule| shown_length(rule).min(most);
+        let rules = fitting_by(wanted.into_iter(), most, &mut 0, length);
         let left_out = count - rules.len();
         let note = match rules.last() {
             Some(last) if left_out > 0 => fill("more rules", &[("name", &last.rule.id.name)]),
