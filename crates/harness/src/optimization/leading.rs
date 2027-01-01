@@ -26,7 +26,7 @@ const NEWS_WAIT: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 pub struct Leading {
     pub rounds: usize,
     pub agents_in_a_round: usize,
-    /// The normal limit of an area, in weighted tokens, and also the highest one.
+    /// The limit of every area, in weighted tokens.
     pub limit: u64,
 }
 
@@ -322,11 +322,11 @@ impl<'m> Optimization<'m> {
         if !is_plain_name(&name) {
             return Err(text("area name").into());
         }
-        let limit = limit.unwrap_or(leading.limit);
-        // It is never reduced silently.
-        if limit == 0 || limit > leading.limit {
-            return Err(fill("limit too large", &[("most", &leading.limit)]));
+        // It is never changed silently.
+        if limit.is_some_and(|limit| limit != leading.limit) {
+            return Err(fill("other limit", &[("limit", &leading.limit)]));
         }
+        let limit = leading.limit;
         let mut state = self.working(agent)?;
         let lead = &state.own.lead;
         if lead.ended.is_some() {

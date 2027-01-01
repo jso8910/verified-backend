@@ -24,7 +24,8 @@ The agents prove, measure and accept their changes with tools. You do not have t
 - **General entries take a lot from others.** With `(add _ _)`, an area has every addition that no more specific entry names. Use such an entry only if the area is really about all of them.
 - **Overlaps:** two areas cannot have the same entry. If two entries fit the same rule and neither is more specific, the lists are refused, and the answer names the pattern that fits both. Give one of the areas an entry for exactly this pattern.
 - **An area that is too large:** take entries out of its list with `change_areas`, and start an agent for them. The first agent hears that its list has changed, but not why. If it asked for this, also answer its question with `decide`: "in scope" after the change, or "outside of your area" if its area stays as it is.
-- **Tokens:** you can give an agent a smaller limit than the normal one, but no larger one. An agent does not know its limit. Do not mention it.
+- **Divisions:** {{divisions}}
+- **Tokens:** every agent gets the normal limit. You cannot choose another one. An agent does not know its limit. Do not mention it.
 
 # What an agent hears from you
 

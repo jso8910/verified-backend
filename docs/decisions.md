@@ -1881,10 +1881,10 @@ Decided on 31 December 2026, in the morning, passed on by vb-advisor. Nothing he
 **A second run on ARM** (Q566, 31 December 2026, passed on by vb-advisor), because [the first one](harnesses.md#the-third-real-run-arm) brought almost nothing:
 
 - **It runs once, from the rules of stage 4 again,** with 12,000,000 weighted tokens and $1.20 (1a). It still needs the designer's own message for the start.
-- **Every area gets the normal limit of 400,000 tokens** (2a). The tool refuses a smaller one and says why. Not built.
+- **Every area gets the normal limit of 400,000 tokens** (2a). The tool refuses a smaller one and says why. Built.
 - **Two conditions for the start:** checking one submission takes less than 2 minutes with four agents at once, measured without an LLM. And the prompts have the hint about divisions.
-- **The hint about divisions** is for the orchestrator and the agents. LLVM replaces a division or remainder by a constant before our rules see it, so rules for it are hardly ever used. Claude checks first under which conditions this is true. Not built.
-- **The final report:** its agent takes the names of the accepted rules from `overview`, and uses `list_rules` only with a `pattern`, because the complete list can be too long. Not built.
+- **The hint about divisions** is for the orchestrator and the agents. LLVM replaces a division or remainder by a constant before our rules see it, so rules for it are hardly ever used. It is true for unsigned ones if there are rules for `mul` and `mulhu`, and for signed ones with `mul` and `mulhs`. The coordinator checked this with the trial compilers at `-O2` and `-Os`, and in LLVM's `CombinerHelper.cpp`. Built.
+- **The final report:** its agent takes the names of the accepted rules from `overview`, and uses `list_rules` only with a `pattern`, because the complete list can be too long. Built.
 
 **The texts for agents** (Q405, 31 December 2026). They are in `prompts/optimization`. All 16 points are approved as described, and the designer still sees the complete final texts before the first run:
 

@@ -246,6 +246,12 @@ fn part(name: &str) -> Result<&'static str, String> {
     section(text!("parts"), name)
 }
 
+/// That rules for divisions by a constant rarely help, for somebody who reads about `whose`
+/// rules.
+fn divisions(whose: &str) -> Result<String, String> {
+    fill(shared!("divisions"), &[("whose", whose)])
+}
+
 fn orchestrator(rules: StartingRules) -> Result<String, String> {
     let search = match rules {
         StartingRules::WithSearch => format!(" {}", part("with the search, orchestrator")?),
@@ -255,6 +261,7 @@ fn orchestrator(rules: StartingRules) -> Result<String, String> {
         text!("orchestrator"),
         &[
             ("lists", text!("lists").trim_end()),
+            ("divisions", &divisions("the")?),
             ("operations", &operations()?),
             ("search", &search),
         ],
@@ -307,6 +314,7 @@ fn agent(built: Built, rules: StartingRules) -> Result<String, String> {
             ("search", part(search)?),
             ("unnoticed", part(unnoticed)?),
             ("costs", part(costs)?),
+            ("divisions", &divisions("your")?),
             ("lists", text!("lists").trim_end()),
             ("together", &together),
             ("reports", shared!("reports")),
@@ -510,6 +518,31 @@ mod tests {
             assert!(!text.contains("from a search"));
             assert!(!text.contains("it cannot find"));
         }
+    }
+
+    /// Where Q566 wants the hint, and only there.
+    #[test]
+    fn agents_and_the_orchestrator_hear_about_divisions() {
+        for (role, heading, whose) in [
+            (Role::Agent, "# Costs", "your"),
+            (Role::Orchestrator, "# Areas", "the"),
+        ] {
+            let hint = format!("with multiplications before {whose} rules see them: unsigned");
+            for system in systems(role) {
+                assert_eq!(system.matches("with multiplications before").count(), 1);
+                let (before, _) = system.split_once(&hint).unwrap();
+                let last = before.lines().rfind(|line| line.starts_with("# "));
+                assert_eq!(last, Some(heading));
+            }
+        }
+        assert!(!reporter().unwrap().contains("with multiplications before"));
+    }
+
+    /// The complete list of ARM's rules filled the conversation of this agent (Q566).
+    #[test]
+    fn the_report_needs_no_complete_list_of_rules() {
+        let text = reporter().unwrap();
+        assert!(text.contains("Use `list_rules` only with a `pattern`"));
     }
 
     #[test]

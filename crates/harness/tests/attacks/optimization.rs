@@ -1279,7 +1279,7 @@ fn a_hidden_program_is_a_name_like_any_other() {
         (
             "o",
             "start_agent",
-            json!({ "name": "n", "description": "d", "list": ["(mul _ _)"], "limit": 1 }),
+            json!({ "name": "n", "description": "d", "list": ["(mul _ _)"] }),
         ),
         (
             "o",

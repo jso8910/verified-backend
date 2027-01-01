@@ -5,6 +5,7 @@ use std::{fs, path::PathBuf, sync::mpsc, thread, time::Duration};
 use harness::{
     Idea, Job, Leading, Optimization, Settings,
     log::{Event, OptimizationEvent, RoundEndedBy, RunnerEvent},
+    tools::{ORCHESTRATOR, describe},
 };
 use serde_json::{Value, json};
 
@@ -97,10 +98,20 @@ fn starts_only_what_the_settings_and_the_areas_allow() {
         arguments["limit"] = limit.into();
         arguments
     };
+    // Nobody is told about the argument, but a call that has it hears why it is refused (Q566).
+    let mut tools = describe(ORCHESTRATOR).into_iter();
+    let tool = tools.find(|tool| tool.name == "start_agent").unwrap();
+    let arguments = tool.arguments["properties"].as_object().unwrap();
+    assert_eq!(
+        Vec::from_iter(arguments.keys()),
+        ["description", "list", "name"]
+    );
+    let other = "every area gets the normal limit of 400 tokens";
     let before = happened(&folder).len();
     for (arguments, expected) in [
-        (with_limit(401), "at most 400"),
-        (with_limit(0), "at least 1"),
+        (with_limit(401), other),
+        (with_limit(399), other),
+        (with_limit(0), other),
         (wanted("two words", &[]), "a name of at most"),
         (wanted("sums", &["(add 1 _)"]), ""),
     ] {
@@ -109,7 +120,7 @@ fn starts_only_what_the_settings_and_the_areas_allow() {
     }
     assert_eq!(happened(&folder).len(), before);
 
-    started(with_limit(300)).unwrap();
+    started(with_limit(400)).unwrap();
     let error = started(wanted("sums", &["(shl _ _)"])).unwrap_err();
     assert!(error.contains("already"), "{error}");
     // Both have the same entry.
@@ -119,7 +130,7 @@ fn starts_only_what_the_settings_and_the_areas_allow() {
     assert!(error.contains("at most 2 agents"), "{error}");
     let all = run.wanted().unwrap();
     let all: Vec<_> = all.iter().map(|one| (&*one.area.name, one.limit)).collect();
-    assert_eq!(all, [("sums", 300), ("shifts", 400)]);
+    assert_eq!(all, [("sums", 400), ("shifts", 400)]);
 
     // Nothing ends while they work, or before they have started.
     for (tool, arguments) in [("end_round", json!({})), ("end_run", json!({"note": "n"}))] {
