@@ -274,6 +274,9 @@ struct Work {
     expected: BTreeMap<PathBuf, Vec<u8>>,
 }
 
+/// For a trial: the value of the option `-test-again` for the next rules that are prepared.
+pub static AGAIN: Mutex<String> = Mutex::new(String::new());
+
 /// What all programs need with the same rules.
 struct Made {
     which: Which,
@@ -768,7 +771,9 @@ impl<'m> Trials<'m> {
         let tools = self.tools(folder.join("functions"))?;
         let rules = format!("-{}-rules={}", tools.triple(), library.display());
         let limit = format!("-{}-test-PostLegalizer-steps-error", tools.triple());
-        let options = [Some(rules), self.has_combines.then_some(limit)];
+        let again = AGAIN.lock().map_err(|error| error.to_string())?.clone();
+        let again = (!again.is_empty()).then(|| format!("-{}-test-again={again}", tools.triple()));
+        let options = [Some(rules), self.has_combines.then_some(limit), again];
         let options: Vec<_> = options
             .into_iter()
             .flatten()

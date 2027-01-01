@@ -11,6 +11,11 @@
 namespace llvm {
 
 namespace @ID@ {
+/// For a trial: whether the hidden option has this letter. `r`: LLVM may calculate a
+/// constant again. `c`: some are as cheap as a copy. `f`: addresses in the frame are too.
+/// `l`: LLVM's Localizer runs.
+bool calculatesAgain(char Way);
+
 /// The most bytes that a jump to any place takes, through a register. The code
 /// that restores registers before its target takes at most as many again.
 constexpr unsigned LongJumpSize = 64;
@@ -42,6 +47,7 @@ public:
 
   unsigned getInstSizeInBytes(const MachineInstr &MI) const override;
   MCInst getNop() const override;
+  bool isAsCheapAsAMove(const MachineInstr &MI) const override;
   bool expandPostRAPseudo(MachineInstr &MI) const override;
 
   std::pair<unsigned, unsigned>
@@ -91,6 +97,9 @@ public:
                             MachineBasicBlock &RestoreBB, const DebugLoc &DL,
                             int64_t BrOffset = 0,
                             RegScavenger *RS = nullptr) const override;
+
+protected:
+  bool isReMaterializableImpl(const MachineInstr &MI) const override;
 };
 
 } // namespace llvm

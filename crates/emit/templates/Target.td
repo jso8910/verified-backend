@@ -59,7 +59,8 @@ let Defs = [@STACK_POINTER@], Uses = [@STACK_POINTER@], hasSideEffects = true in
 // An address in the stack frame, and accesses to one. The best instructions
 // depend on the final offset, so eliminateFrameIndex chooses them. Spilled values
 // can have any class.
-def P_FRAME_ADDR
+let isReMaterializable = true in
+  def P_FRAME_ADDR
     : VBPseudo<0, (outs @REG_BANK_CLASS@:$result), (ins i32imm:$index, i32imm:$offset)>;
 let mayLoad = true in
   foreach Access = ["8U", "8S", "16U", "16S", "32"] in

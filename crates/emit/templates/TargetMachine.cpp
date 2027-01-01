@@ -13,6 +13,7 @@
 #include "llvm/CodeGen/GlobalISel/IRTranslator.h"
 #include "llvm/CodeGen/GlobalISel/InstructionSelect.h"
 #include "llvm/CodeGen/GlobalISel/Legalizer.h"
+#include "llvm/CodeGen/GlobalISel/Localizer.h"
 #include "llvm/CodeGen/GlobalISel/RegBankSelect.h"
 #include "llvm/CodeGen/MachineBasicBlock.h"
 #include "llvm/CodeGen/MachineFunction.h"
@@ -275,8 +276,12 @@ public:
   }
 
   void addPreLegalizeMachineIR() override {
-    if (getOptLevel() != CodeGenOptLevel::None)
-      addPass(create@ID@PreLegalizerCombinerPass());
+    if (getOptLevel() == CodeGenOptLevel::None)
+      return;
+    addPass(create@ID@PreLegalizerCombinerPass());
+    // Where AArch64 has it.
+    if (@ID@::calculatesAgain('l'))
+      addPass(new Localizer());
   }
 
   bool addLegalizeMachineIR() override {

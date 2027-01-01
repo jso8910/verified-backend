@@ -144,6 +144,11 @@ impl Options {
         let mut measured = vec![];
         for (version, (name, set)) in (0..).zip(&sets) {
             eprintln!("{name}: builds the compiler");
+            // For the trial, a name such as `A+rc` has the letters of `-test-again`.
+            let again = name.split_once('+').map_or("", |(_, again)| again);
+            *harness::compiler::AGAIN
+                .lock()
+                .expect("nothing panics with it") = again.to_owned();
             let side = built_with(&trials, (set, version), &mut vec![]).map_err(Error::msg)?;
             if let Some(warning) = side.warning() {
                 about.push_str(&format!("- {name}: {warning}\n"));

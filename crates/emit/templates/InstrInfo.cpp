@@ -5,12 +5,21 @@
 #include "Subtarget.h"
 #include "llvm/CodeGen/MachineFunction.h"
 #include "llvm/MC/MCInst.h"
+#include "llvm/Support/CommandLine.h"
 #include "llvm/Target/TargetMachine.h"
 
 #define GET_INSTRINFO_CTOR_DTOR
 #include "@ID@GenInstrInfo.inc"
 
 using namespace llvm;
+
+static cl::opt<std::string>
+    Again("@NAME@-test-again", cl::Hidden,
+          cl::desc("How LLVM may calculate constants again, for a trial"));
+
+bool llvm::@ID@::calculatesAgain(char Way) {
+  return StringRef(Again).contains(Way);
+}
 
 @ID@InstrInfo::@ID@InstrInfo(const @ID@Subtarget &STI)
     : @ID@GenInstrInfo(STI, RegInfo, @ID@::ADJCALLSTACKDOWN,
@@ -35,6 +44,30 @@ unsigned @ID@InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
     Size += I->getDesc().getSize() + @ID@::RuleSelector::bytes(*I);
   } while (I++->isBundledWithSucc());
   return Size;
+}
+
+/// Target.td marks what changes nothing besides its result, and depends only on its
+/// operands. So here, those must always have the same value too. The rules choose the
+/// instructions for an address in the frame only later, so none of them may change more.
+bool @ID@InstrInfo::isReMaterializableImpl(const MachineInstr &MI) const {
+  if (!@ID@::calculatesAgain('r'))
+    return false;
+  if (MI.getOpcode() == @ID@::P_FRAME_ADDR &&
+      !@ID@::RuleSelector::additionsChangeNothingElse())
+    return false;
+  return none_of(MI.all_uses(),
+                 [](const MachineOperand &MO) {
+                   return MO.getReg().isVirtual();
+                 }) &&
+         TargetInstrInfo::isReMaterializableImpl(MI);
+}
+
+bool @ID@InstrInfo::isAsCheapAsAMove(const MachineInstr &MI) const {
+  if (!@ID@::calculatesAgain('c') || !isTriviallyReMaterializable(MI))
+    return false;
+  if (MI.getOpcode() == @ID@::P_FRAME_ADDR)
+    return @ID@::calculatesAgain('f');
+  return @ID@::RuleSelector::isCheapConstant(MI.getOpcode());
 }
 
 MCInst @ID@InstrInfo::getNop() const { return @ID@::nop(); }

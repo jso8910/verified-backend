@@ -367,6 +367,13 @@ public:
   /// Whether a rule changes Reg without naming it as its result.
   static bool changes(Register Reg);
 
+  /// Whether no rule for a constant or an addition changes anything besides its result.
+  static bool additionsChangeNothingElse();
+
+  /// Whether a rule makes a constant with only this instruction, and that costs at most
+  /// as much as the cheapest copy.
+  static bool isCheapConstant(unsigned Opcode);
+
 private:
   struct Match;
   struct Way;

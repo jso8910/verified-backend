@@ -629,6 +629,46 @@ bool RuleSelector::changes(Register Reg) {
   });
 }
 
+bool RuleSelector::additionsChangeNothingElse() {
+  static const bool Result = [] {
+    for (RuleOp Op : {RuleOp::Add, RuleOp::Value})
+      for (uint16_t Index : RulesByOperation[unsigned(Op)])
+        if (!Rules[Index].Changes.empty())
+          return false;
+    return true;
+  }();
+  return Result;
+}
+
+bool RuleSelector::isCheapConstant(unsigned Opcode) {
+  static const DenseSet<unsigned> Cheap = [] {
+    SmallVector<const Rule *> Copies, Constants;
+    for (RuleOp Op : {RuleOp::Value, RuleOp::Add})
+      for (uint16_t Index : RulesByOperation[unsigned(Op)]) {
+        const Rule &R = Rules[Index];
+        if (R.IsRewrite || R.Steps.size() != 1 || R.PseudoOpcode)
+          continue;
+        bool HasRegister = any_of(R.Pattern, [](const PatternNode &P) {
+          return P.Kind == PatternNode::Register || P.Kind == PatternNode::Fixed;
+        });
+        if (Op == RuleOp::Value && !HasRegister)
+          Constants.push_back(&R);
+        // An addition of 0 is a copy too.
+        if (HasRegister && R.NumPatternRegisters == 1)
+          Copies.push_back(&R);
+      }
+    DenseSet<unsigned> Found;
+    for (const Rule *R : Constants)
+      if (all_of(Copies, [R](const Rule *Copy) {
+            return R->Numbers.Cycles <= Copy->Numbers.Cycles &&
+                   R->Numbers.Bytes <= Copy->Numbers.Bytes;
+          }) && !Copies.empty())
+        Found.insert(forms()[R->Steps[0].Form].Opcode);
+    return Found;
+  }();
+  return Cheap.contains(Opcode);
+}
+
 const TestConditions &llvm::@ID@::testConditions() { return Conditions; }
 
 std::optional<bool> RuleSelector::firstMatch(

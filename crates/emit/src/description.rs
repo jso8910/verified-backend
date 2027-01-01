@@ -309,6 +309,11 @@ fn properties(
             leaves && transfer.is_some_and(|t| !t.conditional),
         ),
         ("ReadsPC", facts.reads_pc && transfer.is_none()),
+        // For @ID@InstrInfo::isReMaterializableImpl, which also looks at the operands.
+        (
+            "isReMaterializable",
+            layout.results == 1 && !has_list && depends_on_operands(model, index, &registers),
+        ),
     ];
     let flags = flags.into_iter().filter(|(_, value)| *value);
     let_in(
@@ -317,6 +322,23 @@ fn properties(
         facts.delay_slots,
         flags.map(|(name, _)| name),
     )
+}
+
+/// Whether an instruction only calculates a result from its operands, wherever it is: it
+/// changes nothing else, such as a flag, and reads no memory, no PC and no other register
+/// whose value can change. `registers` are those that it uses besides its operands, or those
+/// of the whole rule that it is in.
+pub(crate) fn depends_on_operands(model: &TargetModel, index: usize, registers: &Sequence) -> bool {
+    let facts = &model.instructions[index];
+    let constants = &model.abi.registers.constants;
+    let is_constant = |register| constants.iter().any(|(constant, _)| constant == register);
+    model::does_only_its_effects(model.syntax.forms[index].form, facts)
+        && facts.memory.is_empty()
+        && !facts.reads_pc
+        && facts.transfer.is_none()
+        && facts.delay_slots == 0
+        && registers.defs.is_empty()
+        && registers.uses.iter().all(is_constant)
 }
 
 /// `let ... in` for an instruction that uses these registers besides its

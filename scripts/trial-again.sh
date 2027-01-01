@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# For the trial of making constants again. Nothing of it is merged.
+#   trial-again.sh ISA RULES VERSION...    such as: rv32im rules/rv32im/stage4-rv32im base A+r
+# Compares the versions with the mature compiler, then counts saves, spills and reloads in tests/c.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+isa=$1 rules=$2; shift 2
+versions=("${@/%/=$rules}")
+cargo build -q -p cli --bin vb || exit 1
+scripts/heavy.sh target/debug/vb compare-compilers "$isa" "${versions[@]}" 2>again.err | cut -c1-300
+code=${PIPESTATUS[0]}
+grep -v '^|' again.err | cut -c1-600 | tail -60
+build=${VB_ROOT:?}/build/run-$isa.compare-$(basename "$PWD")
+library=$(ls -t "$PWD/target/compare-compilers/$isa/compiler/rules/"*/rules.so | head -1)
+python3 scripts/trial-again-count.py "$isa" "$build/bin/clang" "$library" "$@"
+exit "$code"
