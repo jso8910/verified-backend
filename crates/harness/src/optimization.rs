@@ -5935,9 +5935,9 @@ mod tests {
         at(&run, Step::Described, |run| {
             measured_as(run, 1, 0, [2, 2]);
         });
-        let answer = accept(&run).unwrap();
-        assert!(!answer.is_accepted, "{answer:?}");
-        let why = answer.why.unwrap();
+        let answer = accept_first(&run);
+        assert_eq!(answer["is_accepted"], false, "{answer}");
+        let why = answer["why"].to_string();
         assert!(why.contains("costs of `rewrite` rules"), "{why}");
         assert!(!log_of(&folder).contains("\"changed\":{\""));
     }
