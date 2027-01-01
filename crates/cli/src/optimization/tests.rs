@@ -85,10 +85,11 @@ fn each_option_becomes_its_setting() {
     assert_eq!(options.question_characters, 10_000);
     assert_eq!(options.open_questions, 5);
     assert_eq!(options.harness.proofs_at_once.get(), 16);
+    assert_eq!(options.harness.check_limit.as_secs(), 600);
 
     let more = "--continue --raise-budget-to 2000 --unfinished 3 --note-characters 21 \
                 --question-characters 22 --proofs-at-once 23 \
-                --open-questions 24";
+                --open-questions 24 --check-seconds 25";
     let options = parse("r/faster", more).unwrap();
     assert!(options.is_continued);
     assert_eq!(options.numbers.raise_budget_to, Some(2000.0));
@@ -98,6 +99,7 @@ fn each_option_becomes_its_setting() {
     assert_eq!(options.question_characters, 22);
     assert_eq!(options.open_questions, 24);
     assert_eq!(options.harness.proofs_at_once.get(), 23);
+    assert_eq!(options.harness.check_limit.as_secs(), 25);
     let options = parse("r/next", "--from r/faster").unwrap();
     assert_eq!(options.from.as_deref(), Some("faster"));
     assert_eq!(options.search_again, None);
@@ -353,8 +355,9 @@ fn starts_and_continues_only_the_same() {
     };
     run.record_runner(began).unwrap();
     drop(run);
+    let calculations = Calculations::until_the_program_ends();
     let error = parse("run/a", "--continue").unwrap().let_agents_work(
-        model,
+        (model, &calculations),
         (&logs, &rules),
         &measuring,
         &Interrupts::listen().unwrap(),

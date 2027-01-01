@@ -1,14 +1,16 @@
 //! A complete practice of `vb run optimization` with the scripted client, so without an LLM: one
 //! round with two agents, Ctrl-C after a change was accepted, `--continue`, the final report,
-//! and `--continue` once more. The runner is in another process, because of Ctrl-C.
+//! and `--continue` once more. The runner is in another process, because of Ctrl-C. Another
+//! practice has checks that never end.
 use std::{
     env,
     path::PathBuf,
-    process::{Child, Command},
+    process::{Child, Command, ExitStatus},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
+use anyhow::Error;
 use harness::log::{Event, OptimizationEvent, RunnerEvent};
 use serde_json::json;
 
@@ -37,8 +39,29 @@ select lts_constant
   (lts $a #c)
   SLTI rd=$dst ra=$a imm=c";
 
+/// The solver gets a new question for each step from a large constant to a small one. Nobody has
+/// seen the end of a check with these three.
+const SLOW: &str = "\
+rewrite mul_even
+  (mul $a #c)
+  if (c > 1) && ((c & 1) == 0)
+  (shl (mul $a #(c >> 1)) 1)
+
+rewrite mul_odd
+  (mul $a #c)
+  if c > 1 && (c & 1) == 1
+  (add (mul $a #(c - 1)) $a)
+
+rewrite mul_negative
+  (mul $a #c)
+  if (c < -1) && (c > -2147483648)
+  (sub (value 0) (mul $a #(0 - c)))";
+
 /// What another process does with the folder of all runs.
-fn work(logs: &Path, more: &str, is_real: bool) -> Result<String, String> {
+fn work<'m>(
+    (model, calculations): (&'m TargetModel<'m>, &Arc<Calculations<'m>>),
+    (logs, more, is_real): (&Path, &str, bool),
+) -> Result<String, String> {
     let options = format!(
         "--claude {CLIENT} --claude-version {VERSION} --model {MODEL} --effort xhigh \
          --budget 100000 --report-reserve 1000 --round-budget 100 --area-limit 5000 \
@@ -46,7 +69,6 @@ fn work(logs: &Path, more: &str, is_real: bool) -> Result<String, String> {
          --attempts 2 --stuck-seconds 7200 --stop-seconds 20 --seconds 60 {more}"
     );
     let options = Options::parse(PLACE, &options.split_whitespace().collect::<Vec<_>>())?;
-    let model = common::model("toymin");
     let finished = logs.join("rules");
     let folders = (logs, &*finished);
     let interrupts = Interrupts::listen()?;
@@ -55,6 +77,7 @@ fn work(logs: &Path, more: &str, is_real: bool) -> Result<String, String> {
         if is_real {
             let visible = visible_programs(Path::new(VISIBLE))?;
             let number = measured::compiler::machine_number(model.abi.elf.machine);
+            let model = (model, calculations);
             return options.work(model, number, folders, &visible, &interrupts);
         }
         let own = logs.join(format!("process-{}", process::id()));
@@ -65,7 +88,7 @@ fn work(logs: &Path, more: &str, is_real: bool) -> Result<String, String> {
         let builtins = stand_in.compiler.source.join(BUILTINS);
         fs::create_dir_all(&builtins).unwrap();
         fs::write(builtins.join("a.c"), "1").unwrap();
-        options.let_agents_work(model, folders, &measuring, &interrupts)
+        options.let_agents_work((model, calculations), folders, &measuring, &interrupts)
     })
 }
 
@@ -77,11 +100,19 @@ fn practice_in_another_process() {
     };
     let logs = PathBuf::from(logs);
     let more = env::var(MORE).unwrap();
-    let (name, text) = match work(&logs, &more, env::var_os(IS_REAL).is_some()) {
-        Ok(report) => ("report", report),
-        Err(error) => ("error", error),
-    };
-    fs::write(logs.join(name), text).unwrap();
+    let is_real = env::var_os(IS_REAL).is_some();
+    // As `main`, which writes the report or the error.
+    let ended = with_calculations(common::model("toymin"), |model, calculations| {
+        let result = work((model, calculations), (&logs, &more, is_real));
+        let (name, text) = match &result {
+            Ok(report) => ("report", report),
+            Err(error) => ("error", error),
+        };
+        fs::write(logs.join(name), text).unwrap();
+        result.map(drop).map_err(Error::msg)
+    });
+    // Only with a calculation that still goes on, the process has ended before this.
+    drop(ended);
 }
 
 struct Practice {
@@ -130,6 +161,119 @@ impl Practice {
     fn count(&self, is_it: impl Fn(&Event) -> bool) -> usize {
         let lines = lines_in(&self.logs.join(PLACE)).unwrap();
         lines.iter().filter(|line| is_it(&line.event)).count()
+    }
+}
+
+/// Waits until the process has ended by itself.
+fn status(runner: &mut Child) -> ExitStatus {
+    let start = Instant::now();
+    loop {
+        if let Some(status) = runner.try_wait().unwrap() {
+            return status;
+        }
+        if start.elapsed() > 2 * LONG {
+            runner.kill().unwrap();
+            panic!("it does not end");
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Q579: an optimization that stands still goes on, and no calculation that was given up keeps
+/// the process from its end.
+#[test]
+fn checks_that_never_end_do_not_stop_an_optimization() {
+    let logs = base::base("practice-slow");
+    let practice = Practice {
+        logs,
+        is_real: false,
+    };
+    prepare(&practice.steps());
+    let [orchestrator, agent, reports] =
+        [1, 2, 3].map(|group| format!("round1-group{group}-agent1"));
+    let waits = print(&[begun("session")]);
+    let areas = start_agent("products", &["(mul _ _)", "(mul _ #_)"]);
+    practice.step(&orchestrator, 0, &[&waits, &areas, WAIT_FOR_ALL]);
+    let note = json!({ "name": "idea", "text": "Shifts and sums." });
+    let submit = |rules: &str| {
+        let change = json!({ "rules": rules, "replaces": [], "note": "idea" });
+        format!("call submit_change '{change}'\n")
+    };
+    let write = format!("{waits}call write_notes '{note}'\n");
+    practice.step(&agent, 0, &[&write, &submit(SLOW)]);
+
+    // No limit that matters here, and a log from before there was one.
+    let mut runner = practice.start("--check-seconds 5000");
+    let is_submission = |event: &Event| {
+        matches!(
+            event,
+            Event::Optimization(OptimizationEvent::Submitted { .. })
+        )
+    };
+    let log = practice.logs.join(PLACE).join("log.jsonl");
+    while !log.exists() || practice.count(is_submission) == 0 {
+        assert_eq!(runner.try_wait().unwrap(), None, "it has ended too early");
+        thread::sleep(Duration::from_millis(50));
+    }
+    interrupt(&runner);
+    thread::sleep(Duration::from_secs(1));
+    interrupt(&runner);
+    assert_eq!(status(&mut runner).code(), Some(130));
+    let text = fs::read_to_string(&log).unwrap();
+    let limit = |seconds: u64| format!(",\"check_limit\":{{\"nanos\":0,\"secs\":{seconds}}}");
+    assert!(text.contains(&limit(5000)), "{text}");
+    fs::write(&log, text.replace(&limit(5000), "")).unwrap();
+
+    // The check starts again by itself, and now it ends. Ctrl-C comes while its calculation
+    // still goes on.
+    let hears = r#"
+until grep -qF 'the check took too long' "$seen/work_list" 2>/dev/null; do
+    call work_list '{"submission": 1}'
+    sleep 0.2
+done
+touch "$steps/refused"
+hang
+"#;
+    practice.step(&orchestrator, 1, &[&waits, WAIT_FOR_ALL]);
+    practice.step(&agent, 1, &[&waits, hears]);
+    let mut runner = practice.start("--continue --check-seconds 5");
+    while !practice.steps().join("refused").exists() {
+        assert_eq!(runner.try_wait().unwrap(), None, "it has ended too early");
+        thread::sleep(Duration::from_millis(50));
+    }
+    interrupt(&runner);
+    assert_eq!(status(&mut runner).code(), Some(1));
+    let error = practice.text("error", "report");
+    assert_eq!(error, "stopped by Ctrl-C. Use --continue to resume the run");
+
+    // With too many of them, the run stops by itself.
+    let renamed = |number: usize| submit(&SLOW.replace("mul_", &format!("mul{number}_")));
+    practice.step(&orchestrator, 2, &[&waits, WAIT_FOR_ALL]);
+    let all: String = (0..4).map(renamed).collect();
+    practice.step(&agent, 2, &[&waits, &all, "hang\n"]);
+    let mut runner = practice.start("--continue --check-seconds 2");
+    assert_eq!(status(&mut runner).code(), Some(1));
+    let error = practice.text("error", "report");
+    assert!(error.starts_with("4 checks took too long"), "{error}");
+
+    // The report is complete, although a calculation goes on at the end.
+    practice.step(&orchestrator, 3, &[&waits, WAIT_FOR_ALL, &end_run()]);
+    practice.step(&agent, 3, &[&waits, &submit(SLOW), &finished("done")]);
+    practice.step(&reports, 0, &[&write_report()]);
+    let mut runner = practice.start("--continue --check-seconds 3");
+    assert_eq!(status(&mut runner).code(), Some(0));
+    let report = practice.text("report", "error");
+    assert!(report.contains("the final report is written"), "{report}");
+    let text = fs::read_to_string(&log).unwrap();
+    for (seconds, count) in [(5000, 0), (5, 1), (2, 1), (3, 1)] {
+        assert_eq!(text.matches(&limit(seconds)).count(), count, "{seconds}");
+    }
+    assert_eq!(
+        practice.count(|event| matches!(event, Event::Changed(_))),
+        0
+    );
+    for wrong in ["tool_failed", "contradiction"] {
+        assert!(!text.contains(wrong), "{wrong}");
     }
 }
 
