@@ -143,6 +143,7 @@ A compiler with a mistake can need all memory of the computer, and then Linux ma
 - **`scripts/quiet.sh LOG scripts/heavy.sh COMMAND`** writes all output to the file `LOG`, and prints one line with the number of tests if all is well. Otherwise, it also prints the errors.
 - **With `VB_BACKGROUND=1`,** `heavy.sh` runs a command of many hours in a separate place, one at a time. With systemd, it gets at most four processors' worth of CPU time and 6 GB by default. It runs at low priority.
 - **With `VB_SMALL=1`,** a command has a third place of its own, one at a time. It also takes one of the two others if nobody waits for it. It is only for commands that build no part of LLVM and need at most 4 GB for all their processes, such as `cargo test`. It starts only if 4 GB stay available even when it uses all of its memory. If it needs more, it fails and says so, and then has to run in a normal place.
+- **In the tests of optimizations,** only a few start or continue at the same time, because each start proves all accepted rules again. `one_start` in `crates/harness/tests/common/base.rs` has the limit. It holds inside one test program, so two test programs at once can need twice as much memory.
 
 The limit for a whole command needs systemd. Without it, only the limits for single processes hold, and the script says so.
 
