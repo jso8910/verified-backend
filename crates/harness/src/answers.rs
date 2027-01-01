@@ -649,4 +649,44 @@ mod tests {
             assert_eq!(answers.without_refused(model, &later).all.len(), 1);
         }
     }
+
+    /// Q623: the refusal of a later part of the run counts instead of the old "proved", but only
+    /// with the change. Without it, the run still has the old rule.
+    #[test]
+    fn a_later_part_refuses_a_rule_with_its_change() {
+        let model = model("toymin");
+        let wrong = "select add\n  (add $a $b)\n  SUB rd=$dst ra=$a rb=$b";
+        let version = |tool: &str| json!({ "specification": "s", "tool": tool, "z3": "1" });
+        let event = |event| serde_json::from_value::<Event>(event).unwrap();
+        let old = event(json!({ "continued": {
+            "proof_seconds": 1.0, "question_seconds": 1.0, "prover": version("old"),
+            "stack_pointer": [], "proofs": [{
+                "rule": "add", "text": wrong, "answer": "proved", "milliseconds": 1, "tested": "",
+            }],
+        } }));
+        let added = event(json!({ "changed": { "call": 0, "removed": [], "added": [wrong] } }));
+        let better = event(json!({ "better_rules": {
+            "part": "again", "search": "found", "search_log": "", "proof_seconds": 1.0,
+            "question_seconds": 1.0, "prover": version("now"), "replaced": [], "never_used": [],
+            "stack_pointer": [], "proofs": [], "searched_again": {
+                "optimization": "again", "old_name": "add", "old": { "text": wrong, "line": 0 },
+                "reason": "an example", "old_prover": version("old"), "prover": version("now"),
+                "lines_of_run": 2, "new_name": "new", "new": ADD,
+            },
+        } }));
+        let change = event(json!({ "changed": {
+            "call": 2, "removed": ["add"], "added": [ADD], "places": ["add"],
+        } }));
+        let all = log(vec![old, added, better, change]);
+        for (lines, expected) in [
+            (&all[..3], Said::Rule(Verdict::Proved)),
+            (&all[..], Said::Rule(Verdict::Wrong)),
+        ] {
+            let of_run = Answers::of_run(model, "run", lines).unwrap();
+            for answers in [Answers::read(model, lines), of_run] {
+                let said: Vec<_> = answers.all.iter().map(|one| one.said.word()).collect();
+                assert_eq!(said, [expected.word()]);
+            }
+        }
+    }
 }

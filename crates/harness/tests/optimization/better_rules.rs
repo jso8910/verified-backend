@@ -221,6 +221,13 @@ fn only_better_rules_are_replaced() {
         ]
     );
     assert!(replaced.iter().all(|one| !one.costs.is_empty()));
+    let old_log = String::from_utf8(before.clone()).unwrap();
+    for one in replaced {
+        // The call that submitted it.
+        let line = old_log.lines().nth(one.old_line as usize).unwrap();
+        let old = serde_json::json!(one.old).to_string();
+        assert!(line.contains(old.trim_matches('"')), "{line}");
+    }
     // The compiler used it with the slow rules.
     assert_eq!(never_used.len(), 1, "{never_used:?}");
     assert!(never_used[0].starts_with("`sub_then_add`: it is never used"));
