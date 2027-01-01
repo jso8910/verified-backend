@@ -322,7 +322,7 @@ QEMU does not know Lanai. Clang has a backend for it by Google, which does not u
 
 **The groups stay as they are.** The test `the_groups_stay_as_they_are` fails if a program moves to another group, or if one is added, removed or renamed. New numbers of instructions do no harm. Whoever adds programs on purpose, after a decision of the designer, changes its hash in the same commit.
 
-**The hidden half is chosen** since 31 December 2026, 1:36. The script [hidden-half](../crates/cli/examples/hidden-half/choose.rs) did it once, for all ISAs and runs, and printed nothing. [A command](#the-list-of-the-visible-half) has written the visible names to [a public list](../tests/visible-half.txt). Only [`vb run optimization`](harnesses.md#starting-an-optimization) reads it:
+**The hidden half is chosen** since 31 December 2026, 1:36. The script [hidden-half](../crates/cli/examples/hidden-half/choose.rs) did it once, for all ISAs and runs, and printed nothing. [A command](#the-list-of-the-visible-half) has written the visible names to [a public list](../tests/visible-half.txt). [`vb run optimization`](harnesses.md#starting-an-optimization) and [the measurement of the hidden half](#the-measurement-of-the-hidden-half) read it:
 
 - **Pairs:** integer groups, floating-point groups, and groups that have only programs that wait are sorted by length. Neighbours form pairs. If the longest group of a kind is left over, it forms a pair with that of another kind. The pairs are no secret.
 - **The length of a group** is the geometric mean of its programs that count, from the numbers in the list. The number of a program is the geometric mean over all ISAs and both levels.
@@ -357,29 +357,42 @@ It writes the names of the visible groups to `tests/visible-half.txt`, sorted, o
 
 #### The measurement of the hidden half
 
-**State: built, and never used.** Only the designer starts it ([decided](decisions.md#test-programs)). The details in Q631 to Q635 are proposals that wait for an answer, and the code follows the recommended ones. It compares the rules of several runs with those of the start:
+**State: built, and never used with the real lists.** It compares the rules of several runs with those of the start. **Nobody starts it before [the designer orders this measurement](decisions.md#test-programs):**
 
 ```sh
-cargo run --package cli --bin vb -- hidden-half rv32im \
+cargo run --package cli --bin vb -- hidden-half rv32im once \
     start=FOLDER first=FOLDER second=FOLDER
 ```
 
-It prints one table, with a row for all, integer and floating-point groups of each run. The numbers are geometric means of new divided by old cycles and bytes, at `-O2` and `-Os`. **Everything else stays hidden:** names and numbers of single programs or groups, and what somebody could work them out from. So the order matters:
+It prints one table, with a row for all, integer and floating-point groups of each run. The numbers are geometric means of new divided by old cycles and bytes, at `-O2` and `-Os`. **How a single hidden program or group does stays hidden,** and so does its name. The code is in [hidden.rs](../crates/cli/src/hidden.rs):
 
-1. **Everything that can fail comes before the secret file is open.** `vb` must be built from committed files, the secret file must have no permissions, and each rule needs a valid proof, as for `vb generate`. Then the command builds the compilers, and compiles and runs **all** programs of the benchmark, visible and hidden. So no file, process, error or time shows which ones are hidden.
-2. **All files with programs are in a folder in memory** that no other process can see. It is never in swap, and it disappears with the command, also if something kills it. The results are only in the memory of the command.
-3. **Then it waits** until somebody types the line that it prints, `chmod 400` with the path of the secret file.
-4. **It writes a line to [the public list of openings](hidden-half-openings.txt):** the time, the commit, the ISA, and the name and the SHA-256 of each set of rules. Somebody commits this file afterwards. It is in `docs`, because a change in `tests` would count as a changed source of `vb`.
-5. **It opens the file once,** and takes the permissions away before it reads anything. It checks the public hash, the pairs, and that the visible half is the one of the public list. From here on it only calculates, and all errors are fixed texts.
+1. **The hidden groups come from the two public lists:** of each pair in `tests/benchmark.txt`, the group that is not in `tests/visible-half.txt`. If the second list does not have exactly one group of each pair, the command stops. It never opens the secret file, and never shows which groups it found.
+2. **What can fail without a hidden program comes first.** `vb` must be built from committed files, and each rule needs a valid proof, as for `vb generate`. The compiler with each set of rules must compile a small program from `tests/c`.
+3. **Then it writes a line to [the public log](hidden-half-measurements.txt):** the time, the commit, the ISA, and the name and the SHA-256 of each set of rules. Somebody commits this file afterwards. It is in `docs`, because a change in `tests` would count as a changed source of `vb`.
+4. **Only now it compiles and runs the hidden programs,** except those that are too short or too long, or that cannot work on the ISA. It does not say whether there are any.
 
-- **If any program fails with the rules of a run,** visible or hidden, the command says so without its name, and this run has no means. If it fails with the rules of the start or of all runs, or if a time limit or something else stopped a program, nothing is opened.
+- **If a program fails with the rules of a run,** the command says only that, and this run has no means. If this happens with the rules of the start, no run has any.
 - **With fewer than three integer or floating-point groups,** only the row for all groups is there. With fewer than three in total, there is no table.
-- **If the command is killed between steps 3 and 5,** the owner can still read the secret file. The next start notices this and stops, as above.
-- **It needs** `unshare`, `mount`, `setpriv` and `prlimit` of util-linux, and the right to make a user namespace, but not root.
 
-**What is trusted.** Nothing here protects against somebody who reads the memory of the process, or who looks for the half that gives the printed means. Three digits make the second one harder, but not impossible.
+**What could show more, and what prevents it:**
 
-**How to test.** `cargo test -p cli --bin vb hidden` runs the complete command with invented groups and programs, and scripts in place of LLVM. It compares everything that is printed, and looks for each name and number in all files that are left. Programs fail, give a wrong result and never end, and the command is killed while it measures and while it waits. By hand, `--test-folder FOLDER` after the ISA uses only the files in this folder. **Nobody tries it with the real files,** also not only the part before the opening.
+| What | How it is closed, or what remains |
+|---|---|
+| Object files, linked files, programs for this machine, temporary files of Clang | They are in a folder in memory that processes outside of the command do not see. It is never in swap, and it disappears with the last process of the command, also if something kills it. |
+| Core dumps, crash reports of Clang | Core dumps are switched off, and Clang writes no report. **Remains:** if a program crashes that runs on this machine for its expected output, the log of the kernel can have its name. |
+| Errors, and messages of a panic | Fixed texts, as soon as the hidden programs are used. |
+| Counts, and programs that are left out | Not printed. |
+| The results | Only in the memory of the command, without a file. **Remains:** this memory can be in swap, which only root can read. |
+| The list of processes | **Remains:** while the command runs, the arguments of Clang have the names of the source files. |
+| Time | **Remains:** whoever watches the command sees how long all hidden programs together take with each set of rules. |
+| The time when a source file was last read | **Remains,** if the file system stores it. |
+| The printed means | **Remains:** the pairs are public, so somebody could measure all programs himself. |
+
+Nobody is supposed to look there. All of this prevents accidents, not somebody who searches on purpose.
+
+**It needs** `unshare`, `mount`, `setpriv` and `prlimit` of util-linux, and the right to make a user namespace, but not root.
+
+**How to test.** `cargo test -p cli --bin vb hidden` runs the command with invented groups and programs, and scripts in place of LLVM. It compares everything that is printed, and looks for each name and number in all files that are left. Programs fail, give a wrong result and never end, and the command is killed while it measures. By hand, `--test-folder FOLDER` instead of `once` uses the lists and the log in this folder. **Nobody tries it with the real lists.**
 
 ### Speed and size
 
