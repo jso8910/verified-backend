@@ -1448,6 +1448,26 @@ The comparison with Clang has 34 programs in 21 groups. The benchmark is [only p
 - **The orchestrator chose areas by the costs of instructions,** because no tool shows how often the programs use a rule. Two of its areas ended without a submission.
 - It asked for more than the eight agents of a round seven times, and agents often guessed names of sample programs. The errors helped them.
 
+### The second real run: OpenRISC
+
+On 31 December 2026, 19:47 to 20:45, as [the designer ordered](progress.md#the-first-real-runs-of-the-optimization-harness), once, with the same model and settings. It started with the 468 rules of [stage 4](#three-real-isas) and ended with 623. The coordinator went through the log in the same way as for RV32IM.
+
+| Means over the groups of the visible half | Cycles `-O2` | Bytes `-Os` | Cycles `-Os` | Bytes `-O2` |
+|---|---|---|---|---|
+| The end, compared with the start | -0.65% | -0.63% | -0.68% | -0.58% |
+| Start, divided by GCC | 0.99 | 1.22 | 0.91 | 1.27 |
+| End, divided by GCC | 0.99 | 1.22 | 0.90 | 1.27 |
+
+The comparison with GCC has 32 programs in 21 groups. The same limits hold as for RV32IM: the agents saw the results of these programs, and the benchmark is [only partly representative](decisions.md#test-programs).
+
+- **No proved rule gave a wrong program:** not in the run, and not in GCC's complete tests with the final rules afterwards. All 5,797 programs that compile give the right result, in the simulator and in QEMU.
+- **Accepted:** 15 of 34 submissions, with 155 new rules. None replaced an old one. The most useful one adds the result of an unsigned comparison through the carry flag (0.4% fewer cycles). Several others change no benchmark program, and were accepted because each rule is cheaper than what it replaces.
+- **Not accepted:** the rest was refused, not proved or had no gain. The solver again did not finish the proofs for division by a constant, and for the upper half of a product, which this ISA has no instruction for. The third round brought nothing.
+- **Cost:** 5.4 million weighted tokens of 12 million, so about 54 cents, with 31 agents. Nine conversations became too long, and the next agent went on with a note each time. In all nine, answers about rules or submissions were the largest part.
+- **The final report was written,** by the second agent that tried. It suggests one owner for everything about division by constants, and more time for its proofs.
+
+**What went wrong in the harness:** no mistake that makes the next run useless. The orchestrator again asked for more agents than a round has (three times), and agents guessed names of sample programs (six times). The errors helped them. An area is opened without knowing whether programs use it, so some had no result: nobody sees yet how often a program uses a rule.
+
 ## Experiment: areas or a message board
 
 Which one finds better rules is a question of its own, and worth a section if this project becomes a paper or an article. It is not clear in advance: a board spreads good ideas, but all agents may follow the first one, and separate agents may find more different ones.
