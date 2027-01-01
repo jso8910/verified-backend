@@ -123,6 +123,9 @@ pub struct Example {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Price {
     pub cycles: u32,
+    /// Logs from before this number was compared do not have it.
+    #[serde(default)]
+    pub overwritten: u32,
     pub registers: u32,
     pub bytes: u32,
     pub flags: u32,
@@ -132,6 +135,7 @@ impl From<Cost> for Price {
     fn from(cost: Cost) -> Self {
         Self {
             cycles: cost.cycles,
+            overwritten: cost.overwritten,
             registers: cost.registers,
             bytes: cost.bytes,
             flags: cost.flags,
@@ -212,12 +216,14 @@ fn shown(examples: &[Example], [both, one]: [&str; 2]) -> String {
         Some(price) => {
             let Price {
                 cycles,
+                overwritten,
                 registers,
                 bytes,
                 flags,
             } = price;
-            let values: [(&str, &dyn std::fmt::Display); 4] = [
+            let values: [(&str, &dyn std::fmt::Display); 5] = [
                 ("cycles", &cycles),
+                ("overwritten", &overwritten),
                 ("registers", &registers),
                 ("bytes", &bytes),
                 ("flags", &flags),

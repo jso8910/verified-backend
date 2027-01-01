@@ -191,7 +191,7 @@ Other rules: {{before}}. This rule: {{after}}
 
 ### price of a select
 
-{{cycles}} cycles, {{registers}} additional registers, {{bytes}} bytes and {{flags}} changed flags
+{{cycles}} cycles, {{overwritten}} overwritten operands, {{registers}} additional registers, {{bytes}} bytes and {{flags}} changed flags
 
 ### held by the tool
 
