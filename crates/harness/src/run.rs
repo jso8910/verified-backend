@@ -5,6 +5,7 @@ use std::{
     path::Path,
     slice,
     sync::{Arc, Mutex, OnceLock},
+    time::Instant,
 };
 
 use model::TargetModel;
@@ -641,13 +642,16 @@ impl<'m> Run<'m> {
                 let name = slice::from_ref(&warning.rule.name);
                 is_refused(&self.try_rules(&after, all.clone(), name, vec![], number_after))
             };
-            // One check can take seconds, so each warning is checked only when it is new.
+            // One check can take seconds, so each warning is checked only when it is new, and
+            // without a check, it is shown. `remove_rule` asks again in any case.
+            let start = Instant::now();
+            let has_time = || start.elapsed() < self.settings.needed_limit;
             let (needed_after, mut warnings): (Vec<_>, Vec<_>) =
                 warnings
                     .into_iter()
                     .partition(|warning| match old.contains(warning) {
                         true => needed.contains(warning),
-                        false => is_never_used(warning) && is_needed(warning),
+                        false => is_never_used(warning) && has_time() && is_needed(warning),
                     });
             warnings.retain(|warning| !old.contains(warning));
             // Everything that can crash is before the change.

@@ -3162,6 +3162,20 @@ fn a_rule_that_an_entry_needs_gets_no_warning() {
     assert_eq!(warned(&run), [""; 0]);
 }
 
+/// Q590: without time for the check, the warning comes, and the rule still cannot go.
+#[test]
+fn without_time_a_warning_comes_without_a_check() {
+    let model = model("toymin");
+    let mut settings = Settings::new(LIMIT);
+    settings.needed_limit = Duration::ZERO;
+    let run = Run::start(model, &folder("no-time"), RUN, settings).unwrap();
+    assign_all(&run, "a");
+    let plain = id("plain", &add(&run, "a", &[PLAIN, ADD, CONSTANT]));
+    assert_eq!(add(&run, "a", &[GENERAL]).warnings[0].rule, plain);
+    assert_eq!(warned(&run), ["plain"]);
+    assert!(!remove(&run, &plain).is_done);
+}
+
 /// It does not say that the rule is needed, so the warning is there as before.
 #[test]
 fn an_older_log_shows_every_warning() {
