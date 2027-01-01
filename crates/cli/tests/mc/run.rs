@@ -205,7 +205,7 @@ pub fn compile_file(
     if !has_code(&object) {
         return Ok(object);
     }
-    let undefined = undefined_values(&printed).into_iter();
+    let undefined = undefined_values(&tools.unused_flags, &printed).into_iter();
     let undefined = undefined.map(|line| format!("undefined value: {line}"));
     match undefined.chain(wrong_marks(&tools.abi, &printed)).next() {
         None => Ok(object),

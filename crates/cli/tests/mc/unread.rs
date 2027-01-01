@@ -102,6 +102,66 @@ fn wrong_ends(blocks: &[Block], flags: &BTreeSet<&str>, problems: &mut Vec<Strin
     }
 }
 
+/// A proposal that waits for Q589 in docs/questions.md: the only undefined registers that
+/// machine code may have. An instruction can read a flag with some of its operators only.
+/// With another one, its use of the flag is marked as `undef`.
+#[derive(Clone)]
+pub struct UnusedFlags {
+    flags: BTreeSet<String>,
+    /// For each opcode, which operands are numbers in LLVM's text, and with which numbers
+    /// for which operands the instruction reads no flag.
+    opcodes: BTreeMap<String, (Vec<usize>, Vec<(usize, i64)>)>,
+}
+
+impl UnusedFlags {
+    pub fn new(model: &TargetModel) -> Self {
+        let roles = model.abi.registers.roles.iter();
+        let flags = roles.filter(|role| role.register.width == 1);
+        let flags = flags.map(|role| format!("${}", names::register(role).to_ascii_lowercase()));
+        let forms = model.syntax.forms.iter().zip(&model.instructions);
+        let forms = forms.filter(|(_, facts)| !facts.reads_no_flag.is_empty());
+        let opcodes = forms.map(|(form, facts)| {
+            let operands = facts.operands.iter().enumerate();
+            let numbers = operands.filter(|(_, operand)| operand.registers.is_empty());
+            let numbers = numbers.map(|(index, _)| index).collect();
+            let known = facts.reads_no_flag.clone();
+            (names::opcode(form.form), (numbers, known))
+        });
+        Self {
+            flags: flags.collect(),
+            opcodes: opcodes.collect(),
+        }
+    }
+
+    /// Whether each `undef` in a line of LLVM's text is on a flag that the instruction does
+    /// not read with its operators. A line that cannot be read completely is not explained.
+    pub fn explains(&self, line: &str) -> bool {
+        let text = line.split(" :: ").next().unwrap();
+        let (_, text) = text.split_once(" = ").unwrap_or(("", text));
+        let Some((opcode, operands)) = text.trim().split_once(' ') else {
+            return false;
+        };
+        let Some((positions, known)) = self.opcodes.get(opcode) else {
+            return false;
+        };
+        let operands: Vec<_> = operands.split(", ").collect();
+        let numbers = operands.iter().filter_map(|operand| operand.parse().ok());
+        let numbers: Vec<i64> = numbers.collect();
+        let mut operators = positions.iter().copied().zip(numbers.iter().copied());
+        let reads_none =
+            numbers.len() == positions.len() && operators.any(|operator| known.contains(&operator));
+        let is_unused = |operand: &&&str| {
+            let flag = operand.strip_prefix("implicit undef ");
+            flag.is_some_and(|flag| self.flags.contains(flag))
+        };
+        let unused = operands.iter().filter(is_unused).count();
+        // In the whole line, also in what was left out above.
+        let words = line.split(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+        let undefined = words.filter(|word| ["undef", "IMPLICIT_DEF"].contains(word));
+        reads_none && undefined.count() == unused
+    }
+}
+
 /// The mistakes in machine code that LLVM printed. Every flag and every
 /// hard-wired register that a rule writes must be marked as dead exactly if
 /// nobody reads it before the next write, and every flag must have a value where
@@ -413,4 +473,90 @@ fn wrong_marks_are_found() {
     let live = "liveins: $r_flag_z".to_string();
     assert_eq!(count(&[live.clone(), branch.clone()]), 1);
     assert_eq!(count(&[live, call, branch]), 2);
+}
+
+/// Each way in which a mark on a flag can be wrong is noticed (a proposal, Q589).
+#[test]
+fn only_unused_flags_may_be_undefined() {
+    let (machine, abi) = (isa_lanai::machine(), isa_lanai::abi::abi());
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let unused = UnusedFlags::new(&model);
+    let load = |operator: &str, flag: &str| {
+        format!(
+            "  $r_r3 = I_LD_RRM killed renamable $r_r4, {operator}, $r_r5, {flag} :: (load (s32))"
+        )
+    };
+    let mark = "implicit undef $r_sr_c";
+    // `add`, `sub`, `and`, `or` and `xor` read no flag, `addc` and `subb` do.
+    for (operator, is_right) in [
+        ("0", true),
+        ("1", false),
+        ("2", true),
+        ("3", false),
+        ("4", true),
+        ("5", true),
+        ("6", true),
+        ("7", false),
+        ("-1", false),
+    ] {
+        assert_eq!(
+            unused.explains(&load(operator, mark)),
+            is_right,
+            "{operator}"
+        );
+    }
+    let conditional = |condition: &str| {
+        format!("  $r_r3 = I_SEL $r_r4, $r_r5, {condition}, implicit undef $r_sr_z")
+    };
+    for (condition, is_right) in [("0", true), ("1", true), ("6", false), ("7", false)] {
+        assert_eq!(
+            unused.explains(&conditional(condition)),
+            is_right,
+            "{condition}"
+        );
+    }
+    for wrong in [
+        // Another register, another kind of use, or one more.
+        load("0", "implicit undef $r_r6"),
+        load("0", "implicit killed undef $r_sr_c"),
+        load("0", "undef $r_sr_c"),
+        load("0", "implicit-def undef $r_sr_c"),
+        load("0", &format!("{mark}, implicit undef $r_r6")),
+        load("0", mark).replace("killed renamable", "undef"),
+        load("0", mark).replace("$r_r3 =", "undef %1.sub:gpr ="),
+        load("0", mark).replace("load (s32)", "load (s32) from undef"),
+        // The operator cannot be read, or there is another number.
+        load("@operator", mark),
+        load("0, 0", mark),
+        load("killed 0", mark),
+        // An instruction without such an operator, a pseudo-instruction, or an unknown one.
+        load("0", mark).replace("I_LD_RRM", "I_ADDS_R"),
+        load("0", mark).replace("I_LD_RRM", "P_RULE0"),
+        load("0", mark).replace("I_LD_RRM", "I_OTHER"),
+        "  $r_sr_c = IMPLICIT_DEF".into(),
+    ] {
+        assert!(!unused.explains(&wrong), "{wrong}");
+    }
+
+    // An earlier instruction sets the flag, and a later one reads it. In between, only an
+    // instruction that does not read it may have the mark, and the setter is not dead.
+    let count = |setter: &str, operator: &str| {
+        let others = ["n", "z", "v"].map(|flag| format!("implicit-def dead $r_sr_{flag}"));
+        let setter = format!(
+            "  $r_r6 = I_SUBS_R $r_r7, $r_r8, {}, implicit-def {setter}$r_sr_c",
+            others.join(", ")
+        );
+        let lines = [
+            setter,
+            load(operator, mark),
+            load("1", "implicit killed $r_sr_c"),
+        ];
+        let marked = lines.iter().filter(|line| line.contains("undef"));
+        let unexplained = marked.filter(|line| !unused.explains(line)).count();
+        let text = format!("bb.0:\n{}\n", lines.join("\n"));
+        (unexplained, wrong_marks(&abi, &text).len())
+    };
+    assert_eq!(count("", "0"), (0, 0));
+    assert_eq!(count("", "1"), (1, 0));
+    assert_eq!(count("dead ", "0"), (0, 1));
 }

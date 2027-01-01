@@ -20,6 +20,8 @@ use programs::suites::lists::Excuse;
 pub use programs::{ElfFile, Run};
 use sim::Simulator;
 
+use crate::unread::UnusedFlags;
+
 /// This computer's Clang, with a backend of its own for the ISA.
 pub struct InstalledClang<'a> {
     pub target: &'static str,
@@ -49,6 +51,8 @@ pub struct Tools<'a> {
     pub simulator: Simulator<'a>,
     /// The ABI with the machine number of the generated target.
     pub abi: Abi,
+    /// For [`undefined_values`].
+    pub unused_flags: UnusedFlags,
 }
 
 /// The processor time for a compilation that is known to need much more, in seconds.
@@ -70,6 +74,7 @@ impl<'a> Tools<'a> {
                 .unwrap()
                 .with_syntax(&model.syntax),
             abi,
+            unused_flags: UnusedFlags::new(model),
         }
     }
 
@@ -188,8 +193,8 @@ pub fn has_code(object: &Path) -> bool {
 
 /// The instructions that read or make an undefined value, in what `print_stages`
 /// prints: after instructions are selected, after registers are allocated, and
-/// at the end.
-pub fn undefined_values(printed: &str) -> Vec<&str> {
+/// at the end. Only a flag that an instruction does not use may be undefined.
+pub fn undefined_values<'p>(unused: &UnusedFlags, printed: &'p str) -> Vec<&'p str> {
     let stage = |title: &str| printed.matches(title).count();
     let selected = stage("# *** IR Dump After InstructionSelect ");
     let allocated = stage("# *** IR Dump After Fast Register Allocator ")
@@ -201,7 +206,8 @@ pub fn undefined_values(printed: &str) -> Vec<&str> {
         let mut words = line.split_whitespace();
         words.any(|word| ["undef", "IMPLICIT_DEF"].contains(&word))
     };
-    printed.lines().filter(is_undefined).collect()
+    let lines = printed.lines().filter(is_undefined);
+    lines.filter(|line| !unused.explains(line)).collect()
 }
 
 /// The instruction at the start of `bytes` and its size, according to the ISA's
