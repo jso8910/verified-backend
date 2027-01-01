@@ -172,9 +172,9 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-No question is open.
+Q627 to Q630 are open: may the nine runs be compared on the hidden half too, once? Only the command is being prepared, and nothing is measured or opened.
 
-Q402 to Q532, Q534 to Q577 and Q579 to Q626 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q627.
+Q402 to Q532, Q534 to Q577 and Q579 to Q626 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q631.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
@@ -1417,6 +1417,7 @@ In the order in which the designer made them, since this work began:
   - Q622 a: [the search for circles](decisions.md#choosing-by-the-cost-of-whole-expressions). The designer heard that 3,000 steps missed 2 circles in the measurement and 10,000 none.
   - Q623 a, Q624 b, Q625 a: [the rules of the new search on Lanai and ARM](decisions.md#rules-that-change-less)
 - 1 January 2027, recorded at 16:02, passed on by vb-advisor ("yes all good." to "Should I tell vb-build to go with a, so a rule can't change a flag that a function has to restore?"): Q626 a, [flags that a function must restore](decisions.md#details-of-proofs)
+- 1 January 2027, recorded at 16:05, passed on by vb-advisor ("yes" to "Should I ask vb-build to build the command for the hidden half now and prepare the exception as a question, without measuring or opening anything?"): [the command](decisions.md#test-programs) may be built with invented programs. Measuring, opening or reading anything of the hidden half is not approved.
 
 ## 5. Merged pull requests
 
