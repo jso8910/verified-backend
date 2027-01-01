@@ -171,11 +171,9 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-- [Q612](questions.md): the end of the change for Q597, from about this evening.
-- [Q613 and Q614](questions.md): the end of the change for Q604 to Q606, from about this evening.
-- [Q610 and Q611](questions.md): which way of making constants again gets built? Only building it waits.
+None is open now.
 
-Q402 to Q532, Q534 to Q577 and Q579 to Q609 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q615.
+Q402 to Q532, Q534 to Q577 and Q579 to Q618 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q619.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
@@ -1406,6 +1404,12 @@ In the order in which the designer made them, since this work began:
   - Q599 b, Q600 a, Q601 a, Q602 a, Q603 a: [the comparison of three models](decisions.md#runs-of-the-optimization-harness). This answer ordered no run. [The order](#the-nine-runs-that-compare-three-models) came a few minutes later from the designer.
   - Q604 a, Q605 a, Q606 a: [contradictions that another optimization finds](decisions.md#starting-and-continuing-an-optimization). For Q605, the designer heard that the reviewer recommends b, and why.
   - Q607 a, Q608 a: [the rules of the new search on Lanai and ARM](decisions.md#rules-that-change-less).
+- 1 January 2027, recorded at 14:21, passed on by vb-advisor ("all good" to "Should I tell vb-build to go with the recommendations for Q610 to Q618, so a everywhere except b for Q612 and Q613?"):
+  - Q610 a, Q611 a: [constants that are calculated again](decisions.md#undefined-values)
+  - Q612 b: [what the prover forgets](decisions.md#what-llvm-asks-about-the-processor)
+  - Q613 b, Q614 a: [contradictions that another optimization finds](decisions.md#starting-and-continuing-an-optimization)
+  - Q615 a, Q616 a, Q617 a, Q618 a: [where the time goes](decisions.md#harnesses-for-the-llm)
+- 1 January 2027, recorded at 14:21, from the designer in the coordinator's chat: "I have seen the changed prompts for the nine runs on RV32IM, and all six changes are fine, including the new sentence about warnings (text 2). You may start as soon as the other conditions of my order hold." So [the nine runs](#the-nine-runs-that-compare-three-models) wait only for the tests, the merge and a start with the fake client.
 
 ## 5. Merged pull requests
 
