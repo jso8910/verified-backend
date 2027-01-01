@@ -282,6 +282,16 @@ pub fn contradiction(about: About, name: &str, rule: &str, both: &str) -> Contra
     Contradiction::new(about, rule, reason)
 }
 
+/// The same if the search for rules finds such a contradiction. Its error has the rule.
+pub fn contradiction_in_search(error: &str) -> Contradiction {
+    let reason = format!(
+        "SERIOUS MISTAKE: two answers contradict each other in the search. The run stops, \
+         and must not continue. Do not try again, and tell the designer. The answers, and \
+         the rule at the end: {error}"
+    );
+    Contradiction::new(About::Rule, error, reason)
+}
+
 /// Asks with this limit. Only if `is_late` is true for the answer, it asks again, with
 /// twice and four times the limit.
 fn with_more_time<T>(
@@ -358,6 +368,28 @@ fn prove_again<'m>(
 ) -> Result<(ProvedRule<'m>, Proof), NotProved> {
     let (result, proof) = prove_longer(limit, |limit| prove(marked, limit));
     Ok((result?, proof))
+}
+
+/// The example, if the prover says now that this rule is wrong, and nothing else is the matter
+/// with it. `None` for every other answer, such as a lack of time, and also if an answer about
+/// the stack pointer contradicts one in the log: [`Rules::restore`] then says what it means.
+pub fn refused_now(
+    model: &TargetModel,
+    rule: &Logged,
+    answers: &Answers,
+    settings: &Settings,
+) -> Option<String> {
+    let steps = rule.in_steps(settings);
+    let marked = Marked::in_steps(model, &rule.text, steps, settings.stack_pointer_limit);
+    let marked = marked.ok()?;
+    let new = New::stack_pointer(&marked);
+    if new.is_some_and(|new| answers.against(&new).is_some()) {
+        return None;
+    }
+    match prove_again(settings.proof_limit, &marked) {
+        Err(NotProved::Wrong(example)) => Some(example),
+        _ => None,
+    }
 }
 
 /// What it means if a rule that was proved before is not proved now.
@@ -562,6 +594,14 @@ pub struct Logged {
 }
 
 impl Logged {
+    fn in_steps(&self, settings: &Settings) -> Option<InSteps> {
+        let proof = self.steps.clone()?;
+        Some(InSteps {
+            proof,
+            settings: settings.in_steps(),
+        })
+    }
+
     /// The steps as a log has them.
     pub(crate) fn steps_text(&self, model: &TargetModel) -> Option<String> {
         let text = self.steps.as_ref()?.text(model);
@@ -711,10 +751,7 @@ impl<'m> Rules<'m> {
                 let mut all = all.unwrap_or_else(PoisonError::into_inner);
                 all.push((*index, about, answer));
             };
-            let steps = rule.steps.clone().map(|proof| InSteps {
-                proof,
-                settings: settings.in_steps(),
-            });
+            let steps = rule.in_steps(settings);
             let limit = settings.stack_pointer_limit;
             let marked = mark_longer(limit, |limit| mark(text, steps.clone(), limit));
             let marked = match marked {

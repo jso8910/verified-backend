@@ -879,6 +879,17 @@ fn a_breakdown_reads_the_log_of_an_optimization() {
             &["cannot count its submissions yet", "- Limits: 60 seconds"],
         );
     }
+    let replaced = "One rule of the run was replaced before the start: the prover refuses `old`";
+    let text = of(&lines.concat()).unwrap();
+    assert!(!text.contains(replaced), "{text}");
+    let mut again = events[0].clone();
+    again["optimizes"]["searched_again"] = json!({
+        "optimization": "first", "old_name": "old", "old": { "text": "select old", "line": 3 },
+        "reason": "it is wrong for 5", "old_prover": search::Versions::current(),
+        "prover": search::Versions::current(), "new_name": "search.new", "new": "select search.new",
+    });
+    let text = of(&log_of(&[again]).concat()).unwrap();
+    has(&text, &[replaced, "found `search.new` instead"]);
     // Another program was stopped, so this is no result, but the wrong one is still first.
     let failure = |program: &str, problem: &str| {
         json!({

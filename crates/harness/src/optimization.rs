@@ -6,6 +6,7 @@
 //! Everything that must outlast the program is in the log, and [`Work`] follows from its lines.
 //! A proof is only in the memory: after a restart, what was proved is proved again.
 mod leading;
+mod search_again;
 
 use std::{
     collections::{BTreeMap, BTreeSet, btree_map::Entry},
@@ -68,6 +69,7 @@ use crate::{
 };
 
 pub use leading::{Job, Leading, Wanted, Worker};
+use search_again::search_again;
 
 /// How long to wait before the next look whether LLVM is built.
 const MEASURE_AGAIN: Duration = Duration::from_millis(500);
@@ -88,6 +90,9 @@ pub struct Options {
     pub versions: BTreeMap<String, String>,
     /// Whether each agent may only change the rules of its area.
     pub has_areas: bool,
+    /// The name of the only rule of the run that the start may replace, see [`search_again`].
+    /// Only for a start from the run itself. To continue, it is not needed.
+    pub search_again: Option<String>,
     /// How many submissions of one agent can be checked, proved or measured at a time. Those
     /// that wait for the orchestrator do not count.
     pub unfinished: usize,
@@ -743,7 +748,7 @@ fn check_origins(
                     Some(name) => folder_in(runs, run, name)?,
                     None => folder_of(runs, run)?,
                 };
-                place.insert(added_rules(model, &lines_in(&folder)?))
+                place.insert(added_rules(model, origin, &lines_in(&folder)?))
             }
         };
         if !added.contains(&(rule.line, rule.text.clone())) {
@@ -761,9 +766,19 @@ fn check_origins(
     Ok(())
 }
 
-/// The text of each rule that a change in a log added, with the line of its call. A text that
-/// nobody can read has no rules.
-fn added_rules(model: &TargetModel, lines: &[Line]) -> BTreeSet<(u64, String)> {
+/// The text of each rule that a change in a log added, with the line of its call, and the one
+/// that the start of this optimization `name` has searched for. A text that nobody can read has
+/// no rules.
+fn added_rules(model: &TargetModel, name: Option<&str>, lines: &[Line]) -> BTreeSet<(u64, String)> {
+    let found = lines.iter().filter_map(|line| match &line.event {
+        Event::Optimizes(first) => {
+            let again = first.searched_again.as_ref()?;
+            // Another one has its own log.
+            let is_own = Some(&*again.optimization) == name;
+            is_own.then(|| (line.number, again.new.clone()))
+        }
+        _ => None,
+    });
     let changes = lines.iter().filter_map(|line| match &line.event {
         Event::Changed(change) => Some(change),
         _ => None,
@@ -773,7 +788,7 @@ fn added_rules(model: &TargetModel, lines: &[Line]) -> BTreeSet<(u64, String)> {
         let rules = rules.flat_map(|text| RuleSet::split(model, text).unwrap_or_default());
         rules.map(|(text, _)| (change.call(), text))
     });
-    added.collect()
+    added.chain(found).collect()
 }
 
 /// An optimization, and where the logs and the files of its run are.
@@ -1062,9 +1077,10 @@ fn lines_of(folder: &Path, log: &[u8]) -> Result<Vec<Line>, String> {
     log::parse(log::complete(log)).map_err(explain)
 }
 
-/// The rules that an optimization starts with, proved again.
+/// The rules that the optimization `name` starts with, proved again.
 fn start_from<'m>(
     cases: &Arc<KnownCases<'m>>,
+    name: &str,
     base: &Base,
     settings: &Settings,
     options: &Options,
@@ -1084,10 +1100,19 @@ fn start_from<'m>(
     };
     let (_, lines) = stopped.as_ref().unwrap_or(&of_run);
     let rules = rules_after(model, lines)?;
+    let mut answers = others.read_another(model, lines);
+    let replacement = match &options.search_again {
+        Some(old) => search_again(model, (run, name), (lines, &rules), old, &answers, settings)?,
+        None => None,
+    };
     let steps = rules
         .iter()
         .filter_map(|rule| Some((rule.name.clone(), rule.steps_text(model)?)));
     let steps = steps.collect();
+    let earlier = match lines.first().map(|line| &line.event) {
+        Some(Event::Optimizes(first)) => first.searched_again.clone(),
+        _ => None,
+    };
     let mut first = Optimizes {
         isa: isa.clone(),
         run: run.into(),
@@ -1109,8 +1134,13 @@ fn start_from<'m>(
             Some(_) => vec![],
             None => vec!["whether all programs are right with these rules".into()],
         },
+        searched_again: earlier,
         questions: Questions::default(),
     };
+    let is_replaced = replacement.is_some();
+    if let Some(replacement) = replacement {
+        replacement.put_into(&mut first);
+    }
     if from.is_some() {
         check_origins(model, runs, run, &first.rules)?;
     }
@@ -1122,7 +1152,6 @@ fn start_from<'m>(
         milliseconds: 0,
         event: Event::Optimizes(Box::new(first.clone())),
     };
-    let mut answers = others.read_another(model, lines);
     if from.is_some() {
         answers.extend(others.clone());
     }
@@ -1141,6 +1170,12 @@ fn start_from<'m>(
         let told = base.place(from).tell(model, &[from.into()], &found);
         also(reason, problem.into_iter().chain(told.problems))
     })?;
+    if let Some(old) = options.search_again.as_ref().filter(|_| !is_replaced) {
+        return Err(format!(
+            "the rule `{old}` is proved again, so nothing has to be searched. Start without \
+             --search-again"
+        ));
+    }
     let (list, _) = review(cases, &rules.marked()).map_err(|(_, error)| error)?;
     let missing = missing(&list);
     if !missing.is_empty() {
@@ -1222,6 +1257,17 @@ fn may_continue<'e>(
             "{name} started {} areas, and this cannot change",
             if start.has_areas { "with" } else { "without" }
         ));
+    }
+    if let Some(wanted) = &options.search_again {
+        let replaced = start.searched_again.as_ref().map(|again| &again.old_name);
+        if replaced != Some(wanted) {
+            let what = replaced.map_or("without --search-again".into(), |old| {
+                format!("with --search-again {old}")
+            });
+            return Err(format!(
+                "{name} started {what}, and this cannot change. Now it is --search-again {wanted}"
+            ));
+        }
     }
     let programs = options.measuring.as_ref().map(Measuring::names);
     if start.programs != programs {
@@ -1380,6 +1426,16 @@ impl<'m> Optimization<'m> {
         Self::start_with(model, name, &base, settings, options)
     }
 
+    /// An error if the run does not have a rule with this name at its end. This is fast, so a
+    /// caller can ask before everything else.
+    pub fn has_rule(model: &TargetModel, runs: &Path, run: &str, rule: &str) -> Result<(), String> {
+        let rules = rules_after(model, &lines_in(&folder_of(runs, run)?)?)?;
+        match rules.iter().any(|known| known.name == rule) {
+            true => Ok(()),
+            false => Err(format!("the run {run} has no rule named `{rule}`")),
+        }
+    }
+
     fn start_with(
         model: &'m TargetModel<'m>,
         name: &str,
@@ -1388,13 +1444,19 @@ impl<'m> Optimization<'m> {
         options: Options,
     ) -> Result<Self, String> {
         let folder = folder_in(base.runs, base.run, name)?;
+        if let Some(rule) = &options.search_again {
+            if base.from.is_some() {
+                return Err("a rule is only searched again for a start from the run itself".into());
+            }
+            Self::has_rule(model, base.runs, base.run, rule)?;
+        }
         // Opening a log makes the folder, so this must know that there is a run.
         let told = Self::tell_first(model, base.runs, (base.run, name), base.finished, false)?;
         let of_run = base.place(name).answers_of_run(model, told.answers)?;
         let mut measuring = None;
         let mut notes = vec![];
         let begin = |cases: &Arc<KnownCases<'m>>| {
-            let (mut first, rules) = start_from(cases, base, &settings, &options, &of_run)?;
+            let (mut first, rules) = start_from(cases, name, base, &settings, &options, &of_run)?;
             if let Some(chosen) = &options.measuring {
                 let (trials, measurer) = measuring.insert(measure_in(model, &folder, chosen)?);
                 let numbers = measurer.start(trials, &rules, &mut notes)?;
@@ -5011,6 +5073,7 @@ mod tests {
             versions: BTreeMap::new(),
             has_areas: true,
             unfinished: 2,
+            search_again: None,
             open_questions: 5,
             note_characters: 100,
             question_characters: 100,
@@ -5031,6 +5094,7 @@ mod tests {
             left_out: vec![],
             numbers: vec![],
             not_checked: vec![],
+            searched_again: None,
             questions: Questions::default(),
         }));
         let line = Line {

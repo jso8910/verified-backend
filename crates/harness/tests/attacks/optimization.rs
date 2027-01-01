@@ -930,6 +930,7 @@ fn a_question_that_is_too_long_is_refused() {
 fn open_questions_of_both_kinds_have_one_limit() {
     let folder = small_base("attack-open-questions");
     let options = Options {
+        search_again: None,
         open_questions: 1,
         ..options()
     };

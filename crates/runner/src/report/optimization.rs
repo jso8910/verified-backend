@@ -655,6 +655,16 @@ impl<'a> OptimizationReport<'a> {
                  does not count in comparisons. The start below is with these rules."
             )?;
         }
+        if let Some(again) = &self.start.searched_again {
+            writeln!(
+                f,
+                "{}. The reason: {}. The old rule was proved with {}, and is refused with {}.",
+                again.summary(run),
+                again.reason,
+                again.old_prover,
+                again.prover
+            )?;
+        }
         match self.end {
             End::Finished => writeln!(f, "It has ended.")?,
             End::Budget => writeln!(f, "The budget is used up, so it stopped.")?,

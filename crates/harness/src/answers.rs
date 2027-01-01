@@ -173,6 +173,17 @@ impl Answers {
         self.rules.get(text)?.as_ref()
     }
 
+    /// What gave each "proved" about the rule with this text, in the order of the log. `None`
+    /// for one that does not say it.
+    pub fn proved_by(&self, text: &str) -> impl Iterator<Item = Option<&Versions>> {
+        let rule = self.rule(text);
+        let is_it = move |answer: &&Answer| {
+            Some(&answer.rule) == rule && matches!(answer.said, Said::Rule(Verdict::Proved))
+        };
+        let all = self.all.iter().filter(is_it);
+        all.map(|answer| answer.logged.as_ref()?.prover.as_ref())
+    }
+
     /// New answers are compared with these too.
     pub fn extend(&mut self, others: Self) {
         self.all.extend(others.all);

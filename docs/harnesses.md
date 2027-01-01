@@ -588,6 +588,16 @@ The log and all other files are in the folder `NAME`, inside the folder of `RUN`
 
 **`--from RUN/OTHER`** starts with the rules that `OTHER` had accepted when it stopped. It must be an optimization of the same `RUN`, and one that has not ended normally. The rules are proved again. The log says where it started, because its result does not count in comparisons.
 
+**`--search-again RULE`** is for a rule of `RUN` that another version of the prover has proved, and that today's prover refuses ([decided](decisions.md#starting-and-continuing-an-optimization), Q569). Without it, such a rule stops the start as a serious mistake. `crates/harness/src/optimization/search_again.rs` does this:
+
+1. It proves the rule again. It only goes on if the prover says that the rule is wrong, and if each "proved" about it in the log of `RUN` is from another version. A lack of time, an error of the prover, a contradiction, or a log without versions stop the start as without the option. If the rule is proved again, the start stops and says that the option is not needed.
+2. It searches for the pattern of this rule, without an LLM and with the limits of the search of `RUN`. If nothing is proved, the start stops and says so. **It only finds patterns of [the search](search.md), with the same names of the values.**
+3. The new rule gets a name that no other rule has, and the place of the old one. Then all rules are proved as always, so another refused rule still stops the start.
+
+The first line of the log has both rules, the reason and both versions. The start, the report and `vb breakdown` say that one rule was replaced. The origin of the new rule is `search:RUN/NAME`. The files of `RUN` stay as they are, so each new start from `RUN` needs the option. `--continue` takes the rule from the log and never searches: it accepts the same name or no option. `--from` takes the rule too, but not together with the option.
+
+**Known gap:** the new rule can work for fewer constants than the old one. The start only notices this if a required entry is open or a program fails.
+
 **A contradiction about a rule of `RUN`** ([decided](decisions.md#stored-proofs), Q317) goes into three files, whether `--from`, `--continue` or an agent's work finds it: the log of the optimization, which stops for everybody, the log of `RUN`, and its `ISA.proofs`. An earlier optimization that the rule is from hears of it too. `Place::tell` in `crates/harness/src/optimization.rs` does this for all of them.
 
 - The name of the rule does not count, so a rule that an earlier optimization has renamed is found too.
@@ -611,7 +621,7 @@ The log and all other files are in the folder `NAME`, inside the folder of `RUN`
 | The ISA with its costs | The specification and the ABI, as for the proofs |
 | The programs | Our folders in `tests`, the script that downloads the rest, the names, C files and expected outputs of the measured programs, and which groups count as integer or floating point. **A change in a downloaded header is not noticed.** |
 
-**`--from` and `--continue` also check where the first rules are from.** Each one must still be in the line that it names, in the log of `RUN` or of an earlier optimization. If somebody has made the run again under the same name, for example, nothing starts.
+**`--from` and `--continue` also check where the first rules are from.** Each one must still be in the line that it names, in the log of `RUN` or of an earlier optimization. The only other one is the rule that `--search-again` found, in the first line of that optimization. If somebody has made the run again under the same name, for example, nothing starts.
 
 The hash of LLVM is from when `vb` was built, but LLVM is built from what is in the folder now. So the command refuses if one of these files has changed since then. **A change while the command runs is not noticed.**
 
@@ -688,7 +698,7 @@ The client, its version and the usage of the account are checked first. Once age
 
 | Event | When |
 |---|---|
-| `optimizes` | The first line. The run, its rules with their proofs, the versions, what every program needs with these rules, and what was not checked. After `--from`, also the stopped optimization, and which rules are from it. |
+| `optimizes` | The first line. The run, its rules with their proofs, the versions, what every program needs with these rules, and what was not checked. After `--from`, also the stopped optimization, and which rules are from it. After `--search-again`, also the old and the new rule, the reason, and both versions of the prover. |
 | `areas_set`, `began`, `took_over`, `round_ended` | The caller or the orchestrator does this. `round_ended` says which of the two. |
 | `process_stopped` | The process of an agent has stopped. The answers to its calls before this line count as not arrived. |
 | `note_written` | An agent wrote a note. The line of the call has the text. |

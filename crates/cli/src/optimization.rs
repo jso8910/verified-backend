@@ -73,6 +73,7 @@ pub fn usage() -> String {
     format!(
         "       vb {COMMAND} optimization <isa> <run>/<name>\n           \
          [--from <run>/<stopped optimization> | --continue [--raise-budget-to N]]\n           \
+         [--search-again <the rule of the run that the prover refuses now>]\n           \
          --claude <program> --claude-version <version> --model <name> --effort <{efforts}>\n           \
          --budget <weighted tokens> --report-reserve <weighted tokens>\n           \
          --round-budget <weighted tokens that a new round needs>\n           \
@@ -99,6 +100,8 @@ pub struct Options {
     is_continued: bool,
     /// A stopped optimization of the same run. This one starts with the rules that it accepted.
     from: Option<String>,
+    /// The only rule of the run that the start may replace by a search.
+    search_again: Option<String>,
     /// Its limit of an entry is the one of an area.
     settings: Settings,
     harness: harness::Settings,
@@ -139,6 +142,10 @@ impl Options {
             }
             from => from.map(|(_, name)| name.to_owned()),
         };
+        let search_again = values.remove("--search-again").map(str::to_owned);
+        if from.is_some() && search_again.is_some() {
+            return Err("--from and --search-again exclude each other".into());
+        }
         let raise_budget_to = raised_budget(&mut values, is_continued)?;
         // Only the selection harness has groups of entries.
         let settings = agent_settings(&mut values, "--area-limit", Open { group_size: 1 })?;
@@ -186,6 +193,7 @@ impl Options {
             name: name.into(),
             is_continued,
             from,
+            search_again,
             settings,
             harness,
             unfinished,
@@ -211,6 +219,9 @@ impl Options {
         let rules = Path::new(RULES);
         for problem in Optimization::tell_run(model, &logs, names, rules, self.is_continued)? {
             eprintln!("{problem}");
+        }
+        if let Some(rule) = self.search_again.as_ref().filter(|_| !self.is_continued) {
+            Optimization::has_rule(model, &logs, &self.run, rule)?;
         }
         let visible = visible()?;
         let interrupts = Interrupts::listen()?;
@@ -265,6 +276,7 @@ impl Options {
         let options = harness::Options {
             versions: measured_versions(model, &measuring)?,
             has_areas: true,
+            search_again: self.search_again.clone(),
             unfinished: self.unfinished,
             note_characters: self.note_characters,
             question_characters: self.question_characters,
@@ -295,6 +307,12 @@ impl Options {
     ) -> Result<String, String> {
         let open = |is_continued| self.open(model, folders, measuring.clone(), is_continued);
         let run = open(self.is_continued)?;
+        if let Some(Event::Optimizes(start)) =
+            lines_in(run.folder())?.first().map(|line| &line.event)
+            && let Some(again) = &start.searched_again
+        {
+            eprintln!("{}", again.summary(&self.run));
+        }
         // This also checks that the settings fit those that agents have worked with.
         let (run, ended) = optimize_until_end(
             run,

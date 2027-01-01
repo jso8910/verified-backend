@@ -100,6 +100,11 @@ fn each_option_becomes_its_setting() {
     assert_eq!(options.harness.proofs_at_once.get(), 23);
     let options = parse("r/next", "--from r/faster").unwrap();
     assert_eq!(options.from.as_deref(), Some("faster"));
+    assert_eq!(options.search_again, None);
+    for more in ["--search-again x", "--search-again x --continue"] {
+        let options = parse("r/a", more).unwrap();
+        assert_eq!(options.search_again.as_deref(), Some("x"));
+    }
 }
 
 #[test]
@@ -123,6 +128,12 @@ fn wrong_options_are_refused() {
         ("r/a", "--from r/..", "`..` cannot be the name"),
         ("r/a", "--from s/b", "the same run r, and not of s"),
         ("r/a", "--from r/b --continue", "exclude each other"),
+        (
+            "r/a",
+            "--from r/b --search-again x",
+            "--from and --search-again exclude each other",
+        ),
+        ("r/a", "--search-again x --search-again y", "--search-again"),
         ("r/a", "--raise-budget-to 9", "requires --continue"),
         ("r/a", "--group-size 3", "there is no option --group-size"),
         (
@@ -373,6 +384,46 @@ fn starts_and_continues_only_the_same() {
     fs::write(&log, text.replace(version, "another")).unwrap();
     let error = refused("run/a", "--continue");
     assert!(error.contains("the simulator"), "{error}");
+}
+
+/// The option reaches the start, which builds and measures with the rule that was found.
+#[test]
+fn starts_with_a_rule_that_was_searched_again() {
+    let model = common::model("toymin");
+    let logs = base::base("command-again");
+    let rules = logs.join("rules");
+    base::proved_by_another_prover(&logs, &[(base::ADD, base::WRONG_ADD)]);
+    let stand_in = compiler::StandIn::new(model, &logs.join("stand-in"));
+    let builtins = stand_in.compiler.source.join(BUILTINS);
+    fs::create_dir_all(&builtins).unwrap();
+    fs::write(builtins.join("a.c"), "1").unwrap();
+    let measuring = Measuring {
+        compiler: stand_in.compiler.clone(),
+        list: no_programs(),
+        left_out: vec![],
+    };
+    let open = |more: &str| {
+        let options = parse("run/a", more).unwrap();
+        let is_continued = options.is_continued;
+        options.open(model, (&logs, &rules), measuring.clone(), is_continued)
+    };
+    let error = open("").err().expect("the prover refuses a rule");
+    assert!(error.contains("SERIOUS MISTAKE"), "{error}");
+    let found = |run: Optimization| {
+        let lines = lines_in(run.folder()).unwrap();
+        let Event::Optimizes(first) = &lines[0].event else {
+            panic!("no start");
+        };
+        let again = first.searched_again.clone().unwrap();
+        assert!(run.rules().unwrap().contains(&again.new));
+        again
+    };
+    let first = found(open("--search-again add").unwrap());
+    assert_eq!(first.old_name, "add");
+    // The command opens it again with the same options.
+    for more in ["--continue", "--continue --search-again add"] {
+        assert_eq!(found(open(more).unwrap()), first);
+    }
 }
 
 #[test]
