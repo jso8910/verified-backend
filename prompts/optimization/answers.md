@@ -579,9 +579,9 @@ too little of the budget is left for another round. End the run with `end_run`
 
 at most {{most}} agents can start in one round
 
-### limit too large
+### other limit
 
-the limit must be at least 1 and at most {{most}}
+every area gets the normal limit of {{limit}} tokens, because with less, most agents ended before they had submitted anything. Leave `limit` out
 
 ### agents work
 

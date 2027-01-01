@@ -48,8 +48,8 @@ use crate::{
     review::{endless, missing, objections, review, selection},
     shared::{
         COMPILER, Harness, Settings, Shared, State, Step, also, contradictions_in, current,
-        files_of, fitting, fitting_by, folder_of, log_of, no_longer_than, not_again, proofs_in,
-        reason_of, shown_length, store,
+        files_of, first_part, fitting, folder_of, log_of, no_longer_than, not_again, proofs_in,
+        reason_of, seen, shown_length, store,
     },
     texts::{answer as text, fill},
     tools::{
@@ -2067,13 +2067,9 @@ impl<'m> Optimization<'m> {
         let own = &state.own;
         // A new version of a rule takes the place of the old one, so that the numbers do not
         // follow the order, but the name of a rule stays a good place to go on.
-        let seen = match after {
-            None => 0,
-            Some(name) => {
-                let last = state.rules.views().position(|view| view.rule.name == name);
-                last.ok_or_else(|| fill("no rule to go on", &[("name", &name)]))? + 1
-            }
-        };
+        let names = state.rules.views().map(|view| &*view.rule.name);
+        let seen =
+            seen(after, names).map_err(|name| fill("no rule to go on", &[("name", &name)]))?;
         let wanted = state.rules.views().skip(seen).filter_map(|view| {
             let left_side = &view.rule.pattern;
             if pattern
@@ -2109,10 +2105,7 @@ impl<'m> Optimization<'m> {
         });
         let wanted: Vec<_> = wanted.collect();
         let count = wanted.len();
-        let most = self.settings.listed_characters;
-        // A rule that is too long alone fills a whole answer. Otherwise, nobody would ever see it.
-        let length = |rule: &ListedRule| shown_length(rule).min(most);
-        let rules = fitting_by(wanted.into_iter(), most, &mut 0, length);
+        let rules = first_part(wanted.into_iter(), self.settings.listed_characters);
         let left_out = count - rules.len();
         let note = match rules.last() {
             Some(last) if left_out > 0 => fill("more rules", &[("name", &last.rule.id.name)]),
