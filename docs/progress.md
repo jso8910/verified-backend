@@ -1324,6 +1324,7 @@ In the order in which the designer made them, since this work began:
 - 31 December 2026, recorded at 23:14, passed on by vb-advisor ("sounds good" to "Should I tell vb-build to go with both?"):
   - Q568 a for all four: [the origin of rules](decisions.md#a-run-uses-only-its-own-rules)
   - Q564, point 6, is now b: [no merging of globals with `-fdata-sections`](decisions.md#llvms-other-steps)
+- 31 December 2026, recorded at 23:42, passed on by vb-advisor ("all good." to "Are the changed prompts for the second ARM run OK, including small wording changes from the review as long as the meaning stays the same?"): [the prompts for the second run on ARM](decisions.md#more-details-of-the-optimization-harness). This does not start the run.
 
 ## 5. Merged pull requests
 
