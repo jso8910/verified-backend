@@ -166,9 +166,9 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-- [Q569](questions.md): how the run on Lanai starts without the rule of stage 4 that is refused now.
+There is none now.
 
-Q402 to Q532 and Q534 to Q568 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it ([section 4](#4-decisions)). The next question is Q570.
+Q402 to Q532 and Q534 to Q569 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it ([section 4](#4-decisions)). The next question is Q570.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
@@ -1350,6 +1350,7 @@ In the order in which the designer made them, since this work began:
   - Q568 a for all four: [the origin of rules](decisions.md#a-run-uses-only-its-own-rules)
   - Q564, point 6, is now b: [no merging of globals with `-fdata-sections`](decisions.md#llvms-other-steps)
 - 31 December 2026, recorded at 23:42, passed on by vb-advisor ("all good." to "Are the changed prompts for the second ARM run OK, including small wording changes from the review as long as the meaning stays the same?"): [the prompts for the second run on ARM](decisions.md#more-details-of-the-optimization-harness). This does not start the run.
+- 1 January 2027, recorded at 0:21, passed on by vb-advisor ("569 is good." to "Should I tell vb-build to go with that for Lanai?"): Q569 a, [the start searches again for one rule](decisions.md#starting-and-continuing-an-optimization)
 
 ## 5. Merged pull requests
 

@@ -1964,6 +1964,10 @@ Decided on 31 December 2026, in the morning, passed on by vb-advisor. [Built](ha
 - **`--continue` also looks at the log of the original run,** and refuses if that has a contradiction about one of the rules, like a start (Q475, 31 December 2026).
 - **Every start looks at the logs of all optimizations of this run** (Q483, 31 December 2026). If one has a contradiction about a rule of the run, the start marks the rule there and refuses. So a wrong rule is not used if the program was killed before it marked the original run. `--continue` looks at its own log and at that of the original run.
 - **If a start cannot read one of these logs, it refuses and names the file** (Q484, 31 December 2026). It says that nobody knows whether a rule is contradicted. So a damaged log blocks new optimizations from the same run until somebody repairs or moves it.
+- **The start can search again for a rule that is refused now** (Q569, option a, 1 January 2027, passed on by vb-advisor). Not built yet. The reason is `value_sli.2` of `stage4-lanai`, which [cannot hold every address](#details-of-proofs) (Q420).
+  - An option of the start names the rule. It works only for this rule, and only if the prover of the run was another version and today's prover refuses the rule. For every other rule that is not proved again, the start stops as before.
+  - The start searches for the pattern of this rule without an LLM. The new rule is proved like every other one. Its origin is the search of this optimization, such as `search:stage4-lanai/first`.
+  - The log of the optimization has the old rule, the reason and the new rule. The result says openly that one rule was replaced. The files of the run stay as they are.
 
 ### The message board
 
