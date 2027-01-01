@@ -258,6 +258,55 @@ fn a_breakdown_names_the_budget_that_stopped_the_run_and_the_larger_one() {
     );
 }
 
+/// Q607: the rules of a later part are not those of an agent, and the time before it is not work.
+#[test]
+fn better_rules_of_a_later_part_are_counted_separately() {
+    let test = Test::new("breakdown_better", 2);
+    let all = [submit("add"), submit("and"), finished("done")];
+    test.step(FIRST, 0, &all.concat());
+    test.start().unwrap();
+    let log = test.log();
+    let number = parse(log.as_bytes()).unwrap().len();
+    let time = |log: &str| {
+        let text = of(log).unwrap();
+        let line = text
+            .lines()
+            .find(|line| line.starts_with("- Without the time between"));
+        line.unwrap().to_owned()
+    };
+    let new = "select better\n  (add $a $b)\n  ADD rd=$dst ra=$b rb=$a";
+    let better = json!({ "better_rules": {
+        "part": "again", "search": "found", "search_log": "", "proof_seconds": 1.0,
+        "question_seconds": 1.0, "prover": search::Versions::current(),
+        "replaced": [{
+            "old_name": "add", "old": "", "old_line": 1, "new_name": "better", "new": new,
+            "costs": "",
+        }],
+        "never_used": ["`any`: it is never used"], "stack_pointer": [], "proofs": [],
+    } });
+    let change = json!({ "changed": {
+        "call": number, "removed": ["add"], "added": [new], "places": ["add"],
+    } });
+    let mut whole = log.clone();
+    for (index, event) in [better, change, json!("finished")].into_iter().enumerate() {
+        let (number, milliseconds) = (number + index, 1_000_000_000_u64);
+        let line = json!({ "number": number, "milliseconds": milliseconds, "event": event });
+        whole += &format!("{line}\n");
+    }
+    let text = of(&whole).unwrap();
+    has(
+        &text,
+        &[
+            "Together they added 2 rules, and 1 are left at the end",
+            "its part again replaced 1 rules with better ones of the search found, and 1 of these",
+            "- Rules that the compiler never used any more afterwards: 1\n  - `any`",
+            "Times that it was continued: 0.",
+        ],
+    );
+    assert_eq!(row(&text, "`add`")[3], "covered");
+    assert_eq!(time(&whole), time(&log));
+}
+
 #[test]
 fn a_damaged_log_gives_no_breakdown() {
     let test = Test::new("breakdown_damaged", 1);
