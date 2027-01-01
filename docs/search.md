@@ -32,7 +32,7 @@ An operand of an instruction can be:
 
 - a register of the pattern, also the same one twice, or in another order
 - a register that never changes, such as RISC-V's `x0`
-- a fixed number: every value of an operand with up to 5 bits, and otherwise numbers that are one group of ones or its inverse
+- a fixed number: every value of an operand with up to 5 bits, and otherwise all from -31 to 31, because they can be distances or sizes ([decided](decisions.md#the-search-inside-a-run) on 30 December 2026), and numbers that are one group of ones or its inverse. So Lanai's `sext8` is found, which shifts by 24 and then by -24
 - a number from a constant `c` of the pattern: `c`, `-c`, `~c`, `c + 1`, `c - 1`, `32 - c`, the lowest five bits of `c` or `-c`, or the upper part of `c`. `c + 1` is also tried with the condition `c != -1`, and `c - 1` with `c != 0`, because an unsigned comparison is wrong there. For the upper part, the rule gets the condition that all lower bits are 0, or that all are 1.
 - the address of a symbol, or a word near the code
 - a register for a second result that nobody uses, such as the lower half of a long product
@@ -142,11 +142,12 @@ The second instruction can use the results of the first one, and the flags that 
 
 The search looks at most 30 minutes for the pairs of one shape, which is a kind of pattern with a number of registers and constants (`SHAPE_LIMIT`). All repeated searches of a shape count together, and so does the time to put its candidates in order. The time for decisions does not count. If the time is over, nothing that this search has found until then counts for the patterns that were still searched, and `vb find-operations` names each of them as not searched for sequences. If it was a repeated search, the rules that the complete searches before it have proved stay, and so do their undecided candidates ([decided](decisions.md#the-search-inside-a-run), Q441 and Q508). The work list then says `found` for an entry with such a rule, `undecided` if there are only undecided candidates, and `not_searched` instead of "nothing fits" if there is neither.
 
-This leaves out a pair only if it is wrong for some input, or for one of these reasons, which do not depend on luck. The result counts or names the last two:
+This leaves out a pair only if it is wrong for some input, or for one of these reasons, which do not depend on luck. The result counts or names the last three:
 
 - **It cannot be better.** Proved rules with one instruction cover all constants that are tried, and none costs as many cycles as the sequence. `least_cycles` in `crates/rules` first leaves out pairs whose forms always cost more, whatever their operands are. Then the real cost of each remaining pair decides.
 - **The second instruction uses nothing from the first one.** Then one instruction does the same alone. The only exception would be two stores that each write a part.
-- **It applies to none of the constants that are tried.** Then no entry with this pattern says that nothing fits.
+- **It applies to none of the constants that are tried, or only to a shift by 0.** LLVM leaves out such a shift, and nearly every instruction can do it. Then no entry with this pattern says that nothing fits.
+- **The pattern has no defined result for any tried input to which it applies.** Each constant is first tried with one set of registers, so a pair for a single constant can have only one input. An example on toymin is a store of 16 bits that applies only to the constant 0: the address for this constant is odd, and such a store has no defined behavior. The pair is right, but nothing was compared. Then no entry with this pattern says that nothing fits either ([decided](decisions.md#the-search-inside-a-run), Q476).
 - **An instruction cannot run in the trial.** Then no entry says that nothing fits.
 
 ### The log
@@ -158,6 +159,8 @@ This leaves out a pair only if it is wrong for some input, or for one of these r
 - when the last decision for a shape has ended: the number of candidates, the time for pairs and for decisions, how many questions the solver got, how many are undecided, and whether the time limit stopped the search for pairs
 - after that, a line for each pattern with undecided candidates, with their number. So their names are not lost if the search is aborted later.
 - when a shape is searched again, because its best candidates were not enough
+
+For two instructions, the number of candidates counts all pairs that agree with a pattern for every input, also those that are refused or cost too much. `Work::candidates` adds those with one instruction.
 
 For two instructions, each shape is decided before the next one is searched, and the patterns of one shape are decided at the same time. So the time for decisions is added up over all processors.
 
@@ -203,9 +206,50 @@ Measured on 30 December 2026 in a release build, with 60 seconds for each proof.
 | toyflags | 53 s | 1.0 GB | 11 | 258 | 144 | 0 |
 | RV32IM | 89 s | 1.0 GB | 15 | 409 | 190 | 0 |
 | toymixed | 161 s | 1.0 GB | 18 | 527 | 242 | 0 |
-| Lanai | 268 s | 2.3 GB | 50 | 341 | 380 | 0 |
-| OpenRISC | 532 s | 1.0 GB | 12 | 168 | 213 | 8 |
+| Lanai | 268 s | 2.3 GB | 50 | 456 | 379 | 0 |
+| OpenRISC | 532 s | 1.0 GB | 12 | 270 | 213 | 8 |
 | ARM, [on a server, in a debug build](#sequences-of-two) | 2,835 s | 0.8 GB | 2,105 | 454 | 301 | 389 |
+
+**The numbers from -31 to 31** came after this, on 31 December 2026. The numbers of rules for Lanai and OpenRISC are from after it, and the times in the table from before. Both versions ran once, one after the other in one job on a server, in a release build:
+
+| ISA | Before | After | Difference |
+|---|---|---|---|
+| toyshort | 52 s | 52 s | 0% |
+| toymin | 74 s | 76 s | 3% |
+| toyflags | 79 s | 86 s | 9% |
+| RV32IM | 147 s | 165 s | 12% |
+| toymixed | 208 s | 196 s | -6% |
+| Lanai | 383 s | 391 s | 2% |
+| OpenRISC | 584 s | 598 s | 3% |
+| ARM, two runs each on 1 January 2027 | 2,879 and 2,924 s | 3,030 and 2,945 s | 5% and 1% |
+
+On ARM, both versions find the same 2,858 rules. One run of the new version proved one more for `mul` by a constant, because how far these proofs come in their time depends on the computer. ARM's row in the table above is from before this change. Besides Lanai's `sext8`, the new rules are for one instruction. Nearly all are for one constant, such as `mul` by 1024 as a shift by 10. The rules of RV32IM and the toy ISAs did not change, except for one constant that the solver chooses for toymixed's `fshl`. The new version alone gave both of these constants, in two runs on different computers.
+
+**What the new rules for one constant cost on Lanai** ([Q477](decisions.md#the-search-inside-a-run)). Measured on 1 January 2027 on a server where 22 to 119 threads were running, with the 766 rules of `rules/lanai/stage4-lanai`, and with the 113 new ones for one constant added. All in one job, three times each and in alternating order. Times are medians of processor time in seconds, with the smallest and largest. Tool and LLVM were release builds.
+
+| | 766 rules | 879 rules |
+|---|---|---|
+| `vb generate`, without proofs | 14.3 (13.3 to 16.1) | 12.3 (11.8 to 18.3) |
+| `vb work-list` | 25.5 (21.7 to 27.5) | 26.9 (24.5 to 27.3) |
+| Building Lanai's part of `llc` and Clang again | 191.6 (190.5 to 192.0) | 178.7 (175.4 to 184.4) |
+| Lanai's library for code generation | 1,979,280 bytes | 2,029,384 bytes (2.5% more) |
+
+- **The times show no cost.** The ranges of `vb generate` and `vb work-list` overlap. The build took 190.5 to 192.0 s without the new rules, and only 175.4 to 184.4 s with them. That is probably chance: the server was shared with other programs, and nothing explains why more rules would make the build faster.
+- Proving the 113 rules again took 70 seconds in one call, and all are right.
+- **On Lanai, 111 of the 113 rules have no effect.** The work list says it: LLVM never makes `clmul` (22), and for `mul`, `mulhu`, `mulhs` and `divu` (89) no rule covers any registers. Only those for `geu` and `gtu` can be used. So this does not show what such rules cost where they are used.
+
+**The same on OpenRISC,** where more of them can be used. The search finds 110 new rules for one constant there, and no longer finds 8 for `clmul`. 66 of the 110 can be used, 22 each for `mul`, `divu` and `mulhu`. `rules/or1k/stage4-or1k` already has 36 of them, among them all for `mulhu`. So it gets 74 new ones, and 44 of these can be used. Measured in the same way on the same day, with 38 to 128 running threads:
+
+| | 432 rules, none of the 110 | 468 rules, `stage4-or1k` | 534 rules, all 110 |
+|---|---|---|---|
+| `vb generate`, without proofs | 3.6 (3.0 to 4.1) | 2.6 (2.4 to 3.8) | 3.6 (2.9 to 4.4) |
+| `vb work-list` | 3.3 (2.4 to 3.7) | 2.6 (2.6 to 2.9) | 3.9 (3.4 to 4.1) |
+| Building OpenRISC's part of `llc` and Clang again | 202.1 (190.1 to 208.6) | 205.8 (187.5 to 208.6) | 188.8 (186.6 to 205.6) |
+| OpenRISC's library for code generation | 1,830,736 bytes | 1,851,088 bytes | 1,870,080 bytes |
+
+- **The library gets 1.0% larger** than with the rules of `stage4-or1k`, and 2.1% larger than without any of the 110.
+- **`vb generate` and the build show no cost,** because the ranges overlap. `vb work-list` took longer with all rules than with those of `stage4-or1k`. But the fewest rules took longer too, so three calls on this busy server do not show whether the rules are the reason.
+- The 74 new rules were proved again, and all are right. Whether programs get faster is not measured.
 
 OpenRISC's undecided ones are all for `mul` by a constant, such as `MULI` with `c - 1` and then `ADD`. They take nearly all of its time. The one of toymin is for a symbol, and its reason is that two relocations with the same operator do different things.
 
@@ -243,22 +287,25 @@ Nothing. A mistake here can miss a rule, or take longer, but cannot make a wrong
 - `cargo test -p source-hash` changes files in several ways and expects another hash.
 - `cargo test -p search`
   - compares the trials with the random tester: for three toy ISAs, the tester must find an example against every candidate that the trials leave out. The only exception is a rule that shifts only by 0.
-  - does the same for about 14,000 random sequences on each of four toy ISAs. If the tester finds nothing, the prover must find the mistake. Rules for constants that are not tried are an exception too. It also checks that the lower bound for the order is never behind the exact order.
+  - does the same for about 14,000 random sequences on each of four toy ISAs. If the tester finds nothing, the prover must find the mistake. Rules for constants that are not tried are an exception too. A sequence that is proved to be right may be missing only if the search names its pattern as not compared, and if the random tester says for every tried input to which it applies that the pattern has no defined result. Another test checks that both conditions are needed. It also checks that the lower bound for the order is never behind the exact order.
   - compares `code.rs` with the evaluator, for random operands of every form
   - checks that the trials keep an instruction that the evaluator cannot run, that a question about the target without an answer is an error, and that the hash covers every crate that the search is built from
   - checks on two ISAs that leaving out pairs early by the cost of their forms leaves out exactly those that cost more
   - checks on Lanai that two wrong sequences that agree by chance are left out, and that a right one for few constants stays. On toymin, it checks the same for three wrong ones without constants, which agree for the first 16 inputs.
   - keeps only 1, 2 or 10 candidates for each of nine patterns on two toy ISAs, and expects the same result as when all are kept. For some of them, the best ones are all wrong or undecided. It also checks that the log names each undecided pattern.
-  - checks that a pattern is named as not compared, also if the same sequence is right for another pattern
+  - checks on toyflags that a right pair for `load16u` stays, although its load has no defined behavior for odd addresses
+  - checks that a pattern is named as not compared, also if the same sequence is right for another pattern, and that only this pattern is named
   - uses up the time for all proofs of a pattern before, during and after the first one, and expects that no new proof starts, that random inputs still find the wrong candidate, and that another pattern has its own time
   - puts a larger pattern into both rounds, and expects that the time of the first one counts in the second
+  - gives the candidates of a pattern in two parts, and expects that a rule that was proved before is not forgotten behind the first part, and that the time for all proofs counts over both
   - gives the search for sequences no time, and expects that it names every pattern that it did not search
 - `cargo test -p cli --test search`
   - reads larger patterns on three toy ISAs, and compares all of them with a list. On ARM, it proves eight of them.
   - checks that similar patterns are one line
   - finds the rotation of OpenRISC, and that Lanai counts ones and zeros, and compares everything else that these two can do for any registers with a list from their manuals
   - checks for all ISAs that the instructions of every hand-written rule with one or two are among the candidates, if the rule is about one operation and not about certain registers. For ARM, sequences are only compared for branches. This takes 2 seconds. For `copy` and for `select` with four registers, the test would take longer than a minute.
-  - finds sequences on OpenRISC, RV32IM, Lanai and toyshort, and OpenRISC's instructions for `and` with 255 and 65535
+  - finds sequences on OpenRISC, RV32IM, Lanai and toyshort, among them Lanai's `sext8`, and OpenRISC's instructions for `and` with 255 and 65535
+  - finds an addition of 24 and of -24 on toymin, which only fixed numbers between the powers of two make possible
   - finds that `sltiu` with `c + 1` compares with "less or equal", but not for `c = -1`
   - checks for every hand-written rule that `least_cycles` is not more than the real cost
   - gives wrong rules, rules without instructions, and no time to the decision

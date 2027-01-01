@@ -238,6 +238,7 @@ The normal compiler always takes [the cheapest way](instruction-selection.md#app
 | `-test-reach=N` | Jumps and branches reach at most N bytes. |
 | `-test-no-offsets` | LLVM hears that no load or store can add a number to its address. The mixes do not use it. |
 | `-test-used-rules=FILE` | Appends the name of each rule that the compiler uses. |
+| `-test-rule-marks` | Writes [a symbol with the rule](harnesses.md#where-the-time-goes) at each instruction that a rule wrote. The code stays the same. |
 
 Five more options are for the [combining rules](instruction-selection.md). `PASS` is `PreLegalizer` or `PostLegalizer`. The mixes use only `-test-combines`, and the errors at the limits. The tests `combining_steps`, `applied_combines` and `real_costs_of_steps` use the others:
 

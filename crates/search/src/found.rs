@@ -57,7 +57,8 @@ pub struct Found {
     /// Instructions for which there can be more constants than the search has looked
     /// at.
     pub left_out: Vec<String>,
-    /// Sequences that apply to none of the constants that are tried.
+    /// Sequences that apply to none of the constants that are tried, only to a shift by 0, or
+    /// only where the pattern has no defined result.
     pub never_applied: usize,
     /// Patterns that were only compared with single instructions, because the time for
     /// sequences was over.
@@ -143,6 +144,8 @@ impl Versions {
 /// computer is, but the time does.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Work {
+    /// For two instructions, all pairs that agree with the pattern for every input, also
+    /// those that are refused or cost too much.
     pub candidates: usize,
     /// Candidates that the solver was asked about.
     pub questions: usize,
@@ -595,7 +598,7 @@ impl Found {
         if self.never_applied > 0 {
             gaps.push(format!(
                 "{} sequences were not compared, because they apply to none of the constants that \
-                 were tried.",
+                 were tried, only to a shift by 0, or only where the pattern has no defined result.",
                 self.never_applied
             ));
         }

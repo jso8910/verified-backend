@@ -158,6 +158,7 @@ void @ID@InstrInfo::insertIndirectBranch(MachineBasicBlock &MBB,
     MachineOperand Address = MachineOperand::CreateMBB(&Target);
     RuleSelector Selector(MBB, MBB.end(), DL);
     Selector.useOnly(ArrayRef(Registers).drop_front());
+    Selector.setOrigin(Origin(Purpose::LongJump));
     Selector.useAfterExpansion(InUse);
     if (!Selector.select(Selector.target(Address, /*IsAddress=*/true),
                          Registers[0])) {

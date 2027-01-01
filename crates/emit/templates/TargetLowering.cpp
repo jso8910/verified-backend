@@ -66,6 +66,7 @@ MachineBasicBlock *@ID@TargetLowering::EmitInstrWithCustomInserter(
   Else->addSuccessor(End);
 
   RuleSelector Selector(*MBB, MBB->end(), MI.getDebugLoc());
+  Selector.setOrigin(Origin::of(MI));
   auto Compared = [&](unsigned Index) {
     const MachineOperand &Operand = MI.getOperand(Index);
     return Operand.isImm() ? Selector.constant(Operand.getImm())

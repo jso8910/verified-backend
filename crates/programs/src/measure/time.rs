@@ -1,7 +1,8 @@
 //! Which marks the cycles of a program belong to.
 //!
-//! A mark is a local symbol `$rule.NAME` at an instruction. The whole instruction belongs to
-//! it, and nothing behind the instruction does. No compiler writes marks yet.
+//! A mark is a local symbol `$rule:NAME` at an instruction. The whole instruction belongs to
+//! it, and nothing behind the instruction does. `NAME` is a [`Mark`]. The generated compiler
+//! writes them with its option `-TRIPLE-test-rule-marks`.
 use std::collections::BTreeMap;
 
 use object::{
@@ -14,20 +15,18 @@ use super::{
     Failure, Measure,
     compare::List,
     list::{self, LEVELS, Rules, built},
+    mark::{Mark, PREFIX},
 };
 use crate::in_parallel;
-
-/// What the names of marks start with. The simulator does not show symbols with a `$`.
-const PREFIX: &str = "$rule.";
 
 /// The cycles of one run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Time {
     /// All of them: those of the marks and those without one.
     pub cycles: u64,
-    /// For each name, the cycles of all instructions with this mark. It is 0 if none of them
-    /// ran.
-    pub marked: BTreeMap<String, u64>,
+    /// For each mark, the cycles of all instructions that have exactly this one. It is 0 if
+    /// none of them ran. So no cycle is here twice.
+    pub marked: BTreeMap<Mark, u64>,
     /// The cycles of the instructions without a mark. Whoever shows shares must show these
     /// too, because otherwise the others look larger than they are.
     pub unmarked: u64,
@@ -44,6 +43,31 @@ pub struct Timed {
 }
 
 impl Time {
+    /// The cycles of the instructions that each rule wrote. With those that have no mark, they
+    /// are all cycles.
+    pub fn rules(&self) -> BTreeMap<&str, u64> {
+        self.sums(|mark| [&*mark.rule])
+    }
+
+    /// The cycles of the instructions that came from each rewrite. They overlap: the cycles are
+    /// also those of a rule, and of each other rewrite that the instruction came from.
+    pub fn rewrites(&self) -> BTreeMap<&str, u64> {
+        self.sums(|mark| mark.rewrites.iter().map(String::as_str))
+    }
+
+    fn sums<'a, N: IntoIterator<Item = &'a str>>(
+        &'a self,
+        names: impl Fn(&'a Mark) -> N,
+    ) -> BTreeMap<&'a str, u64> {
+        let mut sums = BTreeMap::new();
+        for (mark, cycles) in &self.marked {
+            for name in names(mark) {
+                *sums.entry(name).or_default() += cycles;
+            }
+        }
+        sums
+    }
+
     /// `file` is the linked file that `program` was loaded from, and `exit` is from a run of
     /// it with [`Options::records_executed`].
     ///
@@ -62,7 +86,7 @@ impl Time {
         instructions.extend(marks.iter().map(|(address, name)| (*address, Some(name))));
         let mut last_end = 0;
         for (&address, &name) in &instructions {
-            let what = |address, name: Option<&String>| match name {
+            let what = |address, name: Option<&Mark>| match name {
                 Some(name) => format!("the mark {name} at {address:#x}"),
                 None => format!("the instruction at {address:#x}"),
             };
@@ -128,7 +152,7 @@ impl Measure<'_> {
         };
         let wrong = |error| format!("{} at {level}: {error}", program.name);
         // Before the run, which could fail because of the difference.
-        if Loaded::of(&normal).map_err(wrong)? != Loaded::of(&file).map_err(wrong)? {
+        if !loads_the_same(&normal, &file).map_err(wrong)? {
             return Err(wrong("the marks change the program".to_owned()));
         }
         let options = Options {
@@ -140,6 +164,12 @@ impl Measure<'_> {
             Err(failure) => Ok(Err(failure.of(program, level))),
         }
     }
+}
+
+/// Whether two linked files are the same program, apart from what nobody loads, such as
+/// symbols.
+pub fn loads_the_same(one: &[u8], other: &[u8]) -> Result<bool, String> {
+    Ok(Loaded::of(one)? == Loaded::of(other)?)
 }
 
 /// All of a linked file that can change what the program does, except the addresses of
@@ -182,8 +212,8 @@ fn parsed(file: &[u8]) -> Result<ElfFile32<'_>, String> {
     ElfFile32::parse(file).map_err(|error| error.to_string())
 }
 
-/// The name of the mark at each address.
-fn marks(file: &[u8]) -> Result<BTreeMap<u32, String>, String> {
+/// The mark at each address of a linked program.
+pub fn marks(file: &[u8]) -> Result<BTreeMap<u32, Mark>, String> {
     let elf = parsed(file)?;
     let mut marks = BTreeMap::new();
     for symbol in elf.symbols() {
@@ -197,7 +227,7 @@ fn marks(file: &[u8]) -> Result<BTreeMap<u32, String>, String> {
         if section.is_none_or(|section| section.kind() != SectionKind::Text) {
             return Err(format!("the mark {name} at {address:#x} is not in code"));
         }
-        if let Some(other) = marks.insert(address, name.to_owned()) {
+        if let Some(other) = marks.insert(address, name.parse()?) {
             return Err(format!(
                 "the marks {other} and {name} are both at {address:#x}"
             ));

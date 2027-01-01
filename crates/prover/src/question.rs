@@ -1331,6 +1331,43 @@ mod tests {
         }
     }
 
+    /// An example has only what its part of the claim needs. All else is 0, with the width
+    /// that the question has given to it.
+    #[test]
+    fn what_an_example_lacks_is_0() {
+        let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let text = "rewrite right\n  (sub $a #c)\n  (add $a #(-c))";
+        let rule = RuleSet::parse(&model, text).unwrap().rules.remove(0);
+        let (semantics, help) = (Semantics::new(&model), Help::default());
+        let mut question = Question::new(&model, &semantics, &rule, &help)
+            .ok()
+            .unwrap();
+        // The constant is the first one.
+        let widths = [32, 4, 8].map(|width| (width, question.unknown(width)));
+        let example = Example {
+            memory: [(0x100, 0xab)].into(),
+            ..Default::default()
+        };
+        let filled = Filled {
+            question: &question,
+            sequences: &[&question.before],
+            example: &example,
+        };
+        for (width, unknown) in widths {
+            let Expr::ReadRegister { register, .. } = unknown else {
+                panic!("{unknown:?}");
+            };
+            let order = machine.data_endianness;
+            let selector = evaluate_with_endianness(&register, &example, order).unwrap();
+            let value = filled.read_register(selector);
+            assert_eq!(value, Ok(BitWord::new(0, width)));
+            assert_eq!(filled.register_width(selector), Ok(width));
+        }
+        assert_eq!(filled.read_byte(0x100), Ok(0xab));
+        assert_eq!(filled.read_byte(0x101), Ok(0));
+    }
+
     /// The reader refuses it already, so only a mistake there can cause this.
     #[test]
     fn a_step_in_between_has_the_width_of_the_value() {
@@ -1411,6 +1448,8 @@ mod tests {
                     assert!(!is_wrong && crate::is_contradiction(&error), "{error}");
                     assert!(error.contains("The example: "), "{error}");
                     assert!(error.contains(r#"constants: {"c": 5}"#), "{error}");
+                    // Every one is 0, and the text says so.
+                    assert!(error.contains("registers: {}"), "{error}");
                 }
                 _ => panic!("{text}: there must be an example"),
             }

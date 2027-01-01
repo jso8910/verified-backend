@@ -1,7 +1,8 @@
-//! Which marks the cycles belong to. The marks are written here, because no compiler does it yet.
+//! Which marks the cycles belong to. The marks are written here, so this needs no compiler. Those
+//! of the generated compiler are tested in crates/cli/tests/mc/marks.rs.
 use std::collections::{BTreeMap, HashMap};
 
-use programs::measure::{Time, Timed};
+use programs::measure::{Mark, Purpose, Time, Timed};
 use sim::{Exit, Simulator};
 use toy_isas::{asm::Toy, toymixed};
 
@@ -50,7 +51,7 @@ fn with_symbols(mut file: Vec<u8>, symbols: &[(u32, u16, &str)]) -> Vec<u8> {
 fn marked(file: Vec<u8>, marks: &[(u32, &str)]) -> Vec<u8> {
     let names: Vec<_> = marks
         .iter()
-        .map(|(_, name)| format!("$rule.{name}"))
+        .map(|(_, name)| format!("$rule:{name}"))
         .collect();
     let symbols = marks.iter().zip(&names);
     let symbols: Vec<_> = symbols
@@ -91,7 +92,10 @@ fn time_of(file: &[u8], options: Options) -> Result<Time, String> {
 }
 
 fn time(marks: &[(&str, u64)], unmarked: u64) -> Time {
-    let marked: BTreeMap<_, _> = marks.iter().map(|(n, c)| ((*n).to_owned(), *c)).collect();
+    let marked: BTreeMap<_, _> = marks
+        .iter()
+        .map(|(n, c)| (n.parse().unwrap(), *c))
+        .collect();
     Time {
         cycles: marked.values().sum::<u64>() + unmarked,
         marked,
@@ -122,8 +126,64 @@ fn each_mark_gets_the_cycles_of_its_instructions() {
 
     assert_eq!(time_of(&squares(), recording()), Ok(time(&[], 23)));
     // Other symbols are no marks.
-    let other = with_symbols(squares(), &[(CODE, TEXT, "$x"), (CODE, TEXT, "rule.a")]);
+    let other = with_symbols(squares(), &[(CODE, TEXT, "$x"), (CODE, TEXT, "rule:a")]);
     assert_eq!(time_of(&other, recording()), Ok(time(&[], 23)));
+}
+
+#[test]
+fn a_mark_has_a_rule_purposes_and_rewrites() {
+    let mark: Mark = "add:spill$twice$outer:copy$twice".parse().unwrap();
+    assert_eq!(mark.rule, "add");
+    assert_eq!(
+        Vec::from_iter(&mark.purposes),
+        [&Purpose::Copy, &Purpose::Spill]
+    );
+    assert_eq!(Vec::from_iter(&mark.rewrites), ["outer", "twice"]);
+    for text in [
+        "add",
+        "add:copy:tied_copy:spill:saved_register:stack_pointer:long_jump$a$b",
+    ] {
+        assert_eq!(text.parse::<Mark>().unwrap().to_string(), text);
+    }
+    // Names can have dots, and can end like a purpose.
+    let dotted: Mark = "add.copy:spill$mul.2.copy".parse().unwrap();
+    assert_eq!(dotted.rule, "add.copy");
+    assert_eq!(Vec::from_iter(&dotted.purposes), [&Purpose::Spill]);
+    assert_eq!(Vec::from_iter(&dotted.rewrites), ["mul.2.copy"]);
+    assert_eq!(dotted.to_string(), "add.copy:spill$mul.2.copy");
+    for (text, error) in [
+        ("", "the mark \"\" has an empty name"),
+        ("$a", "the mark \"$a\" has an empty name"),
+        ("add$", "the mark \"add$\" has an empty name"),
+        ("add:$a", "the mark add:$a has an unknown part"),
+        ("add:spil", "the mark add:spil has an unknown part"),
+    ] {
+        assert_eq!(text.parse::<Mark>().unwrap_err(), error);
+    }
+}
+
+/// Also if it is there twice, and with another one around it.
+#[test]
+fn a_rewrite_gets_the_cycles_of_an_instruction_once() {
+    let marks = [
+        (0, "constant$inner"),
+        (4, "add:copy"),
+        (8, "mul$inner$outer$inner"),
+        (12, "add"),
+        (16, "constant$never"),
+    ];
+    let mut file = marked(squares(), &marks);
+    // `bnez` goes to the next instruction, so everything runs once.
+    put(&mut file, CODE_IN_FILE + 12, &[0x0002_9263]);
+    let found = time_of(&file, recording()).unwrap();
+    let sums = [("add", 1 + 3), ("constant", 1 + 1), ("mul", 3)];
+    assert_eq!(found.rules(), BTreeMap::from(sums));
+    assert_eq!(
+        found.rules().values().sum::<u64>() + found.unmarked,
+        found.cycles
+    );
+    let sums = [("inner", 1 + 3), ("never", 1), ("outer", 3)];
+    assert_eq!(found.rewrites(), BTreeMap::from(sums));
 }
 
 #[test]
@@ -151,6 +211,7 @@ fn wrong_marks_are_errors() {
             vec![(0x9000, "a")],
             "the mark a at 0x19000: no instruction starts there",
         ),
+        (vec![(4, "a:b")], "the mark a:b has an unknown part"),
     ] {
         assert_eq!(error(&marked(squares(), &marks)), expected);
     }
@@ -158,7 +219,7 @@ fn wrong_marks_are_errors() {
     for (address, section) in [(0x11000, DATA_SECTION), (CODE, 0)] {
         let mut file = squares();
         put(&mut file, 0x2000, &[0x0000_0013]);
-        let file = with_symbols(file, &[(address, section, "$rule.a")]);
+        let file = with_symbols(file, &[(address, section, "$rule:a")]);
         assert_eq!(
             error(&file),
             format!("the mark a at {address:#x} is not in code")
