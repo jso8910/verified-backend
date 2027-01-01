@@ -5228,8 +5228,11 @@ mod tests {
             name: "new".into(),
         };
         let asked = |answer: &str| {
+            // So that each answer makes a line of the same length.
+            let milliseconds = if answer == "wrong" { 10 } else { 1 };
             let proof = json!({
-                "rule": "add", "text": ADD, "answer": answer, "milliseconds": 1, "tested": "",
+                "rule": "add", "text": ADD, "answer": answer, "milliseconds": milliseconds,
+                "tested": "",
             });
             Event::ProvedAgain(serde_json::from_value(json!({ "proofs": [proof] })).unwrap())
         };
@@ -5247,7 +5250,11 @@ mod tests {
             assert!(told.problems.is_empty(), "{:?}", told.problems);
             assert!(told.answers.is_some());
             if is_changed {
+                let log = runs.join("run").join(log::FILE);
+                let old = fs::read(&log).unwrap();
                 write_log(&runs.join("run"), of_run("wrong"));
+                // Only its bytes say that it is another one.
+                assert_eq!(fs::read(&log).unwrap().len(), old.len());
             }
             let fresh = place.answers_of_run(model, None).unwrap();
             let known = place.answers_of_run(model, told.answers).unwrap();
