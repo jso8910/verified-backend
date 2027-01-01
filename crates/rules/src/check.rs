@@ -516,11 +516,8 @@ fn check_steps(
                 continue;
             }
             let role = model.abi.registers.get(*register);
-            let is_free = role.is_some_and(|role| match role.preservation {
-                Preservation::Caller => true,
-                Preservation::Callee => register.width == 1,
-                Preservation::Reserved => false,
-            });
+            // Flags too: nothing that we generate saves one at the start of a function.
+            let is_free = role.is_some_and(|role| role.preservation == Preservation::Caller);
             if Some(*register) == rule.into {
                 has_result = true;
             } else if Some(*register) == return_address {

@@ -1262,6 +1262,14 @@ fn registers_that_the_abi_protects() {
             Preservation::Reserved,
             "`CMP`: it changes `flag_c`",
         ),
+        // Q626: nothing restores a flag at the end of a function.
+        (
+            toyshort(),
+            "CMP rs=$a rb=$a\n MOV rd=$dst rs=$a",
+            "flag_c",
+            Preservation::Callee,
+            "`CMP`: it changes `flag_c`",
+        ),
         (
             toyshort_with_implicit_r3(),
             "SETLR rs=$a\n MOV rd=$dst rs=$a",
