@@ -850,7 +850,7 @@ Once by hand, on 31 December 2026, with a real compiler for trials on RV32IM: `c
 
 ##### Where the time goes
 
-**State: only the counting is built, and nothing uses it.** No compiler writes the marks yet, so it was tested only with invented programs. What a rule-writing LLM will see is [partly decided](decisions.md#harnesses-for-the-llm) (Q428 to Q432), and [partly open](questions.md) (Q582 to Q587).
+**State: only the counting is built, and nothing uses it.** No compiler writes the marks yet, so it was tested only with invented programs. What a rule-writing LLM will see is [decided](decisions.md#harnesses-for-the-llm) (Q428 to Q432 and Q582 to Q587), and not built.
 
 **What it does.** `Measure::times` in `crates/programs/src/measure/time.rs` runs the programs of a list at `-O2`, the level that decides about speed. For each one, it gives the cycles of each mark, the cycles without a mark, and all cycles. These are raw numbers without shares or means. A mark is a local symbol `$rule.NAME` at an instruction, and counts for this one instruction. If none of its instructions ran, it has 0 cycles.
 
@@ -1540,7 +1540,7 @@ The comparison with Clang waits for the correction of the slow checks, because i
 
 **What went wrong in the harness:**
 
-- **Two checks took 73 and 200 minutes,** both for the same agent, each with 16 rules for constants. Nearly everything else waited, so 4.5 of the 5 hours are these two checks. The time goes into one question of [the work list](work-list.md). See [Q579 and Q580](questions.md).
+- **Two checks took 73 and 200 minutes,** both for the same agent, each with 16 rules for constants. Nearly everything else waited, so 4.5 of the 5 hours are these two checks. The time goes into one question of [the work list](work-list.md). [A limit and a faster calculation](decisions.md#more-details-of-the-optimization-harness) follow (Q579, Q580).
 - Without these two, the waits were shorter than in the third run, but still up to 9 minutes for a submission. Accepting a change makes all others be measured again.
 - `vb` needed up to 11.4 GB of memory. The cause is not measured.
 - Agents guessed the names of sample programs seven times, and the orchestrator asked for more than eight agents in a round. The errors helped them.
@@ -1568,16 +1568,16 @@ On 1 January 2027, 7:06 to 10:15, as [the designer ordered](progress.md#the-seco
 | The start, with `SEL` | 1.30 | 1.06 | 1.32 | 1.05 |
 | The end, with `SEL` | 1.30 | 1.06 | 1.32 | 1.05 |
 
-So this one choice is worth about 4% of the cycles, and the whole run brought 0.19%. [Q591](questions.md) asks whether the tool should know this difference. Other causes that were tried are not it: no other group of rules makes a visible difference, and the long rules for special operations such as rotations cost about 1% on Lanai and nothing on RV32IM and OpenRISC.
+So this one choice is worth about 4% of the cycles, and the whole run brought 0.19%. [The order of rules](decisions.md#rules-that-change-less) will take this into account (Q591). Other causes that were tried are not it: no other group of rules makes a visible difference, and the long rules for special operations such as rotations cost about 1% on Lanai and nothing on RV32IM and OpenRISC.
 
 **Why the run brought so little:**
 
-- **Two areas worked on multiplications by constants, which cannot have an effect here.** Lanai has no instruction that multiplies. Without a rule for `mul` of any two registers, each multiplication becomes a call of a library function before rules are chosen ([Q592](questions.md)). Three of the 13 submissions and 21% of the tokens went into this. The tool accepted the rules, and nothing told the agents.
-- **The check of the carry flag stopped two good ideas:** loads that add two registers, and some selects ([Q589](questions.md)).
+- **Two areas worked on multiplications by constants, which cannot have an effect here.** Lanai has no instruction that multiplies. Without a rule for `mul` of any two registers, each multiplication becomes a call of a library function before rules are chosen. [The tool will warn about this](decisions.md#details-of-the-pass-for-combine-rules) (Q592). Three of the 13 submissions and 21% of the tokens went into this. The tool accepted the rules, and nothing told the agents.
+- **The check of the carry flag stopped two good ideas:** loads that add two registers, and some selects. [A better check](decisions.md#what-llvm-asks-about-the-processor) is built (Q589).
 - **Agents called areas finished although useful rules were missing.** A rotation by a constant takes 8 instructions, and 3 are enough. A load from a far address takes 3, and 2 are enough. Both new rules are proved, outside of the run.
 - **The orchestrator started only two of eight possible agents in the second round,** and then ended the run. Several agents also saved tokens, because they took the "$1.2" that Claude Code shows them for their own budget. It is that of the whole run.
 
-**The stop:** one submission stood in a search for rewrites that lead back to each other from 7:08 on, and everything waited. The coordinator stopped the run at 10:00 and continued it with [a limit for checks](questions.md) (Q579). The agent gave up before the limit was reached, so no result depends on it.
+**The stop:** one submission stood in a search for rewrites that lead back to each other from 7:08 on, and everything waited. The coordinator stopped the run at 10:00 and continued it with [a limit for checks](decisions.md#more-details-of-the-optimization-harness) (Q579). The agent gave up before the limit was reached, so no result depends on it.
 
 ## Experiment: areas or a message board
 

@@ -97,7 +97,7 @@ The most important rules in short. Each link has the designer's own words.
 | [Independent check of the specifications](decisions.md#independent-checks-of-the-isa-specifications) | For Lanai before the first full run on it | RV32IM and ARM are merged, [isa-spec #18](https://github.com/jso8910/isa-spec/pull/18). For Lanai, the programs from Google's backend work, [#34](https://github.com/jso8910/verified-backend/pull/34) is merged. Another model compared the other 154 forms with the manual, and found no new mistake. **Done.** |
 | [The fact about division](decisions.md#a-fact-about-division), [#35](https://github.com/jso8910/verified-backend/pull/35), and then [whole numbers after a timeout](decisions.md#proof-timeouts-) | Any time. The search (B3) profits from it | **Both are merged,** [#49](https://github.com/jso8910/verified-backend/pull/49). `remu` and `rems` are proved. The harness does not log the method yet (Q215) |
 | [A faster simulator](decisions.md#order-of-the-work-and-long-tests): measure, then propose | Before B6 | Measured, and tried on the branch `sim-trial`. Decided. Part A is [merged](https://github.com/jso8910/verified-backend/pull/42), and so is [part B](https://github.com/jso8910/verified-backend/pull/124) |
-| [Calculating constants again](decisions.md#undefined-values) instead of storing them on the stack: measure with a small trial, then tell the designer | Any time | The trial is done (1 January 2027), and [Q588](questions.md) asks what is built. In the functions of `tests/c` on RV32IM, our code has 7,783 saves and reloads of registers, and Clang's 3,968 |
+| [Calculating constants again](decisions.md#undefined-values) instead of storing them on the stack: measure with a small trial, then tell the designer | Any time | The trial is done (1 January 2027), and a second one follows (Q588). In the functions of `tests/c` on RV32IM, our code has 7,783 saves and reloads of registers, and Clang's 3,968 |
 | [Empty inline assembly](decisions.md#empty-inline-assembly) | Any time | Not started |
 | [Calculations with vectors](decisions.md#calculations-with-vectors) | Any time after 10 | Not started |
 | 13. [Large structures](decisions.md#large-structures-passed-by-value), and [calls with very many arguments](decisions.md#calls-with-very-many-arguments) | After 10, may be after the first full run | The first part is built, [#56](https://github.com/jso8910/verified-backend/pull/56), and waits for its review |
@@ -169,17 +169,10 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-- [Q579 and Q580](questions.md): slow checks, as in the second run on ARM. The correction waits for Q580, and a time limit for each check for Q579. Q578 is withdrawn.
-- [Q591](questions.md): a rule that overwrites an operand, worth about 4% on Lanai. [Q592](questions.md): a warning for rules without an effect.
-- [Q589](questions.md): which operands the better check of flags holds for, and one exception in a test. Its merge waits. [Q590](questions.md): a time limit for the checks of "it is never used". Its merge waits.
-- [Q582 to Q587](questions.md): which share of the cycles each rule and each pattern takes. Two later pieces wait, and one function of the first (Q587).
-- [Q588](questions.md): calculate cheap constants again? The small trial is done: up to 2.6% fewer cycles at `-O2` and up to 6.4% fewer bytes at `-Os`, but no variant is best on all ISAs. A second small trial waits, and it should come before the runs whose results count.
-- [Q581](questions.md): cycles in the answers of `compile`, in both harnesses or only in one. That part of the work waits, and runs whose results count need it.
-- [Q571](questions.md): one half sentence in an explanation for agents. Nothing waits for it.
-- [Q572](questions.md): a contradiction about the rule that replaces a refused one. Nothing waits for it.
-- [Q573 to Q577](questions.md): how an optimization writes its final rules. The building of this part waits for them, and no run does.
+- [Q589, second part](questions.md): may a test allow one exact kind of undefined value? The merge of the better check of flags waits.
+- **Not a design question, asked in the chat on 1 January 2027, 9:24:** may the agent that corrects the slow checks add two comparison tests to `work_list.rs` in its own working copy, and build and run the tests of `rules`? The permission check refused this. The correction of Q580 waits for the answer.
 
-Q402 to Q532 and Q534 to Q570 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q593.
+Q402 to Q532, Q534 to Q577 and Q579 to Q592 are answered, except for the second part of Q589, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q593.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
@@ -1037,6 +1030,13 @@ The designer's own message (31 December 2026, 23:43):
 >
 > While I am away, Q550 a holds for these two runs. This does not include the hidden half, the unseen ISA, larger budgets or any other run.
 
+### The new search on Lanai and ARM
+
+1 January 2027, about 11:00, in the coordinator's chat:
+
+> You may run the new search for Q591 on Lanai and ARM once each, without an LLM,
+> after the change of the order is reviewed and merged. Every new rule must be proved.
+
 ## 4. Decisions
 
 In the order in which the designer made them, since this work began:
@@ -1363,6 +1363,14 @@ In the order in which the designer made them, since this work began:
 - 31 December 2026, recorded at 23:42, passed on by vb-advisor ("all good." to "Are the changed prompts for the second ARM run OK, including small wording changes from the review as long as the meaning stays the same?"): [the prompts for the second run on ARM](decisions.md#more-details-of-the-optimization-harness). This does not start the run.
 - 1 January 2027, recorded at 0:21, passed on by vb-advisor ("569 is good." to "Should I tell vb-build to go with that for Lanai?"): Q569 a, [the start searches again for one rule](decisions.md#starting-and-continuing-an-optimization)
 - 1 January 2027, recorded at 0:42, passed on by vb-advisor ("yes" to "Should I tell vb-build to go with a, so the old 'proved' no longer counts for exactly this rule and the old log stays unchanged?"): Q570 a, [the replaced rule](decisions.md#starting-and-continuing-an-optimization)
+- 1 January 2027, recorded at 11:05, passed on by vb-advisor ("all sounds good" to "Should I tell vb-build to go with the recommendations for Q571 to Q577 and Q579 to Q592, including the new search for Lanai and ARM and the small trial with multiplications?"). The second part of Q589 had not been shown, so it is open:
+  - Q571 a, Q579 a, Q580 a, Q581 a and Q590 b: [more details of the optimization harness](decisions.md#more-details-of-the-optimization-harness)
+  - Q572 a and Q573 to Q577 a: [starting, continuing and the final rules](decisions.md#starting-and-continuing-an-optimization)
+  - Q582 to Q585 a, Q586 yes to all four, Q587 a: [where the time goes](decisions.md#harnesses-for-the-llm)
+  - Q588 1a, 2a and 3 yes: [constants again, a second trial](decisions.md#undefined-values)
+  - Q589, first part, a: [the better check of flags](decisions.md#what-llvm-asks-about-the-processor)
+  - Q591 a for both parts: [a rule that overwrites an operand is worse](decisions.md#rules-that-change-less)
+  - Q592 a, and a small trial of c, only as a measurement: [rules for library calls](decisions.md#details-of-the-pass-for-combine-rules)
 
 ## 5. Merged pull requests
 
