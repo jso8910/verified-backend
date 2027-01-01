@@ -100,7 +100,7 @@ Not described:
 
 ### Values that an instruction leaves unknown
 
-Nothing we have says clearly whether some of Lanai's instructions change the flags when their condition is false. So `isa-spec` describes the value as [known only under a condition](https://github.com/jso8910/isa-spec/blob/main/docs/evaluator.md#unknown-values) ([decision](decisions.md#what-the-manuals-leave-open)). This is another case than an [undefined one](#sequences-of-instructions): everything else that the instruction does is known, so a rule can use it, but must be right for every value of the flag.
+Nothing we have says clearly whether some of Lanai's instructions change the flags when their condition is false. So `isa-spec` describes the value as [known only under a condition](https://github.com/jso8910/isa-spec/blob/main/docs/evaluator.md#unknown-values) ([decision](decisions.md#an-unknown-value-and-a-load-that-is-thrown-away)). This is another case than an [undefined one](#sequences-of-instructions): everything else that the instruction does is known, so a rule can use it, but must be right for every value of the flag.
 
 - **In a sequence**, each execution gives the register a new value of its own, about which nothing is known. It is the same for everything that reads it afterwards. `Sequence::unknown_writes` lists these values, so that a counterexample can show and repeat them.
 - **The register counts as written**, whether the value is known or not, because the old one is gone. So LLVM hears that the instruction overwrites it.
