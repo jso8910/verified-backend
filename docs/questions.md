@@ -6,7 +6,7 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-The next question is Q581.
+The next question is Q590.
 
 **Q579: does one check get a time limit?** **The run on Lanai has stood still since 7:08 on 1 January because of this.** One agent submitted three rewrites that split a multiplication by a constant again and again. The search for rewrites that lead back to each other did about 9 steps per second in a measurement on the server, and its limit is 1,000,000 steps: about 30 hours, for the first of several questions. The run uses no tokens meanwhile, and nothing is lost.
 
@@ -97,6 +97,11 @@ Lanai used the hand-written rules, and the others those of stage 4. On the four 
 
 - a) (recommended) Only instructions that do at least one operation of the rewrite's result, and the copies they need. Here these are the shift and the addition. If one instruction does such an operation and the load together, it counts too.
 - b) Everything that is written inside, so the load counts too. This is simpler. But a rewrite at the top of a large expression then gets nearly all of its cycles, also those that would be there without it.
+
+**Q589: does the better check of flags also hold for conditions that are always or never true?** Only the merge of [Q559 c](decisions.md#what-llvm-asks-about-the-processor) waits for this, and no run. Q559 was about loads and stores on Lanai: some of their operators read the carry flag, and the check learns which ones do. Its author found on 1 January 2027, with a test, that the same is true for Lanai's conditional instructions, for example `SEL`: with the conditions `t` (always) and `f` (never), their description reads no flag. Of the eight ISAs, only Lanai has such names. ARM's "always" is not among the names of its conditions.
+
+- a) (recommended) Yes, the same rule for every operand that has names: if the description reads no flag with this name, the instruction needs no earlier one that sets it. Nothing is special for one ISA, and every rule still needs its proof. The prover gives a flag that nothing has set any value, so a rule that depends on it cannot be proved.
+- b) Only for the operators of loads and stores. This needs a special case in the check, and refuses a few right rules that are hardly useful.
 
 **Q571: may one half sentence that the designer has not seen stay in an explanation for agents?** Nothing waits for this any more: both ordered runs use it, because [what Claude may do while the designer cannot be reached](decisions.md#small-details-that-the-coordinator-may-settle) (Q550 a, points 2 and 3) covers it. The designer decides afterwards. If they decide otherwise, the results of the runs say so.
 
