@@ -6,7 +6,7 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-The next question is Q638.
+The next question is Q640.
 
 ## Q637: may a rule with several instructions count as a replacement?
 
@@ -22,3 +22,29 @@ The next question is Q638.
 
 **What waits:** only this change. The nine runs keep their version in any case, so all nine have the same mistake.
 
+## Q638: which version of the compiler measures the nine runs on the hidden half?
+
+All nine runs use commit `6b259f66`. Main has changed since then, and [constants that are calculated again](decisions.md#undefined-values) will soon change the generated compiler too. [The command for the hidden half](decisions.md#test-programs) measures with the version that it is built from.
+
+- **a (recommended): the version of the nine runs.** I make a branch from `6b259f66` with only this command added. Then the hidden half sees the same compiler that the agents worked with and that the numbers of the visible half come from. The proofs of the runs should still be valid.
+- **b: main at that time.** Then the numbers fit the compiler of the next runs better, but not the numbers of the visible half. All ten sets of rules must be proved again first. If main's prover refuses one rule, the command stops before it measures anything.
+
+**Checked** (by the reviewer of the command): its change can be applied to `6b259f66`, and the templates of the compiler, the simulator and LLVM are the same there. Not checked yet: that it compiles there and accepts the proofs. Both can be tried without a hidden program.
+
+**What waits:** only this measurement, which comes after the ninth run and the designer's own message.
+
+## Q639: what if something goes wrong while the hidden half is measured?
+
+The measurement is allowed once. The review found cases that no decision covers.
+
+1. **An error with one run that has nothing to do with a program,** for example if its compiler cannot be built. Today the command then stops, and the means of all runs before it are lost.
+   - **a (recommended):** this run gets no means and a note, and the others go on. Nothing about single programs is shown, as in Q630.
+   - **b:** it stops as today.
+2. **The computer stops a program,** for example because compiling took more than 120 seconds on a busy computer. Today this counts as a failed program, so the run gets no means. If it happens with the 650 start rules, no run gets any.
+   - **a (recommended):** the same set is measured again, at most twice. If it still happens, the command says only that the computer stopped something. This never repeats a wrong result, or a program that does not end in the simulator.
+   - **b:** it stays as it is.
+3. **A second start.** Today only the word `once` is needed, and nothing stops a second start.
+   - **a (recommended):** if the log in git already has a line for this ISA, the command refuses. Another word allows it, and only after your own message.
+   - **b:** only the order counts, as today.
+
+**What waits:** the merge of the command, which should be ready before the ninth run ends.

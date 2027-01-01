@@ -173,9 +173,9 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-[Q637](questions.md#q637-may-a-rule-with-several-instructions-count-as-a-replacement) is open: the tool refuses to replace a rule by one with several instructions if no program notices it. [The one measurement of the nine runs on the hidden half](decisions.md#test-programs) waits for the designer's own message after the ninth run.
+[Q637](questions.md#q637-may-a-rule-with-several-instructions-count-as-a-replacement) is open: the tool refuses to replace a rule by one with several instructions if no program notices it. [Q638](questions.md#q638-which-version-of-the-compiler-measures-the-nine-runs-on-the-hidden-half) and [Q639](questions.md#q639-what-if-something-goes-wrong-while-the-hidden-half-is-measured) are open too, about the command that measures the nine runs on the hidden half: its version of the compiler, errors, and a second start. [The one measurement of the nine runs on the hidden half](decisions.md#test-programs) waits for the designer's own message after the ninth run.
 
-Q402 to Q532, Q534 to Q577 and Q579 to Q636 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q638.
+Q402 to Q532, Q534 to Q577 and Q579 to Q636 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q640.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
