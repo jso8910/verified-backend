@@ -942,7 +942,8 @@ mod tests {
         let answer = compared_on(model, &any, combine);
         assert_eq!(answer.costs, Costs::Worthwhile);
 
-        let rules = [&dearer, "\n", &new, "\n", ESTIMATED].concat();
+        // With a rule for any registers, because LLVM replaces `mul` without one.
+        let rules = [&dearer, "\n", &new, "\n", &any].concat();
         let rules = RuleSet::parse(model, &rules).unwrap();
         let warnings = WorkList::new(model, &rules).unwrap().warnings;
         // They have a search of their own, which says nothing at its limit.
