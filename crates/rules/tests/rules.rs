@@ -2326,7 +2326,6 @@ fn check_operands(model: &TargetModel) -> usize {
     count
 }
 
-/// The names in `cond: one of eq (0), ne (1)`, with their numbers.
 /// Whether a rule cannot use this value for an operand. All other errors come from the
 /// rest of the rule. `texts` has the shown operands of each form.
 fn refused(
