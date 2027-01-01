@@ -6,7 +6,7 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-The next question is Q604.
+The next question is Q607.
 
 **Q599 to Q603: how are Haiku 5.5, Sonnet 5.6 and Opus 5.6 compared in the optimization harness?** You approved [a proposal](decisions.md#runs-of-the-optimization-harness) for this on RV32IM. The recommended plan is nine runs, three for each model, all from the 650 rules of stage 4. It would cost about 110 dollars at API prices, which is about 4% of the week until 3 January, 18:00. The limits allow at most 220 dollars, or 8.4% of the week. Reading the logs costs more on top: perhaps half a percent to one percent of the week for each run, which is a guess. **No run starts without your own message in the coordinator's chat.**
 
@@ -57,3 +57,31 @@ The next question is Q604.
 **Source:** the tokens are counted in the log of [the first run on RV32IM](harnesses.md#the-first-real-run-rv32im). The prices are from Anthropic's page on 1 January. The share of the week compares the local logs (810 dollars since 31 December, 9:00) with the 31% that Claude Code shows. Nearly all of this was Opus, so it is not checked whether Haiku and Sonnet count in the same way.
 
 **Waits:** only these runs. They could start on 2 January if the answers are there by then.
+
+**Q604 to Q606: three gaps when another optimization finds a rule contradicted.** A contradiction means that the prover said both "proved" and "wrong" about the same rule. So there is a mistake in our tool, and the rule must not be used. The review of the final rules (#169) found these gaps in [your decision about it](decisions.md#more-details-of-the-optimization-harness) (Q594). No run until now had a contradiction.
+
+**Q604: does an optimization look at the other logs once more after it has written its final rules?** It looks before it writes. If another optimization finds a contradiction in this short moment, the files still say "proved".
+
+- a) Yes. If there is a contradiction now, the rule is marked as wrong in the files, and the command refuses.
+- b) No, the gap stays and is documented.
+
+**Recommended:** a. Whoever finds a contradiction writes it to its log first, and then marks it in the files that exist. So one of the two always sees the other. It costs little time, because only logs are read.
+
+**Q605: what does `--continue` do if another optimization has found a contradiction about a rule that this one has accepted?** Today it says nothing. The agents can use the whole budget, and only the final rules are refused.
+
+- a) It refuses at once, before any agent works.
+- b) It warns you and goes on. Somebody must then remove the rule before the final rules can be written.
+- c) Nothing changes, and the gap is documented.
+
+**Recommended:** a. A new optimization already refuses if a rule of its run is contradicted (Q483), and a contradiction in its own log ends an optimization for good (Q355). The reviewer recommends b, because the work can still be saved if the rule is removed. But the results would then come from a tool with a known mistake.
+
+**Q606: when are two rules the same rule?** Today only the name of the rule does not count. If the same rule calls a value `$other` instead of `$a`, a contradiction about it is not noticed.
+
+- a) Names of values do not count either, everywhere where contradictions are compared. This is a small strict change of its own, and not urgent.
+- b) It stays as it is, and the gap is documented.
+
+**Recommended:** a. Both are the same rule for the prover. Until then, the second rule has its own proof, so this gap alone does not make a wrong rule count as proved.
+
+**Source:** the reviewer tried the cases of Q605 and Q606 with small tests on `toymin`. The gap of Q604 comes from reading the code, and nobody has seen it happen.
+
+**Waits:** nothing. #169 is merged with these gaps documented. The changes come afterwards, together and with a strict review.
