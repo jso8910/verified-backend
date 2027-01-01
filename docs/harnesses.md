@@ -569,6 +569,8 @@ Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-o
 
 - The work list at the start and at `--continue` has no limit, and neither has one rule in `list_rules`.
 - A given-up calculation needs a processor and memory until the program ends.
+- One agent can stop the whole run with four slow submissions, also with the same rules under other names, because those count as another change.
+- Ctrl-C waits for a check that is going on, at most for its limit. After `--continue`, this also holds for the second Ctrl-C while the queue checks a submission.
 - A submission that was proved already is refused too if other rules change and its new check takes too long.
 
 **How to test.** `cargo test -p harness --lib -- too_long calculations` holds a calculation as long as it needs. `cargo test -p cli --bin vb never_end` does it with the scripted client and rules whose check really does not end: a log without a limit, Ctrl-C, four calculations at once, and the final report.
