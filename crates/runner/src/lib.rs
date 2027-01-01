@@ -1231,6 +1231,69 @@ mod tests {
         });
     }
 
+    /// The runner asks for Ctrl-C before each line that it reads. So it waits with at most one
+    /// of them while this test holds the number of signals, until all lines are printed.
+    #[test]
+    fn a_second_ctrl_c_loses_no_printed_tokens() {
+        let usage = |output| json!({"input_tokens": 100, "output_tokens": output});
+        let event = |event| json!({"type": "stream_event", "event": event});
+        let start = json!({"id": "a", "usage": usage(1)});
+        let begun = json!({
+            "type": "system", "subtype": "init", "session_id": "s", "model": "a-model",
+            "claude_code_version": "1", "tools": ["mcp__vb__work_list"],
+            "mcp_servers": [{"name": "vb", "status": "connected"}],
+        });
+        let lines = [
+            event(json!({"type": "message_start", "message": start})),
+            event(json!({"type": "message_delta", "usage": {"output_tokens": 10}})),
+        ];
+        let lines = lines.map(|line| format!("echo '{line}'\n")).concat();
+        let wait_until = |is_true: &dyn Fn() -> bool| {
+            let start = std::time::Instant::now();
+            while !is_true() {
+                assert!(start.elapsed() < LONG);
+                thread::sleep(Duration::from_millis(10));
+            }
+        };
+        with_job("second_ctrl_c", |job| {
+            let run = new_run(job);
+            let steps = job.logs.join("steps");
+            fs::create_dir_all(&steps).unwrap();
+            let script =
+                format!("echo '{begun}'\nwait_for go\n{lines}touch \"$steps/printed\"\nhang\n");
+            fs::write(steps.join("default.sh"), script).unwrap();
+            let settings = Settings {
+                program: concat!(env!("CARGO_MANIFEST_DIR"), "/tests/claude.sh").into(),
+                budget: 1e6,
+                entry_limit: 1e6,
+                ..job.settings.clone()
+            };
+            let mut interrupts = Interrupts::default();
+            interrupts.received = Some(Mutex::new((pipe().unwrap().0, 0)));
+            let files = Files::new(&job.logs.join(job.name).canonicalize().unwrap()).unwrap();
+            let entry = run.work_list().unwrap().entries[0].name.clone();
+            let result = serve(&run, |server| {
+                let budget = settings.budget;
+                let swarm = Swarm::new(&run, server, &settings, budget, &interrupts, &files);
+                let swarm = swarm.unwrap();
+                thread::scope(|scope| {
+                    let work = scope.spawn(|| swarm.work(&[entry]));
+                    let is_session =
+                        |event: &RunnerEvent| matches!(event, RunnerEvent::Session { .. });
+                    wait_until(&|| run.runner_events().unwrap().iter().any(is_session));
+                    let mut received = interrupts.received.as_ref().unwrap().lock().unwrap();
+                    fs::write(steps.join("go"), "").unwrap();
+                    wait_until(&|| steps.join("printed").exists());
+                    received.1 = 2;
+                    drop(received);
+                    work.join().unwrap()
+                })
+            });
+            assert_eq!(result.unwrap(), Err(Stop::Interrupted));
+            assert_eq!(spent(&run, &settings.weights), Ok(110.0));
+        });
+    }
+
     #[test]
     fn two_ctrl_c_signals_are_counted_before_a_worker_polls() {
         let _turn = take_turns();

@@ -1210,7 +1210,7 @@ fn a_hidden_program_is_a_name_like_any_other() {
         (
             "a",
             "list_rules",
-            json!({ "pattern": "(add _ _)", "others": true }),
+            json!({ "pattern": "(add _ _)", "others": true, "after": "add" }),
         ),
         (
             "a",
@@ -1252,7 +1252,11 @@ fn a_hidden_program_is_a_name_like_any_other() {
             "report_problem",
             json!({ "kind": "general", "text": "x" }),
         ),
-        ("o", "list_rules", json!({ "pattern": "(add _ _)" })),
+        (
+            "o",
+            "list_rules",
+            json!({ "pattern": "(add _ _)", "after": "add" }),
+        ),
         ("o", "read_notes", json!({ "agent": "a", "name": "idea" })),
         (
             "o",

@@ -331,6 +331,7 @@ When the budget is used up, the runner prints a report. It also proves the rules
 - **An error that every agent would have** stops the run. Examples are a login error, a different version or model, no usage left, a tool that is not ours, an unreachable server, or tokens that cannot be counted.
 - **After a budget stop, only a raise in the log lets agents go on,** also if the last count is lower than the estimate that stopped them. The same holds for the final report, if it used up the whole budget (`reserve_used`).
 - **The state is in [the log](#the-state-of-a-run).** A killed runner continues with the same groups, sessions, notes and token counts. The last estimate for a cut-off answer stays in the count unless the final result corrects it.
+- **What a stopped agent has already printed counts.** If its process is killed, whatever the reason, the runner first refuses its calls, and then reads the lines that are left, for at most 5 seconds. They only count, but an error in them that concerns every agent still stops the run. If the exact output of an answer never came, a line could not be read, or the time ran out, the log says that the count may be too low (`count_uncertain`), and why. It names at most ten lines, and how many more there were. Then [the estimate](decisions.md#the-runner) counts, and nothing is added. What the LLM has used without printing it is not known.
 - **Estimates go into the log about once a second,** and before a stop and at the end of a process. The budget counts each part of an answer at once, in memory. So a runner that is killed can lose the estimates of about the last second, and what an agent wrote that the runner had not read yet. Exact numbers go into the log at once.
 
 The log also has every message of Claude Code, except partial ones and the results of tools. **Nothing from it goes into git before somebody has looked at it.** It has the names of the environment variables that agents get, but not their values.
@@ -745,7 +746,7 @@ All but the first are inside of `optimization`. An accepted submission has the l
 The orchestrator has:
 
 - `overview` shows all areas, open questions, submissions with their results, reports of agents, and the used share of the budget without the reserve. Each submission has the names of its new rules. With an agent and a number, it shows everything about one submission.
-- `list_rules` and `read_notes` show the rules and notes of everybody.
+- `list_rules` and `read_notes` show the rules and notes of everybody. One answer of `list_rules` has at most 30,000 characters (`listed_characters`), here and for the agents of areas. If that is not enough, the answer says how many rules follow. It recommends a narrower `pattern` first, because a complete list can fill a conversation, and then names the rule that shows the next ones as `after` ([Q561](decisions.md#more-details-of-the-optimization-harness)). A single rule that is longer comes alone.
 - `start_agent` makes an area and wants an agent for it. It refuses a limit above the normal one, more agents in a round than the settings allow, and lists that do not fit together.
 - `wait_for_news` waits for a question, the end of an agent, an accepted change or a report of an agent. It returns at once if no agent works.
 - `change_areas` changes lists, and `decide` answers a question with one of two choices. No agent gets the reason.
@@ -1343,7 +1344,7 @@ Where hand-written rules exist, the lengths are nearly always the same. On OpenR
 | Lanai, one rule replaced | 70 | 1.047 | 1.050 | 0.999 |
 
 - **No program gave a wrong result,** also not GCC's tests, the C tests and the libraries for small devices. At `-Os`, the means are nearly the same. Three tests of the tool failed, because they are written for the hand-written rules: `opposite_branches` on RV32IM, and `checks_before_operations` and `selection` on Lanai.
-- **On Lanai, programs do not link with the rules of the run.** So one rule was replaced by the hand-written one for this table. The search chose `SLI` for the address of a symbol, and this instruction only reaches the lowest 2 MB. The memory of our test programs is above that. The rule was proved, because the proof assumed that an address fits, and the linker reports an error otherwise. So no program is wrong, but the compiler cannot be used with this memory. Since then, [a rule for an address must work for every 32-bit address](decisions.md#details-of-proofs) (Q420), so the prover refuses this one. The hand-written rules use two instructions, which reach every address, and LLVM's own backend for Lanai does the same in its usual setting. The run is not repeated: a new search without an LLM replaces this one rule.
+- **On Lanai, programs do not link with the rules of the run.** So one rule was replaced by the hand-written one for this table. The search chose `SLI` for the address of a symbol, and this instruction only reaches the lowest 2 MB. The memory of our test programs is above that. The rule was proved, because the proof assumed that an address fits, and the linker reports an error otherwise. So no program is wrong, but the compiler cannot be used with this memory. Since then, [a rule for an address must work for every 32-bit address](decisions.md#details-of-proofs) (Q420), so the prover refuses this one. The hand-written rules use two instructions, which reach every address, and LLVM's own backend for Lanai does the same in its usual setting. The run is not repeated. A new search without an LLM (31 December 2026) found two additions instead, `ADD_RI_HI` and `ADD_RI_LO`, which reach every address. With this rule, all 766 rules are proved again. Not tested yet: a compiler with it, and whether its programs link.
 
 **What this does not show:**
 
@@ -1423,6 +1424,50 @@ On 31 December 2026, 12:39 to 12:52, as [the designer ordered](progress.md#the-p
 - **The last note of the orchestrator has a wrong claim:** it guesses that a rule set gave much gain that was slower and not accepted. The final report did not repeat this.
 - **The final report took 22% of all tokens.** The answers of `overview` are long, and the conversation was condensed once. The report is careful and mostly right, but mixes up which rules were in which submission.
 - **Slow steps:** two rules without a proof hold a submission for 2 minutes, and `accept` takes up to 38 seconds.
+
+### The first real run: RV32IM
+
+On 31 December 2026, 18:17 to 19:07, as [the designer ordered](progress.md#the-first-real-runs-of-the-optimization-harness), once. Haiku 5.5 with medium effort, three rounds, at most four agents at once. It started with the 650 rules of [stage 4](#three-real-isas) and ended with 920. The coordinator went through the log: every submission, every accepted or refused change, every error and all decisions of the orchestrator, but not every thought of each agent.
+
+| Means over the groups of the visible half | Cycles `-O2` | Bytes `-Os` | Cycles `-Os` | Bytes `-O2` |
+|---|---|---|---|---|
+| The end, compared with the start | -1.9% | -1.9% | -1.9% | -2.2% |
+| Start, divided by Clang | 1.13 | 1.18 | 1.12 | 1.19 |
+| End, divided by Clang | 1.11 | 1.16 | 1.10 | 1.16 |
+
+The comparison with Clang has 34 programs in 21 groups. The benchmark is [only partly representative](decisions.md#test-programs), and good for small loops. The agents saw the results of these programs, so only the hidden half can show how much of the gain is general.
+
+- **No proved rule gave a wrong program:** not in the run, and not in GCC's complete tests with the final rules afterwards. All 5,677 programs that compile give the right result, in the simulator and in QEMU. One program that needs 128-bit floating point (`pr44942` at `-O0`) fails with another message than the one in our list. An older compiler with hand-written rules has the same message, so the list is out of date.
+- **Accepted:** 21 submissions with 271 new rules, of which one replaced an old rule. The most useful ones were `select` with a zero (0.9% fewer cycles) and rotations with bit fields (0.7%). The largest gain of one program was 27% fewer cycles, in SHA-256.
+- **Not accepted:** 5 submissions were refused and 7 had no gain. Division by a constant as a multiplication would be worth much, because a division costs 38 cycles, but the solver did not finish these proofs in 60 seconds.
+- **Cost:** 6.6 million weighted tokens of 12 million, so about 66 cents, with 43 agents in 48 minutes.
+
+**What went wrong in the harness:**
+
+- **Nobody wrote the final report.** One answer of `list_rules` had 106,000 characters for 611 of the 920 rules. Eight agents for the report asked for it one after the other, and each conversation became too long. This used up the 1 million tokens of the reserve. The list now has [a shorter limit](decisions.md#more-details-of-the-optimization-harness). The accepted rules are not affected. Three agents for areas lost their conversations the same way.
+- **Each accepted change makes all waiting submissions be measured again.** One submission needed three calls of `accept` in seven minutes.
+- **The orchestrator chose areas by the costs of instructions,** because no tool shows how often the programs use a rule. Two of its areas ended without a submission.
+- It asked for more than the eight agents of a round seven times, and agents often guessed names of sample programs. The errors helped them.
+
+### The second real run: OpenRISC
+
+On 31 December 2026, 19:47 to 20:45, as [the designer ordered](progress.md#the-first-real-runs-of-the-optimization-harness), once, with the same model and settings. It started with the 468 rules of [stage 4](#three-real-isas) and ended with 623. The coordinator went through the log in the same way as for RV32IM.
+
+| Means over the groups of the visible half | Cycles `-O2` | Bytes `-Os` | Cycles `-Os` | Bytes `-O2` |
+|---|---|---|---|---|
+| The end, compared with the start | -0.65% | -0.63% | -0.68% | -0.58% |
+| Start, divided by GCC | 0.99 | 1.22 | 0.91 | 1.27 |
+| End, divided by GCC | 0.99 | 1.22 | 0.90 | 1.27 |
+
+The comparison with GCC has 32 programs in 21 groups. The same limits hold as for RV32IM: the agents saw the results of these programs, and the benchmark is [only partly representative](decisions.md#test-programs).
+
+- **No proved rule gave a wrong program:** not in the run, and not in GCC's complete tests with the final rules afterwards. All 5,797 programs that compile give the right result, in the simulator and in QEMU.
+- **Accepted:** 15 of 34 submissions, with 155 new rules. None replaced an old one. The most useful one adds the result of an unsigned comparison through the carry flag (0.4% fewer cycles). Several others change no benchmark program, and were accepted because each rule is cheaper than what it replaces.
+- **Not accepted:** the rest was refused, not proved or had no gain. The solver again did not finish the proofs for division by a constant, and for the upper half of a product, which this ISA has no instruction for. The third round brought nothing.
+- **Cost:** 5.4 million weighted tokens of 12 million, so about 54 cents, with 31 agents. Nine conversations became too long, and the next agent went on with a note each time. In all nine, answers about rules or submissions were the largest part.
+- **The final report was written,** by the second agent that tried. It suggests one owner for everything about division by constants, and more time for its proofs.
+
+**What went wrong in the harness:** no mistake that makes the next run useless. The orchestrator again asked for more agents than a round has (three times), and agents guessed names of sample programs (six times). The errors helped them. An area is opened without knowing whether programs use it, so some had no result: nobody sees yet how often a program uses a rule.
 
 ## Experiment: areas or a message board
 
