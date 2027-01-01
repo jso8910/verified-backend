@@ -31,6 +31,38 @@ The next question is Q581.
 - a) (recommended) Both harnesses show cycles, with one tool and one text. Submissions of an optimization are judged by cycles too.
 - b) Only the selection harness. Then there are two descriptions and two forms of the answer.
 
+**Q582 to Q586: how do agents see where the time goes?** Two later pieces of [the answers about where the time goes](decisions.md#harnesses-for-the-llm) (Q283, Q428 to Q432) wait for this. Q583 and Q584 block most of the second piece, and Q585 blocks the third. The first piece, marks in the compiler behind a hidden option, needs no answer and has started. No run waits. The facts come from a planner that read the code. Nothing was tried in a compiler yet.
+
+**Q582: the second number of a `combine` rule.** Q431 gives a rewrite a second number: the cycles of what came from it. A `combine` rule also changes the program, but before instructions are chosen, so its number is harder to get.
+
+- a) (recommended) First, the answer says "not known" for these rules. The third piece adds the number.
+- b) The first piece already does it. LLVM's own later rules can blur it then.
+- c) Never.
+
+**Q583: when are the shares measured?** All programs and the library must be compiled once more, and running them takes about 1.7 times as long as normally (measured in the review of the part that counts cycles). Measuring one submission took 10 to 19 seconds in the last runs (medians), with most programs stored. For this, nothing is stored, so it takes longer. How long is not measured.
+
+- a) (recommended) In the background after each accepted change, and only while no submission waits. Until then, agents see the old numbers and how many accepted changes are newer. No submission gets slower, and no agent waits.
+- b) At the first question after a change. That agent waits.
+- c) Once in each round.
+
+**Q584: where do agents see the shares?**
+
+- a) (recommended) In a new tool, with the largest share first, and as a field in `list_rules`.
+- b) Only in `list_rules`. It has the order of the rule file, and at most 10,000 characters in each answer.
+- c) Only in `overview`. But only the orchestrator has it, and Q283 wants the answers for agents too.
+
+**Q585: with which form of the program is a pattern compared?**
+
+- a) (recommended) With the form just before instructions are chosen. If LLVM or a `combine` rule has replaced the pattern before that, its share is 0%, and the answer says that this can be the reason.
+- b) With the form before these changes. It is closer to the C code, but the cycles can hardly be assigned to it.
+
+**Q586: four details.** I recommend yes for all of them.
+
+1. A rule "occurs in a group" if at least one of its instructions ran there.
+2. A pattern can have at most 4 levels. This is how deep the compiler looks for a rule. Areas allow only 2.
+3. An agent may also ask about patterns outside its own area, because it sees the shares of all rules anyway (Q432).
+4. The line for copies, spills and the stack pointer also has the registers that a function saves at its start, copies because an instruction needs the same register twice, and the code of long jumps.
+
 **Q571: may one half sentence that the designer has not seen stay in an explanation for agents?** Nothing waits for this any more: both ordered runs use it, because [what Claude may do while the designer cannot be reached](decisions.md#small-details-that-the-coordinator-may-settle) (Q550 a, points 2 and 3) covers it. The designer decides afterwards. If they decide otherwise, the results of the runs say so.
 
 - `find_instructions` explains the signs in its answers. The approved text says: "An effect that begins with `if c:` happens only if `c` is not 0. Otherwise, its register keeps its value, or nothing is stored." Now, "unless the effect says what happens otherwise" follows.
