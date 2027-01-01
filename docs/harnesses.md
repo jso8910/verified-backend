@@ -1725,9 +1725,11 @@ Changes against the start, as means over the groups of the visible half:
 | Run | Cycles `-O2` | Bytes `-Os` | Cycles `-Os` | Bytes `-O2` | Accepted | Rules at the end | Weighted tokens | Cost | Minutes |
 |---|---|---|---|---|---|---|---|---|---|
 | Haiku 1 | -1.71% | -1.44% | -1.69% | -1.31% | 11 of 21 | 763 | 2.68 million | $0.27 | 18 |
+| Sonnet 1 | -5.78% | -4.49% | -5.04% | -4.81% | 55 of 118 | 1,017 | 5.67 million | $11.35 | 62 |
 
 - **No proved rule gave a wrong program so far.** After each run, GCC's complete tests run with its final rules, in the simulator and in QEMU. One known program, `pr44942` at `-O0`, still has [another message than our list](#the-first-real-run-rv32im).
 - **Haiku 1:** two submissions brought nearly everything, `select` with a zero in one arm and rotations by a constant. The orchestrator ended the run after two of three rounds, with 78% of the budget left.
+- **Sonnet 1:** much of the gain comes from removing rules. Without `eq_select`, `ltu_select` and `lts_select`, which choose between two values with five or six instructions and no branch, programs need 3.8% fewer cycles at `-O2`. These rules are from stage 4, and no proof can show that they make programs slower. Haiku 1 and [the first real run](#the-first-real-run-rv32im) kept them. The orchestrator ended the run after two of three rounds, with 53% of the budget left, because the second round had brought much less.
 
 ## Experiment: areas or a message board
 
