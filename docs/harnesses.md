@@ -1424,6 +1424,30 @@ On 31 December 2026, 12:39 to 12:52, as [the designer ordered](progress.md#the-p
 - **The final report took 22% of all tokens.** The answers of `overview` are long, and the conversation was condensed once. The report is careful and mostly right, but mixes up which rules were in which submission.
 - **Slow steps:** two rules without a proof hold a submission for 2 minutes, and `accept` takes up to 38 seconds.
 
+### The first real run: RV32IM
+
+On 31 December 2026, 18:17 to 19:07, as [the designer ordered](progress.md#the-first-real-runs-of-the-optimization-harness), once. Haiku 5.5 with medium effort, three rounds, at most four agents at once. It started with the 650 rules of [stage 4](#three-real-isas) and ended with 920. The coordinator went through the log: every submission, every accepted or refused change, every error and all decisions of the orchestrator, but not every thought of each agent.
+
+| Means over the groups of the visible half | Cycles `-O2` | Bytes `-Os` | Cycles `-Os` | Bytes `-O2` |
+|---|---|---|---|---|
+| The end, compared with the start | -1.9% | -1.9% | -1.9% | -2.2% |
+| Start, divided by Clang | 1.13 | 1.18 | 1.12 | 1.19 |
+| End, divided by Clang | 1.11 | 1.16 | 1.10 | 1.16 |
+
+The comparison with Clang has 34 programs in 21 groups. The benchmark is [only partly representative](decisions.md#test-programs), and good for small loops. The agents saw the results of these programs, so only the hidden half can show how much of the gain is general.
+
+- **No proved rule gave a wrong program:** not in the run, and not in GCC's complete tests with the final rules afterwards. All 5,677 programs that compile give the right result, in the simulator and in QEMU. One program that needs 128-bit floating point (`pr44942` at `-O0`) fails with another message than the one in our list. An older compiler with hand-written rules has the same message, so the list is out of date.
+- **Accepted:** 21 submissions with 271 new rules, of which one replaced an old rule. The most useful ones were `select` with a zero (0.9% fewer cycles) and rotations with bit fields (0.7%). The largest gain of one program was 27% fewer cycles, in SHA-256.
+- **Not accepted:** 5 submissions were refused and 7 had no gain. Division by a constant as a multiplication would be worth much, because a division costs 38 cycles, but the solver did not finish these proofs in 60 seconds.
+- **Cost:** 6.6 million weighted tokens of 12 million, so about 66 cents, with 43 agents in 48 minutes.
+
+**What went wrong in the harness:**
+
+- **Nobody wrote the final report.** One answer of `list_rules` had 106,000 characters for all rules. Eight agents for the report asked for it one after the other, and each conversation became too long. This used up the 1 million tokens of the reserve. The accepted rules are not affected. Three agents for areas lost their conversations the same way.
+- **Each accepted change makes all waiting submissions be measured again.** One submission needed three calls of `accept` in seven minutes.
+- **The orchestrator chose areas by the costs of instructions,** because no tool shows how often the programs use a rule. Two of its areas ended without a submission.
+- It asked for more than the eight agents of a round seven times, and agents often guessed names of sample programs. The errors helped them.
+
 ## Experiment: areas or a message board
 
 Which one finds better rules is a question of its own, and worth a section if this project becomes a paper or an article. It is not clear in advance: a board spreads good ideas, but all agents may follow the first one, and separate agents may find more different ones.

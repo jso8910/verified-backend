@@ -6,6 +6,30 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-The next question is Q559.
+The next question is Q561.
 
-No question is open.
+Both questions are about [the answers that the generator gives LLVM about the processor](decisions.md#what-llvm-asks-about-the-processor). **Only the merge of this part waits for them,** and the steps of LLVM that are built after it. The ordered runs do not wait.
+
+With all answers and LLVM's pass LoopTermFold, compared with today (rules of stage 4, means over the groups of the visible half, measured by the writer on `469d98bb`, and the coordinator has compared the numbers with the files of results):
+
+| | Cycles `-O2` | Bytes `-Os` | Cycles `-Os` | Bytes `-O2` |
+|---|---|---|---|---|
+| RV32IM | -1.0% | -0.3% | -1.5% | -0.5% |
+| OpenRISC | -1.0% | +0.4% | -1.5% | -0.2% |
+| ARM | -0.4% | -0.1% | -0.6% | -0.2% |
+| Lanai | +0.2% | +0.1% | +0.1% | +0.1% |
+
+**Q559: Does a load count that adds two registers, if the rule check does not let a rule use it?** On Lanai, LLVM chooses such addresses, and then each needs one more instruction. The writer tried a rule for one of these loads, and the check refused it: some operators of this instruction read the carry flag, and the check does not see that addition does not. [Q556](decisions.md#what-llvm-asks-about-the-processor) says that the answers come from the ISA description, and accepted this risk before anybody knew the numbers.
+
+- a) Yes, as now. Lanai gets 0.2% slower than today.
+- b) No: an instruction whose description reads a flag for any of its operators does not count. This still comes from the ISA description, and not from the rules. Of the eight ISAs, only Lanai's answer changes. Lanai then needs 0.3% fewer cycles than today at `-O2` and 0.8% fewer at `-Os`, with 0.3% more bytes at `-Os` and 0.4% fewer at `-O2`.
+- c) Teach the rule check that the operator decides whether a flag is read, so that rules can use these loads. This changes what the check accepts, is larger, and is not measured.
+
+Recommendation: b now, and c later as its own strict piece. After c, b is not needed any more.
+
+**Q560: Does "fewer instructions first" stay for all ISAs (Q555), although two things are slightly worse?** You wanted to hear this before the merge. With Q559 a, Lanai needs 0.1% more cycles than with LLVM's default order (registers first). With Q559 b, nobody has compared the two orders yet. Programs for OpenRISC have 0.4% more bytes at `-Os` than today (with LLVM's order, they would have less than 0.1% more). On RV32IM, OpenRISC and ARM, this order saves 0.5%, 0.6% and 0.1% of the cycles at `-O2`.
+
+- a) Yes, for all ISAs.
+- b) Yes at `-O2`, and LLVM's own order at `-Os`, where size matters more. Not measured, and RV32IM would lose 1.0% of its cycles and 0.2% of its bytes at `-Os`.
+
+Recommendation: a.
