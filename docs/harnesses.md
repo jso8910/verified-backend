@@ -92,7 +92,8 @@ Built, in `crates/harness`. `Run` in `run.rs` answers the calls of all agents, f
 | `refused` | A call is over a limit. The error that the agent gets, the [reason](#reasons-for-refusals) and the name of the limit, but not its text. |
 | `searched` | [The search](#the-search-runs-first) is complete, and its result is saved. With a hash of the saved file, its versions, limit, numbers and time. The time is missing if the program was killed right after it had saved the result. |
 | `search_checked` | The rules of the search are proved again. With [the proofs](#times-and-methods-are-only-in-the-log), the rules that are left out, with the reasons, and the state of each entry with the others. Older logs have no states. |
-| `changed` | The rules change: the names of the removed rules, and the texts of the new ones. With the line of the call, or of `searched`. |
+| `changed` | The rules change: the names of the removed rules, and the texts of the new ones. With the line of the call, of `searched` or of `better_rules`. In the last case, also the old rule whose place each new one gets. |
+| `better_rules` | The run had ended, and takes [better rules of a new search](#better-rules-for-a-finished-run) as a later part. |
 | `needed_rules` | Just before a change: the warnings that a rule is never used that no tool shows, because an entry needs the rule, as described below. It replaces the last such line. Older logs have none, and then all warnings are shown. |
 | `answered` | The agent gets this answer. The line also has what the agent does not see: the time of the call, [the proofs](#times-and-methods-are-only-in-the-log), and the [reasons](#reasons-for-refusals) if the call was refused. |
 | `proved_again` | All rules are proved again before `ending`. With [the proofs](#times-and-methods-are-only-in-the-log). |
@@ -179,7 +180,7 @@ A rule is named by its name and a number, which is the line of the call that add
 `ISA.proofs` beside the rules is [a file with stored proofs](prover.md#stored-proofs), as `vb prove` writes it. So `vb generate` accepts the folder of a finished run without an option. If required entries are missing, it names them and stops.
 
 - **Nothing is proved only for this file.** The answers come from the proofs that let the rules in. A rule without an answer about the stack pointer gets `sp-unknown`.
-- **The origin of a rule comes from the log.** The number of a rule is the line that brought it in: `searched` makes it `search:RUN`, and a call of an agent makes it `llm:RUN`. So the origin is still right after a stop, and if an agent submits a rule of the search again. `vb prove` keeps the origins. Only a rule that somebody changed becomes `hand-written`.
+- **The origin of a rule comes from the log.** The number of a rule is the line that brought it in: `searched` makes it `search:RUN`, [`better_rules`](#better-rules-for-a-finished-run) makes it `search:RUN/PART`, and a call of an agent makes it `llm:RUN`. So the origin is still right after a stop, and if an agent submits a rule of the search again. `vb prove` keeps the origins. Only a rule that somebody changed becomes `hand-written`.
 - **Rules and proofs are always from the same moment,** because [the files are replaced as a whole](#the-runner). A later proof can have another answer, for example with another version of the tool. So the log names the new files before they replace the old ones, also at the end of a run. The files of a finished run stay as they are, unless [two answers contradict each other](#the-state-of-a-run).
 - **`vb generate` does not read the log.** It refuses a changed rule, a rule without a proof, `hand-written`, and names of two runs. It cannot notice if `search` and `llm` of the same run are swapped, or if the file is from another run with the same rules. So `vb breakdown` [compares the origins with the log](#the-breakdown-of-a-run).
 - **If somebody else changes the folder,** for example with a newer `vb prove`, the run does not replace it and says so. The same happens if a run is continued that had finished before this file existed.
@@ -716,6 +717,37 @@ The client, its version and the usage of the account are checked first. Once age
 - Only contradictions count here. If the log of another optimization has only a "wrong" about a rule that `RUN` does not have, nothing compares it with the "proved" in this one.
 - If the program was stopped between the end of the budget and the report, or after a raise before the next report, only `--continue` can write the files.
 
+##### Better rules for a finished run
+
+**What it does.** `vb better-rules RUN/PART SEARCH` gives a finished run of the selection harness the better rules of a new search without an LLM ([decided](decisions.md#rules-that-change-less), Q607 and Q608). `SEARCH` is another finished run, made with `vb run search`. Afterwards the rules are a later part of `RUN`, and their origin is `search:RUN/PART`. The command starts no search and calls no LLM. `--seconds` is the limit of each proof. Without it, the last one in the log of `RUN` counts.
+
+**A rule is replaced only if all of this holds:**
+
+- Both are `select` rules with the same pattern and the same condition.
+- The new rule fits everywhere where the old one fits, and is better everywhere there, in [the order in which the compiler chooses](decisions.md#rules-that-change-less). Often, the encoding of an instruction allows only some constants, and the rule does not say this. Such a new rule is not taken, although it would be better for these constants.
+- No other rule of the run is as good as the new one. Otherwise, the compiler would not need it.
+
+If the tool does not know a cost, or only has an estimate, the old rule stays, and the output says so. All other rules stay too. One new rule can replace several old ones. It gets the place of the first one, because the order decides between rules that are equally good. If its name is taken, it gets another one, such as `add.2`.
+
+**Before anything is written,** the command
+
+1. reads the logs of `RUN` and of all its optimizations. A contradiction about an old or a new rule stops it. What these logs and that of `SEARCH` say about the rules counts as an answer too.
+2. proves every rule again with today's prover: the new ones and those that stay. If one of them is not proved, the log and the files stay as they are. Until the designer decides Q623 and Q624, this also holds if a rule is wrong, and the log of `RUN` does not say so. The error names the rule.
+3. makes the work list. If a required entry has no rule, or something is worse than before, the error says what.
+4. checks that it may replace the files of `RUN`.
+
+**Then the log gets two lines,** and no old one changes: `better_rules`, and `changed` with the new rules. `better_rules` has the old and the new rules with both costs as the reason, the name of the search and a hash of its log, the version of the prover, and all answers. It also names the rules that the compiler never uses any more, although it did before. They stay, and the output lists them. After that, the run ends as always: all rules are proved once more, and the files are written.
+
+**If the program is killed,** the same command goes on. Without the line `changed`, nothing has happened, and it starts again. With it, the run has the new rules, and only its end is missing. If everything is there, the command writes nothing.
+
+**Later starts** take the rules from the log, so they get the new ones. An optimization that started before keeps its rules, also with `--continue`, `--from` and `vb final-rules`. A contradiction about a replaced rule still stops a start (until the designer decides Q625), because earlier optimizations used it. An optimization cannot have the name of such a part.
+
+**Known gap:** the files of `RUN` have only the rules that it has now. So if a replaced rule is contradicted later, the logs say it, but there is no line in the files to mark.
+
+`crates/harness/src/run/better_rules.rs` does this. `Better` in `crates/harness/src/proved.rs` proves the rules and writes both lines, and [`vb breakdown`](#the-breakdown-of-a-run) counts the new rules separately.
+
+**How to test.** `cargo test -p harness --test optimization better_rules`, on `toymin`, with a saved result instead of a search.
+
 ##### Measuring a submission
 
 **What it does.** A proved submission is compared with the accepted rules, on the programs that the caller gave at the start. Its author gets the result as news and in `work_list`. Only [`accept`](#accepting-a-submission) changes the rules.
@@ -1203,7 +1235,7 @@ So the agents start with `--autocompact 150000`. The minimum is 100,000. For sub
 
 ## What is trusted
 
-Only the [prover](prover.md) and what it trusts. The LLMs, the search, the prompts and the server's other tools are not: a mistake in them can waste time or lead to slow code, but not to a wrong rule. What the server must guarantee is that nothing except a proved rule is ever added. One small file does this, `crates/harness/src/proved.rs`: only a successful proof makes a `ProvedRule`, and the only function that changes the rules of a run takes nothing else. [What a proof depends on](trust.md#2-the-prover) lists it.
+Only the [prover](prover.md) and what it trusts. The LLMs, the search, the prompts and the server's other tools are not: a mistake in them can waste time or lead to slow code, but not to a wrong rule. What the server must guarantee is that nothing except a proved rule is ever added. One small file does this, `crates/harness/src/proved.rs`: only a successful proof makes a `ProvedRule`, and the only function that changes the rules of a run takes nothing else. [Better rules for a finished run](#better-rules-for-a-finished-run) go into its log after the same proofs as when a run continues, in the same file. [What a proof depends on](trust.md#2-the-prover) lists it.
 
 What `compile` shows is only tested, and proves nothing. [The library with the rules](trust.md#rules-of-a-trial) is code that the compiler runs, so only the tool writes it, from proved rules.
 
