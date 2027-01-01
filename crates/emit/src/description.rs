@@ -326,9 +326,8 @@ fn properties(
 
 /// Whether an instruction only calculates a result from its operands, wherever it is: it
 /// changes nothing else, such as a flag, and reads no memory, no PC and no other register
-/// whose value can change. `registers` are those that it uses besides its operands, or those
-/// of the whole rule that it is in.
-pub(crate) fn depends_on_operands(model: &TargetModel, index: usize, registers: &Sequence) -> bool {
+/// whose value can change. `registers` are those that it uses besides its operands.
+fn depends_on_operands(model: &TargetModel, index: usize, registers: &Sequence) -> bool {
     let facts = &model.instructions[index];
     let is_constant = |register| model.abi.registers.constant(register).is_some();
     model::does_only_its_effects(model.syntax.forms[index].form, facts)
@@ -378,10 +377,14 @@ mod tests {
 
     use super::*;
 
+    fn toy(name: &str) -> (Machine, Abi) {
+        let mut toys = toy_isas::all().into_iter();
+        toys.find(|(machine, _)| machine.name == name).unwrap()
+    }
+
     /// Calls `check` with the model of a toy ISA.
     fn with_model(name: &str, check: impl FnOnce(TargetModel)) {
-        let mut toys = toy_isas::all().into_iter();
-        let (machine, abi) = toys.find(|(machine, _)| machine.name == name).unwrap();
+        let (machine, abi) = toy(name);
         check(TargetModel::derive(&machine, &abi).unwrap());
     }
 
@@ -487,17 +490,18 @@ mod tests {
     #[test]
     fn undefined_cases_are_side_effects() {
         let flag = "hasSideEffects";
-        let flagged = instructions_with(flag, &isa_or1k::machine(), &isa_or1k::abi::abi());
+        let flagged = instructions_with(flag, &(isa_or1k::machine(), isa_or1k::abi::abi()));
         // `NOP_K` is not undefined, but can have a meaning in a simulator.
         assert_eq!(flagged, ["DIV", "DIVU", "NOP_K"]);
         // The second one always shifts by register 0, which is 0.
-        let flagged = instructions_with(flag, &isa_lanai::machine(), &isa_lanai::abi::abi());
+        let lanai = (isa_lanai::machine(), isa_lanai::abi::abi());
+        let flagged = instructions_with(flag, &lanai);
         let has = |name: &str| flagged.iter().any(|flagged| flagged == name);
         assert!(has("LD_RRM_SH") && !has("LD_RRM_SH_ZERO"), "{flagged:?}");
     }
 
     /// The instructions with this flag of LLVM.
-    fn instructions_with(flag: &str, machine: &Machine, abi: &Abi) -> Vec<String> {
+    fn instructions_with(flag: &str, (machine, abi): &(Machine, Abi)) -> Vec<String> {
         let flag = format!("{flag} = true");
         let model = TargetModel::derive(machine, abi).unwrap();
         let text = described(&model).unwrap();
@@ -515,25 +519,45 @@ mod tests {
     /// does not ask whether that changes a flag that the program still needs.
     #[test]
     fn repeated_instructions_change_nothing_else() {
-        let (machine, abi) = toy_isas::all().swap_remove(2);
-        let flagged = instructions_with("isReMaterializable", &machine, &abi);
-        // Not `CMP`, which writes flags, a load such as `LDPC`, or `ADDSP`, which writes the
-        // stack pointer.
+        let flag = "isReMaterializable";
+        // Not `CMP`, which writes flags, a load such as `LDPC` or `LW`, or `ADDSP`, which writes
+        // the stack pointer.
         let expected = [
             "MOVI", "ADDI", "MOV", "SLLI", "SRLI", "SRAI", "ADD", "SUB", "AND", "OR", "XOR", "SLL",
             "SRL", "SRA",
         ];
-        assert_eq!(flagged, expected);
-        // They write flags, read them too, only read them, read the old value, or jump.
-        let flagged = instructions_with(
-            "isReMaterializable",
-            &isa_arm::machine(),
-            &isa_arm::abi::aapcs32(),
-        );
-        let has = |name: &str| flagged.iter().any(|flagged| flagged == name);
-        assert!(has("MOV_I") && has("MVN_I"), "{flagged:?}");
-        for name in ["ADDS_I", "MOVS_I", "ADC_I", "MOV_I_COND", "MOV_I_PC"] {
-            assert!(!has(name), "{name}");
+        assert_eq!(instructions_with(flag, &toy("toyshort")), expected);
+        for (isa, repeated, others) in [
+            // They write flags, read them too, only read them, read the old value, or jump.
+            (
+                (isa_arm::machine(), isa_arm::abi::aapcs32()),
+                &["MOV_I", "MVN_I"][..],
+                &["ADDS_I", "MOVS_I", "ADC_I", "MOV_I_COND", "MOV_I_PC"][..],
+            ),
+            // It reads the PC.
+            (
+                (isa_riscv::machine(), isa_riscv::abi::ilp32()),
+                &["LUI", "ADDI"],
+                &["AUIPC"],
+            ),
+            // Not defined for some distances, and it changes nothing else.
+            (
+                (isa_lanai::machine(), isa_lanai::abi::abi()),
+                &["SH_RI"],
+                &["SH_R"],
+            ),
+        ] {
+            let flagged = instructions_with(flag, &isa);
+            let model = TargetModel::derive(&isa.0, &isa.1).unwrap();
+            let all = described(&model).unwrap();
+            let has = |name: &str| flagged.iter().any(|flagged| flagged == name);
+            for name in repeated {
+                assert!(has(name), "{name}: {flagged:?}");
+            }
+            for name in others {
+                assert!(all.contains(&format!("def I_{name} ")), "{name}");
+                assert!(!has(name), "{name}");
+            }
         }
     }
 

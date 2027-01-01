@@ -84,6 +84,8 @@ checks! {
     constants_of_loops: |t| constants::check_loops(t.isa, t.model, t.tools);
     constants_again: |t| constants::check_again(t.isa, t.model, t.tools);
     constant_arguments: |t| constants::check_arguments(t.isa, t.model, t.tools);
+    constant_arguments_selected: |t| constants::check_selected_arguments(t.isa, t.model, t.tools);
+    repeated_constants: |t| constants::check_programs(t.isa, t.model, t.tools);
     frame_addresses: |t| constants::check_addresses(t.isa, t.model, t.tools);
     plain_addresses: |t| codegen::check_plain_addresses(t.tools);
     unsupported_features: |t| codegen::check_unsupported(t.model, t.tools);

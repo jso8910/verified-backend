@@ -630,34 +630,7 @@ bool RuleSelector::changes(Register Reg) {
 }
 
 bool RuleSelector::additionsChangeNothingElse() {
-  static const bool Result = [] {
-    // An addition of 0 is a copy. Rewrites can add more operations.
-    SmallVector<RuleOp> Ops = {RuleOp::Add, RuleOp::Copy, RuleOp::Value};
-    auto CanMatch = [&](const Rule &R) {
-      return all_of(R.Pattern, [&](const PatternNode &P) {
-        return P.Kind != PatternNode::Operation || is_contained(Ops, P.Op);
-      });
-    };
-    for (size_t Before = 0; Before != Ops.size();) {
-      Before = Ops.size();
-      for (const Rule &R : Rules) {
-        if (!CanMatch(R))
-          continue;
-        if (!R.Changes.empty())
-          return false;
-        for (const PatternNode &P : R.Replacement) {
-          if (P.Kind != PatternNode::Operation || is_contained(Ops, P.Op))
-            continue;
-          // The search has more ways for these than rules, see `fallBack`.
-          if (isComparison(P.Op) || P.Op == RuleOp::Select)
-            return false;
-          Ops.push_back(P.Op);
-        }
-      }
-    }
-    return true;
-  }();
-  return Result;
+  return AdditionsChangeNothingElse;
 }
 
 bool RuleSelector::isCheapConstant(unsigned Opcode) {

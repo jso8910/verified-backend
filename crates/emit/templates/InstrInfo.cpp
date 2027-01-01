@@ -38,7 +38,10 @@ unsigned @ID@InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
 }
 
 /// Target.td marks what changes nothing besides its result, and depends only on its
-/// operands. So here, those must always have the same value too. The rules choose the
+/// operands. This limits it to constants. Inputs in virtual registers would not be wrong:
+/// where LLVM repeats an instruction while it allocates registers, `allUsesAvailableAt` in
+/// CalcSpillWeights.cpp first checks that they still have the same value, and
+/// RegisterCoalescer only repeats what `isAsCheapAsAMove` allows. The rules choose the
 /// instructions for an address in the frame only later, so none of them may change more.
 bool @ID@InstrInfo::isReMaterializableImpl(const MachineInstr &MI) const {
   if (MI.getOpcode() == @ID@::P_FRAME_ADDR &&

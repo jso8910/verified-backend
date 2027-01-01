@@ -1,10 +1,7 @@
 //! Tests where LLVM calculates constants and addresses in the stack frame, and how often.
 use std::fs;
 
-use ::rules::{
-    Node, Operand, Rule,
-    operation::{Binary::Add, Operation},
-};
+use ::rules::{Node, Operand, Rule, operation::Operation};
 use model::TargetModel;
 
 use crate::{
@@ -112,34 +109,20 @@ pub fn check_again(isa: &str, model: &TargetModel, tools: &Tools) {
         println!("`{}` changes flags, and is not repeated", rule.name);
     }
 
-    let adds = |rule: &&Rule| {
-        use Operation::{Binary, Copy, Value};
-        let Node::Operation(operation, _) = rule.pattern else {
-            return false;
-        };
-        matches!(operation, Binary(Add) | Copy | Value)
-    };
-    let flags = rules.iter().filter(adds);
-    let flags = { flags }.find(|rule| !rule.changes(model).is_empty());
+    // The generator answers this, also for rewrites. Its own test knows the answers.
+    let again = emit::additions_change_nothing_else(model, &rules);
     let body = body("repeated_address", value, &[]);
-    let flags = flags.map(|rule| &rule.name);
-    assert_eq!(keeps(&body), flags.is_some(), "{flags:?}:\n{body}");
-    println!("{value} is calculated again: {is_cheap}. Rule against it for addresses: {flags:?}");
+    assert_eq!(keeps(&body), !again, "{body}");
+    println!("calculated again: {value}: {is_cheap}, an address: {again}");
 }
 
 /// `Localizer` puts a constant between the copies of arguments to their registers. A rule
 /// that writes it to the register of the first one must not apply there.
 pub fn check_arguments(isa: &str, model: &TargetModel, tools: &Tools) {
-    if isa != test_rules::ISA || only_required() {
-        println!(
-            "only the compiler of {} has a rule for this",
-            test_rules::ISA
-        );
+    let Some(prefer) = prefer_argument(isa, model) else {
         return;
-    }
+    };
     let source = fs::read_to_string(fixture("constant_argument.ll")).unwrap();
-    let rule = test_rules::TO_ARGUMENT;
-    let prefer = format!("-{}-test-preferred-rule={rule}", model.names.triple);
     let library = run::library(tools);
     let arguments = ["-O2", "-verify-machineinstrs", &prefer];
     let program = run::compile(tools, "constant_argument.ll", &source, &arguments, &library);
@@ -150,6 +133,72 @@ pub fn check_arguments(isa: &str, model: &TargetModel, tools: &Tools) {
         &[1, 200, 3],
     );
     assert_eq!(found[0], (200 - 77) ^ 3);
+}
+
+/// The option for a rule that only one compiler has.
+fn prefer_argument(isa: &str, model: &TargetModel) -> Option<String> {
+    if isa != test_rules::ISA || only_required() {
+        println!("only the compiler of {} has such a rule", test_rules::ISA);
+        return None;
+    }
+    let rule = test_rules::TO_ARGUMENT;
+    Some(format!(
+        "-{}-test-preferred-rule={rule}",
+        model.names.triple
+    ))
+}
+
+/// The same, just after the selector. So this shows its mistake itself, and not a library
+/// function that no longer compiles.
+pub fn check_selected_arguments(isa: &str, model: &TargetModel, tools: &Tools) {
+    let Some(prefer) = prefer_argument(isa, model) else {
+        return;
+    };
+    let options = ["-O2", "-stop-after=instruction-select", &prefer, "-o", "-"];
+    let run = tools.llc(&options, &fixture("constant_argument.ll"));
+    run.succeeded();
+    let start = "\nname:            call_with_constant\n";
+    let (_, body) = run.output.split_once(start).expect("is in the output");
+    let body = body.split("\n...").next().unwrap();
+    let lines = body.lines();
+    let writes = lines.filter(|line| line.trim().starts_with("$r_r0 = "));
+    // One is the argument, and one the result.
+    assert_eq!(writes.count(), 2, "{body}");
+}
+
+/// Programs that need many constants and frame addresses at once, also with few registers and
+/// with each rule that changes flags while it calculates, copies or adds.
+pub fn check_programs(isa: &str, model: &TargetModel, tools: &Tools) {
+    let own = |option: &str| format!("-{}-{option}", model.names.triple);
+    let mut variants = vec![
+        ("usual".to_owned(), None),
+        ("few".into(), Some(own("test-registers=6"))),
+        ("large-frame".into(), Some(own("test-frame-bytes=5000"))),
+        ("basic".into(), Some("-regalloc=basic".into())),
+    ];
+    for rule in read(isa, model).rules {
+        let starts = ["constant", "copy", "add"];
+        let can_repeat = starts.iter().any(|start| rule.name.starts_with(start));
+        if can_repeat && !rule.changes(model).is_empty() {
+            let option = own(&format!("test-preferred-rule={}", rule.name));
+            variants.push((rule.name, Some(option)));
+        }
+    }
+    let file = passes::source("repeated_constants.c");
+    let programs = variants.into_iter().map(|(name, option)| {
+        let options = option.into_iter().flat_map(|o| ["-mllvm".into(), o]);
+        let name = format!("repeated-constants-{name}");
+        (name, vec![file.clone()], options.collect())
+    });
+    let programs: Vec<_> = programs.collect();
+    println!("{} variants", programs.len());
+    let levels = ["-O2", "-Os"];
+    run_programs(
+        (isa, model, tools),
+        "repeated-constants",
+        &levels,
+        &programs,
+    );
 }
 
 /// An address in the frame is right wherever it is calculated, also inside of a call and

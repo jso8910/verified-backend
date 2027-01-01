@@ -60,7 +60,8 @@ public:
 
   /// Whether LLVM's Localizer moves a constant to its uses, and repeats it there. Not if
   /// its value is loaded: a register that keeps it is cheaper, for example in a loop.
-  /// Floating-point constants always move. On ARM, that gives faster and smaller code.
+  /// Floating-point constants always move. Where they are loaded, measurements showed
+  /// faster and smaller code.
   bool shouldLocalize(const MachineInstr &MI,
                       const TargetTransformInfo *TTI) const override;
 

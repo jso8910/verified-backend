@@ -380,7 +380,7 @@ public:
   bool isLoaded(Node N);
 
   /// Whether no rule that can take part in an addition of a constant to a register changes
-  /// anything besides its result.
+  /// anything besides its result. The generator answers this.
   static bool additionsChangeNothingElse();
 
   /// Whether a rule makes a constant with only this instruction, and it costs at most as
