@@ -977,7 +977,7 @@ impl Place {
             let answers = Answers::read(model, &lines);
             let same = rules.iter().map(|rule| {
                 let same = match answers.rule(&rule.text) {
-                    Some(read) => vec![read.without_names()],
+                    Some(read) => vec![read.clone()],
                     None => without_names(model, &rule.text)?,
                 };
                 Ok((same, rule.text.clone()))
