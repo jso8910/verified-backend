@@ -23,6 +23,14 @@ The next question is Q581.
 - b) No. Then the check stays slow, and only a limit (Q579) protects a run.
 - What it brings: with the 16 rules, the whole list takes 12.4 minutes instead of 73 in the run. The two numbers are not measured in the same way, and the version is not tested yet. Most of the questions that are left are new ones. Their answers could perhaps be used for more cases too, if Z3 names the conditions that it needed. Nobody has tried that.
 
+**Q581: does `compile` show cycles in the optimization harness too?** [Q400](decisions.md#details-of-the-optimization-harness) decides it only for the selection harness. But both harnesses have the same tool with the same description (read in the code), and the texts of the optimization harness are approved as they are. This part of the work waits for the answer, and it is needed before the runs whose results count. The run on Lanai keeps the old text in any case.
+
+- The description now: "Shows its size in bytes, how many instructions it runs, the names of the rules that the compiler used for it, and the names of its functions. The size and the instructions include the library functions that the program needs, the names do not."
+- The new one: "Shows its size in bytes, **how many cycles it takes,** how many instructions it runs, the names of the rules that the compiler used for it, and the names of its functions. The size, **the cycles** and the instructions include the library functions that the program needs, the names do not."
+- The answer gets the field `cycles` beside `instructions`. It is empty if the program was stopped at its limit. The number comes from the same simulator as the measurements of a submission.
+- a) (recommended) Both harnesses show cycles, with one tool and one text. Submissions of an optimization are judged by cycles too.
+- b) Only the selection harness. Then there are two descriptions and two forms of the answer.
+
 **Q571: may one half sentence that the designer has not seen stay in an explanation for agents?** Nothing waits for this any more: both ordered runs use it, because [what Claude may do while the designer cannot be reached](decisions.md#small-details-that-the-coordinator-may-settle) (Q550 a, points 2 and 3) covers it. The designer decides afterwards. If they decide otherwise, the results of the runs say so.
 
 - `find_instructions` explains the signs in its answers. The approved text says: "An effect that begins with `if c:` happens only if `c` is not 0. Otherwise, its register keeps its value, or nothing is stored." Now, "unless the effect says what happens otherwise" follows.
