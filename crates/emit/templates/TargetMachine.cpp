@@ -254,9 +254,11 @@ public:
 
   /// LLVM's GlobalMerge: variables that are used together get one address, and the
   /// instructions add the distances. It merges when LLVM initializes the passes, which is
-  /// before all passes here run, wherever it is added.
+  /// before all passes here run, wherever it is added. With -fdata-sections, a linker
+  /// script can look for the section of each variable, so they stay apart.
   bool addPreISel() override {
-    if (getOptLevel() != CodeGenOptLevel::None && @ID@::processor::CommonOffset > 0)
+    if (getOptLevel() != CodeGenOptLevel::None && !TM->getDataSections() &&
+        @ID@::processor::CommonOffset > 0)
       addPass(createGlobalMergePass(TM, @ID@::processor::CommonOffset,
                                     /*OnlyOptimizeForSize=*/false,
                                     /*MergeExternalByDefault=*/true));

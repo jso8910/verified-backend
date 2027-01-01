@@ -6,9 +6,9 @@ use isa_spec::{
     bit::{Bit, BitPattern},
     evaluator::{PreparedInstruction, evaluate},
     instruction_semantics::{
-        Effect, Expr, OperandRef, RegisterRef, ValueName, add, and_expr, bool_const, concat,
-        constant, equal, extract, mul, or_expr, read_register, rotate_right, select, sign_extend,
-        sub, zero_extend,
+        Effect, Expr, OperandRef, RegisterRef, RegisterValue, ValueName, add, and_expr, bool_const,
+        concat, constant, equal, extract, mul, or_expr, read_register, rotate_right, select,
+        sign_extend, sub, zero_extend,
     },
     isa_specification::{ArchitecturalRegister, DecodeMatch, DecodedInstruction, Undefined},
     machine::word_to_bits,
@@ -140,7 +140,7 @@ impl<'a> Form<'a> {
     }
 
     /// Register writes as guard, register number and value.
-    pub fn register_writes(&self) -> impl Iterator<Item = (&Expr, &Expr, &Expr)> {
+    pub fn register_writes(&self) -> impl Iterator<Item = (&Expr, &Expr, &RegisterValue)> {
         register_writes(&self.effects)
     }
 
@@ -348,7 +348,8 @@ impl<'a> Form<'a> {
     }
 
     /// Whether two lists of effects leave the same state, given the premises.
-    /// If either list has several memory writes, the answer is no.
+    /// If either list has several memory writes, the answer is no. A value that can be
+    /// unknown is equal to nothing, not even to itself: each run gives another one.
     pub fn equivalent(
         &self,
         ours: &[Effect],
@@ -363,10 +364,8 @@ impl<'a> Form<'a> {
                         register,
                         value,
                     } => {
-                        let width = value.expr_width().ok_or("a value has no width")?;
-                        let old = read_register(register.clone(), width);
-                        let after = written_value(register_writes(to), register, width, old);
-                        (guard, equal(value.clone(), after))
+                        let width = value.width().ok_or("a value has no width")?;
+                        (guard, writes_register(to, register, value, width))
                     }
                     Effect::WriteMemory {
                         guard,
@@ -385,7 +384,8 @@ impl<'a> Form<'a> {
     }
 }
 
-fn register_writes(effects: &[Effect]) -> impl Iterator<Item = (&Expr, &Expr, &Expr)> {
+/// The guard, the register's number and the new value of each.
+fn register_writes(effects: &[Effect]) -> impl Iterator<Item = (&Expr, &Expr, &RegisterValue)> {
     effects.iter().filter_map(|effect| match effect {
         Effect::WriteRegister {
             guard,
@@ -394,6 +394,34 @@ fn register_writes(effects: &[Effect]) -> impl Iterator<Item = (&Expr, &Expr, &E
         } => Some((guard, register, value)),
         Effect::WriteMemory { .. } => None,
     })
+}
+
+/// Whether the register certainly holds this after `effects`, and no value that nobody
+/// knows is involved.
+fn writes_register(effects: &[Effect], register: &Expr, value: &RegisterValue, width: u16) -> Expr {
+    let value_of = |value: &RegisterValue| match value {
+        RegisterValue::Known(value) | RegisterValue::KnownIf { value, .. } => value.clone(),
+    };
+    let writes = register_writes(effects).filter(|(.., value)| value.width() == Some(width));
+    // The values, and whether each is known, which has one bit.
+    let (values, known): (Vec<_>, Vec<_>) = writes
+        .map(|(guard, register, value)| {
+            let known = (guard, register, value.is_known());
+            ((guard, register, value_of(value)), known)
+        })
+        .unzip();
+    let after = |writes: &[(&Expr, &Expr, Expr)], width, old| {
+        let writes = writes
+            .iter()
+            .map(|(guard, written, value)| (*guard, *written, value));
+        written_value(writes, register, width, old)
+    };
+    let old = read_register(register.clone(), width);
+    all([
+        value.is_known(),
+        after(&known, 1, bool_const(true)),
+        equal(value_of(value), after(&values, width, old)),
+    ])
 }
 
 /// Every read of the state in `effects`.
@@ -418,13 +446,20 @@ pub(crate) fn reads(
                 guard,
                 register,
                 value,
-            } => (guard, [register, value]),
+            } => match value {
+                RegisterValue::Known(value) => (guard, vec![(register, None), (value, None)]),
+                // The value is calculated only if it counts.
+                RegisterValue::KnownIf { condition, value } => {
+                    let value = (value, Some(condition));
+                    (guard, vec![(register, None), (condition, None), value])
+                }
+            },
             Effect::WriteMemory {
                 guard,
                 address,
                 value,
                 ..
-            } => (guard, [address, value]),
+            } => (guard, vec![(address, None), (value, None)]),
         };
         let mut add = |read, path: &[Expr]| {
             reads.push(Reached {
@@ -439,8 +474,10 @@ pub(crate) fn reads(
         conjuncts(guard, &mut decided);
         decided.retain(|part| !context.reads_state(part));
         reads_in(context, guard, &mut decided, &mut add);
-        for part in parts {
-            reads_in(context, part, &mut vec![guard.clone()], &mut add);
+        for (part, condition) in parts {
+            let mut path = vec![guard.clone()];
+            path.extend(condition.cloned());
+            reads_in(context, part, &mut path, &mut add);
         }
     }
     reads
@@ -948,7 +985,7 @@ impl<'a> Resolver<'a> {
             } => Effect::WriteRegister {
                 guard,
                 register: self.resolve(register)?,
-                value: self.resolve(value)?,
+                value: value.try_map(|part| self.resolve(part))?,
             },
             Effect::WriteMemory {
                 address,
@@ -1226,6 +1263,46 @@ mod tests {
         assert!(answers.iter().all(|count| *count > 1000), "{answers:?}");
     }
 
+    /// Two runs of the same instruction leave different values.
+    #[test]
+    fn an_unknown_value_is_equal_to_nothing() {
+        let (machine, abi) = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let context = Context::new(&machine, &abi, model.question_limit);
+        let mut forms = model.syntax.forms.iter();
+        let add = forms.find(|form| form.form.name == "ADD").unwrap();
+        let form = Form::new(&context, add).unwrap();
+        let x5 = || constant(5, 5);
+        let read = |number| read_register(constant(number, 5), 32);
+        let is_known = || equal(read(6), constant(0, 32));
+        let known = [Effect::write_register(x5(), read(7))];
+        let always = bool_const(true);
+        let maybe = [Effect::write_register_known_if(
+            always.clone(),
+            is_known(),
+            x5(),
+            read(7),
+        )];
+        let never = [Effect::WriteRegister {
+            guard: always,
+            register: x5(),
+            value: RegisterValue::unknown(32),
+        }];
+        // The register keeps its value, which is known.
+        let nothing = [];
+        let all: [&[Effect]; 4] = [&known, &maybe, &never, &nothing];
+        for (i, ours) in all.iter().enumerate() {
+            for (j, theirs) in all.iter().enumerate() {
+                let ask = |premises: &[Expr]| form.equivalent(ours, premises, theirs);
+                let is_same = i == j && ![1, 2].contains(&i);
+                assert_eq!(ask(&[]), Ok(is_same), "{i} {j}");
+                // The condition says that it is known.
+                let is_same = is_same || (i < 2 && j < 2);
+                assert_eq!(ask(&[is_known()]), Ok(is_same), "{i} {j}");
+            }
+        }
+    }
+
     /// The evaluator does not have such an effect at all, also if another part of
     /// the guard loads.
     #[test]
@@ -1241,7 +1318,7 @@ mod tests {
         instruction.effects = vec![Effect::WriteRegister {
             guard: and_expr(is_odd, loads),
             register: register_field("rd"),
-            value: constant(1, 32),
+            value: constant(1, 32).into(),
         }];
         add.instruction = &instruction;
         let rs1 = add.form.operands.iter().position(|o| o.fields == ["rs1"]);

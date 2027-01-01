@@ -16,7 +16,7 @@ use harness::{
         CompilerNote, Event, Line, MovesSp, OptimizationEvent, Questions, Reason, RunnerEvent,
         SearchChecked, Searched, word,
     },
-    rules_after,
+    origin_mismatches, rules_after,
     tools::{self, Call, ProblemKind, ReportProblemArguments},
     work_list,
 };
@@ -37,6 +37,77 @@ pub struct Options<'a> {
     /// Whether a text from the log may be in the breakdown. Agents write what they like, so
     /// it could be about something that nobody may see before the last run.
     pub may_show: &'a dyn Fn(&str) -> bool,
+    /// What [`origins`] said about the files of the run.
+    pub origins: &'a Origins,
+}
+
+/// Whether the files of a run say the same as its log about where its rules come from.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Origins {
+    Same,
+    /// The differences. The result of the run does not count (Q220).
+    Mismatch(Vec<String>),
+    /// The run wrote files, or has finished, but one of them is not there. That is an error.
+    NoFiles,
+    /// The run has not finished and has written no files, so there is nothing to compare.
+    NothingWritten,
+    /// The run has not finished, and its log has no line about writing files, but there are
+    /// some. So the log is incomplete, or they are from somewhere else. That is an error.
+    UnknownFiles,
+    /// An optimization writes no rule files yet, so there is nothing to compare.
+    Optimization,
+}
+
+impl Origins {
+    /// Why the origins were not checked, if they were not. The result of the run does not count
+    /// as final until they are (Q567).
+    pub fn not_checked(&self) -> Option<&'static str> {
+        match self {
+            Self::Same | Self::Mismatch(_) => None,
+            Self::NoFiles => {
+                Some("the rule file of the run or its file with the proofs is not there")
+            }
+            Self::UnknownFiles => {
+                Some("there are files of the run, but its log does not say that it wrote them")
+            }
+            Self::Optimization => Some("an optimization writes no rule files yet"),
+            Self::NothingWritten => Some("the run has not finished and has written no files yet"),
+        }
+    }
+}
+
+/// Compares the origins in the files of a run with its log, up to the line where the run wrote
+/// them last. Other answers and versions are no difference, because somebody can have used
+/// `vb prove` later (Q567). `None`
+/// means that the rule file or the file with the proofs is not there.
+pub fn origins(
+    model: &TargetModel,
+    run: &str,
+    lines: &[Line],
+    rules: Option<&str>,
+    proofs: Option<&str>,
+) -> Result<Origins, String> {
+    let events = || lines.iter().map(|line| &line.event);
+    if matches!(events().next(), Some(Event::Optimizes(_))) {
+        return Ok(Origins::Optimization);
+    }
+    // A run that is stopped writes its files too. What it changed later is not in them.
+    let is_writing = |line: &Line| matches!(line.event, Event::Writing { .. });
+    let is_finished = events().any(|event| matches!(event, Event::Finished));
+    let end = match lines.iter().rposition(is_writing) {
+        _ if is_finished => lines.len(),
+        Some(written) => written + 1,
+        None if rules.or(proofs).is_some() => return Ok(Origins::UnknownFiles),
+        None => return Ok(Origins::NothingWritten),
+    };
+    let (Some(rules), Some(proofs)) = (rules, proofs) else {
+        return Ok(Origins::NoFiles);
+    };
+    let found = origin_mismatches(model, run, &lines[..end], rules, proofs)?;
+    Ok(match found.is_empty() {
+        true => Origins::Same,
+        false => Origins::Mismatch(found),
+    })
 }
 
 /// The ISA of a run, from the first line of its log.

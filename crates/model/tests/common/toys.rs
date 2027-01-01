@@ -337,6 +337,46 @@ pub fn stack16() -> Target {
     target
 }
 
+/// `stack16` with an instruction that can leave registers with values that the manual does
+/// not say: `z` in a case with two conditions, `c` always, and `r5` in one of two cases.
+pub fn leaves_unknown() -> Target {
+    let flag = |identifier: u8| fixed_register(Register(identifier), 5);
+    let is_less = || unsigned_less_than(field("ra"), field("rb"));
+    let is_zero = || equal(field("ra"), c32(0));
+    let effects = vec![
+        Effect::write_register_known_if(read_flag(C), is_less(), flag(Z), is_zero()),
+        Effect::WriteRegister {
+            guard: bool_const(true),
+            register: flag(C),
+            value: RegisterValue::unknown(1),
+        },
+        Effect::write_register_known_if(
+            bool_const(true),
+            is_zero(),
+            fixed_register(Register(5), 4),
+            add(field("rb"), c32(1)),
+        ),
+    ];
+    let mut target = stack16();
+    let fields = "%ra:4 %rb:4 0000 0000 0000 0011 0000 0111";
+    target.replace(&[], [toy("leave", fields, effects)]);
+    target
+}
+
+/// The plain ISA with `leave`, which leaves this register unknown if its field `imm` is
+/// [`RARE`], and otherwise copies `%ra` to it. The form has these last 4 bits.
+pub fn rare_unknown(last: &str, register: Expr) -> Target {
+    let is_known = not_expr(equal(immediate_field("imm"), constant(RARE, 20)));
+    let effect = Effect::write_register_known_if(bool_const(true), is_known, register, field("ra"));
+    let mut toys = plain();
+    let fields = format!("1000 %ra:4 imm:20 {last}");
+    toys.push(toy("leave", &fields, vec![effect]));
+    target("plain", toys, vec![])
+}
+
+/// One of 2^20 numbers, so random tests hardly ever have it.
+pub const RARE: u128 = 0x54321;
+
 /// A 32-bit big-endian ISA with two delay slots after most transfers.
 pub fn slots2() -> Target {
     let calculate = |name: &str, opcode: &str, value: Expr| {

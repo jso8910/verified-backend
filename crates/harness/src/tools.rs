@@ -10,7 +10,7 @@ use schemars::{JsonSchema, generate::SchemaSettings};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{costs::Cost, proved::NotProved};
+use crate::{costs::Cost, proved::NotProved, texts};
 
 /// A call of a tool. `search_sequence` is not built yet.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -197,9 +197,7 @@ pub fn descriptions() -> Vec<Description> {
 const FIND_INSTRUCTIONS: Tool = tool!(
     FindInstructions(FindInstructionsArguments),
     "find_instructions",
-    "Finds instructions of the ISA, and shows exactly what they do. An instruction must \
-     fit everything that you give. Shows the first ones with their meaning and their cost \
-     in cycles, and only the names of the others: give a name to see its meaning.",
+    texts::find_instructions("find_instructions"),
 );
 
 const CHECK: Tool = tool!(
@@ -301,6 +299,9 @@ pub struct FindInstructionsArguments {
     /// Registers or flags that it changes and that are not operands, by name.
     #[serde(default)]
     pub changes: Vec<String>,
+    #[serde(default)]
+    #[schemars(description = texts::find_instructions("find_instructions.after"))]
+    pub after: Option<String>,
 }
 
 #[derive(
@@ -587,10 +588,16 @@ pub struct FoundInstructions {
     pub words: Option<String>,
     /// What the words and signs of the effects mean, or what to do if nothing fits.
     pub notation: &'static str,
+    /// Long conditions of these instructions, for which the effects only have a name.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub conditions: Vec<String>,
     /// The first ones, those that rules can use before the others.
     pub instructions: Vec<InstructionDetails>,
-    /// Only the names of all others.
+    /// Only the names of all others. They are never cut.
     pub others: Vec<String>,
+    /// If there are others: how to see their meaning.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

@@ -451,6 +451,8 @@ impl Reader<'_> {
         let [effect] = wanted[..] else {
             return Err(format!("it has {} effects of the same kind", wanted.len()).into());
         };
+        // No pattern has a value that nobody knows.
+        let new_value = effect.value.known().ok_or("its value can be unknown")?;
         let tree = Trees {
             reader: self,
             registers,
@@ -471,7 +473,7 @@ impl Reader<'_> {
         }
         let node = match &effect.target {
             Target::Register(_) if self.kind == Kind::Branch => {
-                let condition = match (&condition, &effect.value) {
+                let condition = match (&condition, new_value) {
                     (Some(condition), _) => condition,
                     (None, Shown::Call("select", parts)) => &parts[0],
                     _ => return Err("it always jumps".into()),
@@ -480,7 +482,7 @@ impl Reader<'_> {
                 return Ok(Node::Operation(Operation::Branch, operands));
             }
             Target::Register(name) => {
-                let value = tree.low(&effect.value)?;
+                let value = tree.low(new_value)?;
                 match condition {
                     None => value,
                     // Otherwise it keeps its value.
@@ -495,7 +497,7 @@ impl Reader<'_> {
             }
             Target::Memory { address, bits } => {
                 // A store ignores the other bits.
-                let value = match &effect.value {
+                let value = match new_value {
                     Shown::Call("zext" | "sext", parts) if matches!(parts[1], Shown::Literal(w) if w >= i64::from(*bits)) => {
                         &parts[0]
                     }

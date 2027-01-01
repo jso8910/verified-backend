@@ -153,7 +153,7 @@ pub fn with_meaningless_shifts(machine: &Machine) -> Machine {
                 false => 1,
             };
             let meaningless = constant(MEANINGLESS & ((1 << width) - 1), width);
-            *value = select(condition.clone(), meaningless, value.clone());
+            *value = value.map_value(|value| select(condition.clone(), meaningless, value.clone()));
         }
     }
     machine

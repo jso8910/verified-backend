@@ -539,7 +539,13 @@ fn disagreement(error: String) -> Refusal {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use isa_spec::{instruction_semantics::*, machine::Endianness};
+    use model::{
+        TargetModel,
+        sequence::{Help, Semantics, Verdict},
+    };
     use rand::{RngExt, SeedableRng, rngs::StdRng, seq::IndexedRandom};
 
     use super::*;
@@ -1497,5 +1503,70 @@ mod tests {
         let answer = check(&claim(&[], &assumptions, &equal(a.clone(), a)), limit);
         let reason = Reason::TimeLimit(limit);
         assert_eq!(answer, Ok(Answer::Unknown(Unknown::Assumptions(reason))));
+    }
+
+    /// Whole numbers answer about a rule only where its registers have constant numbers, so
+    /// this asks about a sequence. Lanai's flags are unknown after a comparison whose
+    /// condition is false.
+    #[test]
+    fn unknown_values_stay_unknown() {
+        let (machine, abi) = (isa_lanai::machine(), isa_lanai::abi::abi());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let semantics = Semantics::new(&model);
+        let mut sequence = semantics.sequence();
+        let mut push = |name: &str, values: &[(&str, u128)]| {
+            let mut forms = model.syntax.forms.iter();
+            let form = forms.position(|form| form.form.name == name).unwrap();
+            let operands = model.syntax.forms[form].operands.iter().map(|operand| {
+                let mut values = values.iter();
+                let value = values.find(|(name, _)| *name == operand.operand.name);
+                constant(value.expect(name).1, operand.bits.len() as u16)
+            });
+            sequence.push(form, &operands.collect::<Vec<_>>()).unwrap();
+            let zero = abi.registers.named("sr_z").unwrap().register;
+            let selector = constant(zero.identifier.into(), zero.identifier_width.into());
+            sequence.register(&selector, 1).unwrap()
+        };
+        let registers = [("rs1", 0), ("rs2", 0), ("rd", 0)];
+        let compare = |condition| [&registers[..], &[("cond", condition)]].concat();
+        // The conditions `ne` and `eq`.
+        let (never, holds) = (compare(6), compare(7));
+        let known = push("SUBS_R", &registers);
+        let still_known = push("SUBS_R_COND", &holds);
+        let first = push("SUBS_R_COND", &never);
+        push("SUBS_R", &registers);
+        let second = push("SUBS_R_COND", &never);
+        let is = |value: &Expr, bit| equal(value.clone(), constant(bit, 1));
+        let claims = [
+            (is(&known, 1), true),
+            (is(&still_known, 1), true),
+            (is(&first, 0), false),
+            (is(&first, 1), false),
+            (equal(first.clone(), known), false),
+            (equal(first.clone(), second.clone()), false),
+            (not(equal(first.clone(), second)), false),
+            (equal(first.clone(), first), true),
+        ];
+        for (claim, is_right) in claims {
+            let asked = Cell::new(false);
+            // Bits get no time.
+            let verdict = semantics.prove_with(
+                &[&sequence],
+                &[],
+                Help::default(),
+                &claim,
+                Duration::ZERO,
+                &|claim, _| {
+                    asked.set(true);
+                    Ok(Some(check(claim, LIMIT).unwrap()))
+                },
+            );
+            let verdict = verdict.unwrap();
+            match is_right {
+                true => assert_eq!(verdict, Verdict::Proved, "{claim:?}"),
+                false => assert!(matches!(verdict, Verdict::Refuted(_)), "{verdict:?}"),
+            }
+            assert!(asked.get(), "{claim:?}");
+        }
     }
 }

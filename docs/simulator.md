@@ -20,6 +20,7 @@ let exit = program.run_with_interrupts(max_steps)?;
 - **`Simulator::load`** checks the ELF file: 32 bits, the byte order of `machine.data_endianness`, the machine number of `abi.elf.machine`, type `ET_EXEC`, no overlapping `PT_LOAD` segments, and the symbols below. Bytes between `p_filesz` and `p_memsz` are 0.
 - **`Program::run`** starts at `e_entry` with the stack pointer as after a call, so that the entry point can be a compiled function: at `vb_stack_top`, or below it by the return address if the ABI passes that on the stack. It runs until a 4-byte store to `vb_exit`, a fault, or `max_steps`. `Program::run_with` can also limit the time, and collect the addresses of all instructions that ran, each with its cycles. Together these are exactly the cycles of the run.
 - **Undefined cases.** Both stop with an error at an instruction that the ISA's manual does not define for these values, such as a division by 0 on OpenRISC. The specification calculates something there, but the hardware may do something else.
+- **Unknown values.** Some of Lanai's instructions leave a flag with [a value that nobody knows](target-model.md#values-that-an-instruction-leaves-unknown). It gets a random one, and another each time that this happens. They are the same in every run. So a program that relies on such a flag is likely to give a wrong result in a test.
 - **`Program::call`** puts the arguments in the ABI's argument registers, and an unmapped address as the return address in its register or stack slot. It runs until the program counter has that address. Then it checks that the callee-saved registers, the stack pointer and the memory above the first stack pointer are unchanged. The result lists the address and size of every load and store, in order, so that tests can check `volatile` accesses.
 
 ### Two versions
@@ -28,7 +29,7 @@ let exit = program.run_with_interrupts(max_steps)?;
 
 - **Translation** (`translate.rs`): the first time that an instruction runs, it becomes a flat list of steps with 64-bit numbers. What the address and the encoding decide is calculated then.
 - **The loop** (`fast.rs`) runs these steps. Stores, registers and the program counter only change after all steps have worked.
-- **All unusual cases go to `isa-spec`** (`engine.rs`), from an unchanged state: errors, cases that the manual does not define, stores to a device, and instructions that need more than 64 bits. In a delay slot, `isa-spec` also gets the jump that waits for it. So every error message comes from there.
+- **All unusual cases go to `isa-spec`** (`engine.rs`), from an unchanged state: errors, cases that the manual does not define, [unknown values](target-model.md#values-that-an-instruction-leaves-unknown), stores to a device, and instructions that need more than 64 bits. In a delay slot, `isa-spec` also gets the jump that waits for it. So every error message comes from there.
 - **Code that the program can change** also goes to `isa-spec`, which reads it again at every step.
 
 `Program::run_both` runs both versions side by side, and compares registers, loads, stores, output and cycles after every instruction. If they differ, `isa-spec` counts. The error has the instruction and the registers before it.

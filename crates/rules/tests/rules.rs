@@ -1,6 +1,8 @@
 //! Good rules pass and wrong ones are refused, with the reason. The random tester
 //! and the prover must agree about all of them.
 mod common;
+#[path = "../../../tests/shown_names.rs"]
+mod shown_names;
 
 use std::{
     cmp::Reverse,
@@ -25,7 +27,9 @@ use model::{Destination, TargetModel, Write};
 use prover::Answer;
 use rand::{SeedableRng, rngs::StdRng};
 use rules::{
-    Action, Operand, Place, Refusals, RuleSet, choices,
+    Action, Operand, Place, Refusals, RuleSet,
+    cases::KnownCases,
+    choices,
     compiler::{Compiler, Free, Register, Stage, Tree},
     cost::{Cost, RuleCost},
     number::Number,
@@ -34,6 +38,7 @@ use rules::{
     test::{About, Case, Chosen, Failure, Placement, assign, test},
     work_list::{Entry, NoList, State as Coverage, Warning, WorkList, cycles},
 };
+use shown_names::shown_names;
 
 use common::{
     LIMIT, RUNS, Target, Toy, both, check, fails, instruction, marked, passes, toyflags, toymin,
@@ -864,7 +869,11 @@ fn finds_rewrites_that_lead_back_to_themselves() {
     let (machine, abi) = toymin();
     let model = TargetModel::derive(&machine, &abi).unwrap();
     let found = |text: &str| -> Vec<(String, Option<String>)> {
-        let cycles = cycles(&model, &RuleSet::parse(&model, text).unwrap()).unwrap();
+        let cycles = cycles(
+            &KnownCases::new(&model),
+            &RuleSet::parse(&model, text).unwrap(),
+        )
+        .unwrap();
         let cycles = cycles.into_iter();
         cycles.map(|c| (c.rules.join(" "), c.values)).collect()
     };
@@ -941,7 +950,10 @@ fn finds_rewrites_that_lead_back_to_themselves() {
     let mut slow = TargetModel::derive(&machine, &abi).unwrap();
     slow.question_limit = Duration::ZERO;
     let text = rule("a", "(rotl $a #c)\n if c * 3 == 21", "(rotl $a #c)");
-    let answer = cycles(&slow, &RuleSet::parse(&slow, &text).unwrap());
+    let answer = cycles(
+        &KnownCases::new(&slow),
+        &RuleSet::parse(&slow, &text).unwrap(),
+    );
     assert!(matches!(answer, Err(NoList::NoAnswer(_))), "{answer:?}");
 }
 
@@ -2125,6 +2137,7 @@ fn words_near_the_code_are_apart() {
             constants: [("c".to_owned(), 5)].into(),
             addresses: BTreeMap::new(),
             before,
+            unknown: vec![],
         };
         case.mistake(model, &set.rules[0]).unwrap()
     };
@@ -2275,8 +2288,12 @@ fn check_operands(model: &TargetModel) -> usize {
                 assert!(!text.contains('@'), "{name}: {text}");
                 let shown = shown_names(text);
                 // All of them would take minutes.
-                for (written, value) in [shown[0], shown[shown.len() / 2], shown[shown.len() - 1]] {
-                    let known = names.iter().find(|(number, _)| number.to_string() == value);
+                for (written, value) in
+                    [&shown[0], &shown[shown.len() / 2], &shown[shown.len() - 1]]
+                {
+                    let known = names
+                        .iter()
+                        .find(|(number, _)| i64::from(*number) == *value);
                     assert_eq!(
                         known.unwrap().1,
                         written.trim_matches('"'),
@@ -2285,7 +2302,7 @@ fn check_operands(model: &TargetModel) -> usize {
                     assert!(!is_refused(index, written), "{name}: {text}: {written}");
                 }
                 let is_shown =
-                    |value: &u32| shown.iter().any(|(_, known)| *known == value.to_string());
+                    |value: &u32| shown.iter().any(|(_, known)| *known == i64::from(*value));
                 if let Some((_, other)) = names.iter().find(|(value, _)| !is_shown(value)) {
                     assert!(
                         is_refused(index, &format!("\"{other}\"")),
@@ -2317,13 +2334,6 @@ fn check_operands(model: &TargetModel) -> usize {
         }
     }
     count
-}
-
-/// The names in `cond: one of eq (0), ne (1)`, with their numbers.
-fn shown_names(text: &str) -> Vec<(&str, &str)> {
-    let (_, names) = text.split_once(": one of ").unwrap();
-    let names = names.strip_suffix(')').unwrap().split("), ");
-    names.map(|name| name.rsplit_once(" (").unwrap()).collect()
 }
 
 /// Whether a rule cannot use this value for an operand. All other errors come from the
@@ -2414,7 +2424,7 @@ fn written(
             }
             _ if is_register => format!("$out{form}_{index}"),
             _ if label == Some(index) => "@s".into(),
-            _ if let OperandKind::Names(_) = kind => shown_names(&texts[form][index])[0].0.into(),
+            _ if let OperandKind::Names(_) = kind => shown_names(&texts[form][index])[0].0.clone(),
             _ => {
                 let raw = 0..1u64 << operand.bits.len();
                 let mut values = raw.filter_map(|raw| operand.decode(raw).ok());

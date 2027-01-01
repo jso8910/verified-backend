@@ -261,7 +261,7 @@ fn flags_that_are_not_always_written() {
         only_if_odd(
             compare,
             "ra",
-            |effect| matches!(effect, Effect::WriteRegister { value, .. } if value.expr_width() == Some(1)),
+            |effect| matches!(effect, Effect::WriteRegister { value, .. } if value.width() == Some(1)),
         );
     });
     assert_eq!(processor.compared, Numbers::default());

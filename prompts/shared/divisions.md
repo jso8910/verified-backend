@@ -1,0 +1,1 @@
+LLVM replaces most divisions and remainders by a constant with multiplications before {{whose}} rules see them: unsigned ones if there are rules for `mul` and `mulhu`, signed ones if there are also rules for `mulhs`. So rules for such divisions are then hardly ever used.

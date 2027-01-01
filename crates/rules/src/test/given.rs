@@ -3,13 +3,14 @@
 //!
 //! No value is made up. [`missing`] lists those that the instructions need and that nobody
 //! gave. If a byte of memory is missing, or if the manual does not define an instruction,
-//! the run stops there.
+//! the run stops there. It also stops before an instruction that reads what another one left
+//! unknown.
 use std::collections::BTreeSet;
 
 use super::*;
 use crate::{check::check_given, parse, select::holds_numbers};
 
-/// The value before an instruction, if nobody knows it.
+/// A value that nobody knows.
 const UNKNOWN: &str = "unknown";
 
 /// The name of the PC, which has none in the ABI.
@@ -191,18 +192,8 @@ pub fn run(model: &TargetModel, steps: &[Step], values: &Values) -> Result<Vec<S
         action: Action::Select(steps.to_vec()),
         moves_sp: None,
     };
-    let mut run = Run {
-        model,
-        decoder: &decoder,
-        rule: &rule,
-        compiler: None,
-        order: vec![],
-        values: vec![],
-        case: case(model, steps, values, registers),
-        loaded: vec![],
-        stack_pointer: vec![],
-        rng: StdRng::seed_from_u64(SEED),
-    };
+    let case = case(model, steps, values, registers);
+    let mut run = Run::new(model, &decoder, &rule, None, vec![], case, SEED);
     let mut pools = vec![];
     let numbers = (0..steps.len()).map(|index| {
         let numbers = run.numbers(index, &mut pools);
@@ -238,15 +229,33 @@ pub fn run(model: &TargetModel, steps: &[Step], values: &Values) -> Result<Vec<S
         let address = run.case.placements[index].address;
         places.push((Place::Fixed(model.machine.isa.pc), address));
         let mut parts = vec![];
+        let mut unknown = vec![];
         for place in inputs(model, step) {
-            let value = held(&places, &place).expect("no value is missing");
-            parts.push(format!("{}={value:#x}", show(model, &place)));
+            let shown = show(model, &place);
+            // Each value that was not given is one that an instruction writes.
+            parts.push(match held(&places, &place) {
+                Some(value) => format!("{shown}={value:#x}"),
+                None => {
+                    unknown.push(format!("`{shown}`"));
+                    format!("{shown}={UNKNOWN}")
+                }
+            });
         }
         if model.instructions[step.form].reads_pc {
             parts.push(format!("{PC}={address:#x}"));
         }
         if let Some(first) = parts.first_mut() {
             first.insert_str(0, "reads ");
+        }
+        if !unknown.is_empty() {
+            let results = outputs(model, step).into_iter();
+            parts.extend(results.map(|place| format!("{}: {UNKNOWN}", show(model, &place))));
+            parts.push(format!(
+                "STOPPED: an instruction before gave {} a value that the manual does not say",
+                unknown.join(" and ")
+            ));
+            lines.push(line(index, name, &parts));
+            break;
         }
         let memory = state.state.clone();
         let old = places.clone();
@@ -282,9 +291,17 @@ pub fn run(model: &TargetModel, steps: &[Step], values: &Values) -> Result<Vec<S
         };
         for place in outputs(model, step) {
             let before = held(&old, &place).map_or(UNKNOWN.into(), |value| format!("{value:#x}"));
-            let after = held(&places, &place).expect("the instruction wrote it");
-            parts.push(format!("{}: {before} -> {after:#x}", show(model, &place)));
+            let after = match ran.unknown.contains(&place) {
+                true => UNKNOWN.into(),
+                false => {
+                    let after = held(&places, &place).expect("the instruction wrote it");
+                    format!("{after:#x}")
+                }
+            };
+            parts.push(format!("{}: {before} -> {after}", show(model, &place)));
         }
+        // The state has some value there, but nobody may take it for the right one.
+        places.retain(|(place, _)| !ran.unknown.contains(place));
         for (address, bytes, is_store) in ran.accesses {
             let before = bytes_at(&memory, address, bytes);
             parts.push(match is_store {
@@ -425,6 +442,7 @@ fn case(
         constants: values.constants.clone(),
         addresses: values.addresses.clone(),
         before,
+        unknown: vec![],
     }
 }
 

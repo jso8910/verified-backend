@@ -1,4 +1,4 @@
-What an agent of the optimization harness gets to know about its tools and their arguments. `crates/harness/src/tools/optimization.rs` takes the text below each heading. This text and the headings are not sent. The tools that both harnesses have are described in `crates/harness/src/tools.rs`.
+What an agent of the optimization harness gets to know about its tools and their arguments. `crates/harness/src/tools/optimization.rs` takes the text below each heading. This text and the headings are not sent. The tools that both harnesses have are described in `crates/harness/src/tools.rs`, and `find_instructions` in `prompts/shared/find-instructions.md`.
 
 ### work_list
 
@@ -167,10 +167,6 @@ Which expressions the area is about, and why they matter. The agent sees it. Nev
 ### start_agent.list
 
 The entries of the area, such as `(mul _ #_)`. Can be empty for an agent that looks for larger patterns.
-
-### start_agent.limit
-
-A smaller limit than the normal one, in weighted tokens.
 
 ### wait_for_news
 

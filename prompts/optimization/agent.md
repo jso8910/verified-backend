@@ -46,6 +46,8 @@ If a single program gets clearly slower, although the mean gets better, find out
 
 {{costs}}
 
+{{divisions}}
+
 # Your area
 
 Other agents work at the same time. Each has an area, so that they do not get in each other's way. The first message shows yours. The orchestrator, an agent that divides the work, has described it.

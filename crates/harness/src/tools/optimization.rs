@@ -133,8 +133,10 @@ pub struct StartAgentArguments {
     pub description: String,
     #[schemars(description = text("start_agent.list"))]
     pub list: Vec<String>,
+    /// Nobody is told about it. It only exists so that a call with another limit than the normal
+    /// one hears why it is refused.
     #[serde(default)]
-    #[schemars(description = text("start_agent.limit"))]
+    #[schemars(skip)]
     pub limit: Option<u64>,
 }
 

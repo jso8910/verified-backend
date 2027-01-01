@@ -13,7 +13,7 @@ use rules::{Rule, operation::Operation, work_list::Entry};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Called, End, Options, Reading, kind, length};
+use super::{Called, End, Options, Origins, Reading, kind, length};
 use crate::{Commit, progress::Place, report::kinds, tokens::Weights};
 
 /// Longer texts of agents are cut. The log has all of them.
@@ -140,6 +140,30 @@ impl<'a> Text<'a> {
                 "**The result of this run does not count,** because two answers about a rule \
                  contradict each other. The numbers are only here to find the mistake.\n",
             );
+        }
+        if let Origins::Mismatch(found) = self.options.origins {
+            self.say(
+                "**The result of this run does not count,** because its files do not match \
+                 its log:\n",
+            );
+            for what in found {
+                // It has names of rules.
+                let what = match (self.options.may_show)(what) {
+                    true => cell(what),
+                    false => "(withheld)".into(),
+                };
+                self.say(&format!("- {what}"));
+            }
+            self.say("");
+        }
+        if let Some(why) = self.options.origins.not_checked() {
+            self.say(&format!(
+                "**The origins of its rules were not checked,** because {why}. The result of this \
+                 run does not count as final until they are.\n"
+            ));
+        }
+        if *self.options.origins == Origins::Same {
+            self.say("The origins were compared with the log.\n");
         }
         for (line, program) in &self.run.wrong_measured {
             self.say(&format!(

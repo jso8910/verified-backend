@@ -2751,6 +2751,73 @@ fn finds_instructions_with_their_meaning() {
     }
 }
 
+/// Some instructions of ARM have thousands of characters, and agents asked for many at once.
+#[test]
+fn long_answers_about_instructions_come_in_parts() {
+    let find = |isa, name, characters: Option<usize>, count| {
+        let mut settings = settings();
+        settings.full_matches = count;
+        if let Some(characters) = characters {
+            settings.listed_characters = characters;
+        }
+        let run = Run::start(model(isa), &folder(name), RUN, settings).unwrap();
+        move |arguments| match run.call_json("a", "find_instructions", &arguments) {
+            Ok(answer) => Ok(json!(answer)),
+            Err(error) => Err(error),
+        }
+    };
+    let list = |answer: &Value, what: &str| answer[what].as_array().unwrap().clone();
+    let named = |answer: &Value| {
+        let shown = list(answer, "instructions").into_iter();
+        shown.map(|one| one["name"].clone()).collect::<Vec<_>>()
+    };
+    // An ISA with few instructions is not cut.
+    let small = find("toymin", "few-instructions", None, 100)(json!({})).unwrap();
+    assert!(named(&small).len() > 10 && list(&small, "others").is_empty());
+    assert_eq!(small.get("note"), None);
+
+    let whole = find("toyflags", "whole-instructions", Some(1_000_000), 1_000)(json!({})).unwrap();
+    let all = named(&whole);
+    let length = |value: &Value| value.to_string().chars().count();
+    // The names of all count first, and three instructions fit exactly.
+    let meanings = &list(&whole, "instructions")[..3];
+    let edge = length(&json!(all)) + meanings.iter().map(length).sum::<usize>();
+    for (folder, characters, count, shown) in [
+        ("at-the-limit", edge, 1_000, 3),
+        ("below-the-limit", edge - 1, 1_000, 2),
+        ("only-two", edge, 2, 2),
+        ("no-room", 0, 1_000, 1),
+    ] {
+        let find = find("toyflags", folder, Some(characters), count);
+        let first = find(json!({})).unwrap();
+        assert_eq!(named(&first), all[..shown], "{folder}");
+        // The name in the note leads to the next part, until nothing is left.
+        let (mut seen, mut part) = (vec![], first);
+        loop {
+            let shown = named(&part);
+            let last = shown.last().expect("each part has an instruction").clone();
+            seen.extend(shown);
+            assert_eq!(list(&part, "others"), all[seen.len()..], "{folder}");
+            let Some(note) = part.get("note") else { break };
+            let note = note.as_str().unwrap();
+            let left = format!("{} more instructions fit", all.len() - seen.len());
+            let next = format!("`{}` as `after`", last.as_str().unwrap());
+            assert!(note.starts_with(&left) && note.contains(&next), "{note}");
+            part = find(json!({ "after": last })).unwrap();
+        }
+        assert_eq!(seen, all, "{folder}");
+        // Nothing comes after the last one, but that is no reason for fewer filters.
+        let end = find(json!({ "after": all.last() })).unwrap();
+        assert_eq!((named(&end), list(&end, "others")), (vec![], vec![]));
+        assert_eq!(end["notation"], whole["notation"]);
+        // `SUB` exists, but it is not in this list.
+        for wrong in ["SUB", "nothing"] {
+            let why = find(json!({ "name": "ADD", "after": wrong })).unwrap_err();
+            assert!(why.contains(&format!("`{wrong}`")) && why.contains("without `after`"));
+        }
+    }
+}
+
 /// The numbers are calculated by hand from the table of RV32IM in docs/instruction-costs.md:
 /// 3 for `mul`, 2 for a load, 38 for a division, and 1 for an addition.
 #[test]

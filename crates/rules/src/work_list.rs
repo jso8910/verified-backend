@@ -5,6 +5,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     fmt,
     slice::from_ref,
+    sync::Arc,
 };
 
 use isa_abi::registers::{Preservation, ReturnAddress};
@@ -15,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Action, Node, Rule, RuleSet,
+    cases::KnownCases,
     check::{unequal_inputs, unusable},
     compiler::{
         Answer, Compiler, Endless, Free, Register, Stage, Tree, Undecided, with_enough_stack,
@@ -1178,12 +1180,12 @@ fn unique(names: &[String]) -> Vec<String> {
 /// that may end are not in the answer, however long they take: the list calls such an
 /// entry undecided. Neither are those after which another rule has a way, because the
 /// compiler takes that one.
-pub fn cycles(model: &TargetModel, rules: &RuleSet) -> Result<Vec<Cycle>, NoList> {
-    with_enough_stack(|| find_cycles(model, rules))
+pub fn cycles(cases: &Arc<KnownCases>, rules: &RuleSet) -> Result<Vec<Cycle>, NoList> {
+    with_enough_stack(|| find_cycles(cases, rules))
 }
 
-fn find_cycles(model: &TargetModel, rules: &RuleSet) -> Result<Vec<Cycle>, NoList> {
-    let compiler = Compiler::new(model, rules).map_err(NoList::Refused)?;
+fn find_cycles(cases: &Arc<KnownCases>, rules: &RuleSet) -> Result<Vec<Cycle>, NoList> {
+    let compiler = Compiler::with_cases(cases, rules).map_err(NoList::Refused)?;
     let mut cycles: Vec<Cycle> = vec![];
     for (index, rule) in compiler.rules().enumerate() {
         match rule.action {
@@ -1264,8 +1266,13 @@ impl WorkList {
     /// The same list, but only if every question to the solver had an answer. Otherwise,
     /// an entry could look open or broken only because the computer was busy.
     pub fn decided(model: &TargetModel, rules: &RuleSet) -> Result<Self, NoList> {
+        Self::decided_with(&KnownCases::new(model), rules)
+    }
+
+    /// The same list, but the solver only gets the questions that are new.
+    pub fn decided_with(cases: &Arc<KnownCases>, rules: &RuleSet) -> Result<Self, NoList> {
         with_enough_stack(|| {
-            let compiler = Compiler::new(model, rules).map_err(NoList::Refused)?;
+            let compiler = Compiler::with_cases(cases, rules).map_err(NoList::Refused)?;
             Self::decided_by(&compiler)
         })
     }
@@ -1711,6 +1718,24 @@ mod tests {
         rules
     }
 
+    /// With the hand-written rules of all eight ISAs.
+    fn for_each_target(check: impl Fn(&TargetModel, &RuleSet)) {
+        for (machine, abi) in [
+            (toy_isas::toymin::machine(), toy_isas::toymin::abi()),
+            (toy_isas::toyflags::machine(), toy_isas::toyflags::abi()),
+            (toy_isas::toyshort::machine(), toy_isas::toyshort::abi()),
+            (toy_isas::toymixed::machine(), toy_isas::toymixed::abi()),
+            (isa_riscv::machine(), isa_riscv::abi::ilp32()),
+            (isa_lanai::machine(), isa_lanai::abi::abi()),
+            (isa_or1k::machine(), isa_or1k::abi::abi()),
+            (isa_arm::machine(), isa_arm::abi::aapcs32()),
+        ] {
+            let model = TargetModel::derive(&machine, &abi).unwrap();
+            let rules = hand_written_rules(&model);
+            check(&model, &rules);
+        }
+    }
+
     #[test]
     fn says_which_comparisons_an_entry_is_for() {
         for (comparison, names) in COMPARISONS.into_iter().zip([
@@ -1758,24 +1783,13 @@ mod tests {
     /// finds, and nothing in the list may change.
     #[test]
     fn examples_and_the_solver_find_the_same_hidden_rules() {
-        for (machine, abi) in [
-            (toy_isas::toymin::machine(), toy_isas::toymin::abi()),
-            (toy_isas::toyflags::machine(), toy_isas::toyflags::abi()),
-            (toy_isas::toyshort::machine(), toy_isas::toyshort::abi()),
-            (toy_isas::toymixed::machine(), toy_isas::toymixed::abi()),
-            (isa_riscv::machine(), isa_riscv::abi::ilp32()),
-            (isa_lanai::machine(), isa_lanai::abi::abi()),
-            (isa_or1k::machine(), isa_or1k::abi::abi()),
-            (isa_arm::machine(), isa_arm::abi::aapcs32()),
-        ] {
-            let model = TargetModel::derive(&machine, &abi).unwrap();
-            let rules = hand_written_rules(&model);
-            let list = WorkList::decided(&model, &rules).unwrap();
-            let mut compiler = Compiler::new(&model, &rules).unwrap();
+        for_each_target(|model, rules| {
+            let list = WorkList::decided(model, rules).unwrap();
+            let mut compiler = Compiler::new(model, rules).unwrap();
             compiler.ask_everything();
             let asked = WorkList::decided_by(&compiler).unwrap();
             assert_eq!(format!("{list:#?}"), format!("{asked:#?}"));
-        }
+        });
     }
 
     /// One of two better rules can be enough for all constants. An example can only show that it
@@ -1857,5 +1871,77 @@ mod tests {
         compiler.fail(broken("second"));
         let decided = WorkList::decided_by(&compiler);
         assert_eq!(decided.unwrap_err(), NoList::Failed("first".into()));
+    }
+
+    /// Lists that share answers are the same as those that do not, also if the answers come
+    /// from other rules, and if several are made at the same time.
+    #[test]
+    fn kept_answers_change_no_list() {
+        for_each_target(|model, rules| {
+            let isa = &model.machine.name;
+            let text = |list: Result<WorkList, NoList>| format!("{:#?}", list.unwrap());
+            let alone = |rules: &RuleSet| {
+                let cases = KnownCases::new(model);
+                let list = text(WorkList::decided_with(&cases, rules));
+                (list, cases.asked())
+            };
+            // Without the last rule with a condition, as if somebody submits it now.
+            let mut fewer = rules.clone();
+            let last = rules
+                .rules
+                .iter()
+                .rposition(|rule| rule.condition.is_some());
+            if let Some(last) = last {
+                fewer.rules.remove(last);
+            }
+            let ((list, asked), (shorter, asked_first)) = (alone(rules), alone(&fewer));
+
+            let cases = KnownCases::new(model);
+            let shared = |rules| text(WorkList::decided_with(&cases, rules));
+            assert_eq!(shared(&fewer), shorter, "{isa}");
+            assert_eq!(cases.asked(), asked_first, "{isa}");
+            assert_eq!(shared(rules), list, "{isa}");
+            let all = cases.asked();
+            // Some have an answer already, and the last check shows that none is asked twice.
+            assert!(all < asked_first + asked, "{isa}");
+            println!(
+                "{isa}: {asked_first} questions, then {} of {asked}",
+                all - asked_first
+            );
+            std::thread::scope(|scope| {
+                for (rules, expected) in [(rules, &list), (&fewer, &shorter), (rules, &list)] {
+                    scope.spawn(move || assert_eq!(&shared(rules), expected, "{isa}"));
+                }
+            });
+            assert_eq!((cases.asked(), cases.answered()), (all, all), "{isa}");
+        });
+    }
+
+    /// An agent can submit a rule again with the same name and another text.
+    #[test]
+    fn a_name_says_nothing_about_the_answer() {
+        let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let cases = KnownCases::new(&model);
+        for (condition, is_possible) in [
+            ("c == 0x1234567", true),
+            ("c == 0x1234567 && c == 0x1234568", false),
+            ("c == 0x1234568", true),
+            ("c == 0x1234567", true),
+        ] {
+            let text = format!(
+                "select rule\n  (add $a #c)\n  if {condition}\n  ADDI rd=$dst ra=$a imm=0\n"
+            );
+            let set = RuleSet::parse(&model, &text).unwrap();
+            let compiler = Compiler::with_cases(&cases, &set).unwrap();
+            let why = compiler.why_hidden(0).unwrap();
+            let never = "no constants meet its conditions";
+            assert_eq!(
+                why.as_deref(),
+                (!is_possible).then_some(never),
+                "{condition}"
+            );
+        }
+        assert_eq!(cases.answered(), 3);
     }
 }

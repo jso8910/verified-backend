@@ -118,16 +118,21 @@ pub fn proofs_of(rules: &Path) -> PathBuf {
 /// The proofs beside a rule file, if there are any.
 pub fn read_proofs(scope: &Scope<'_>, rules: &Path) -> Result<Option<ProofFile>> {
     let path = proofs_of(rules);
+    let file = read_if_there(scope, &path)?.map(|text| {
+        let file = ProofFile::read(&text).map_err(|error| anyhow!("{error}"));
+        file.with_context(|| format!("cannot read {}", path.display()))
+    });
+    file.transpose()
+}
+
+/// The text of a file, or `None` if there is no such file.
+pub(crate) fn read_if_there(scope: &Scope<'_>, file: &Path) -> Result<Option<String>> {
     let is_missing = |error: &Error| {
         let error = error.downcast_ref::<io::Error>();
         error.is_some_and(|error| error.kind() == io::ErrorKind::NotFound)
     };
-    match scope.read(&path) {
-        Ok(text) => {
-            let file = ProofFile::read(&text).map_err(|error| anyhow!("{error}"));
-            file.map(Some)
-                .with_context(|| format!("cannot read {}", path.display()))
-        }
+    match scope.read(file) {
+        Ok(text) => Ok(Some(text)),
         Err(error) if is_missing(&error) => Ok(None),
         Err(error) => Err(error),
     }

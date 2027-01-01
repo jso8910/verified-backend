@@ -245,6 +245,8 @@ The error for an undescribed effect gives the reason from the specification: "`S
 
 **Undefined cases.** A manual leaves some cases undefined, such as a division by 0 on OpenRISC. The specification still calculates something there. A proof about instructions [must show that none of these cases happens](target-model.md#sequences-of-instructions). The random tester reports a rule that reaches such a case with inputs for which the behavior of the pattern is defined. This includes inputs for which only its result is undefined, such as a shift by 32 or more. LLVM may still run the instructions there and drop the result, so they [must not do anything else](decisions.md#prover) ([decision](decisions.md#what-the-manuals-leave-open)). `vb model ISA` lists the cases as "the manual does not define it if".
 
+**Unknown values.** Some of Lanai's instructions leave a flag with [a value that nobody knows](target-model.md#values-that-an-instruction-leaves-unknown). The random tester gives it a random one each time, and a rule must be right for all of them. An example of a wrong rule names the value.
+
 ### Random inputs
 
 A rule gets random inputs until it has passed for 1000. `vb prove` gives this about one second per rule, and `vb check-rules` as long as it needs. An input *counts* if the rule applied, and the result of the pattern was defined.

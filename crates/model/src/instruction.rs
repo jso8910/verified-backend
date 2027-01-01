@@ -3,7 +3,8 @@ use std::slice;
 
 use isa_spec::{
     instruction_semantics::{
-        Effect, Expr, add, bool_const, constant, equal, extract, not_expr, read_memory, select, sub,
+        Effect, Expr, RegisterValue, add, bool_const, constant, equal, extract, not_expr,
+        read_memory, select, sub,
     },
     isa_specification::ArchitecturalRegister,
     syntax::OperandKind,
@@ -85,6 +86,10 @@ impl<'a> Facts<'a> {
         let form = &self.form;
         let address = self.return_address(slot_size);
         for (guard, register, value) in form.register_writes() {
+            // An address that is not always known is no link.
+            let Some(value) = value.known() else {
+                continue;
+            };
             let named = form.name(register)?;
             if named == Named::Fixed(form.context.machine.isa.pc) || value.expr_width() != Some(32)
             {
@@ -182,6 +187,9 @@ fn check_windows(form: &Form) -> Result<(), String> {
     };
     let (mut from, mut to) = (vec![], vec![]);
     for (_, register, value) in form.register_writes() {
+        // A copy that happens only in some cases also counts, with a guard or because the
+        // value is unknown in the others.
+        let (RegisterValue::Known(value) | RegisterValue::KnownIf { value, .. }) = value;
         // Flags have one bit.
         if let Expr::ReadRegister {
             register: source,
@@ -617,6 +625,7 @@ fn transfer(
         if accesses.name(register, std::slice::from_ref(guard))? != Named::Fixed(pc) {
             continue;
         }
+        let value = value.known().ok_or("it can jump to an unknown address")?;
         // Some specifications write the next address when a branch is not taken.
         let mut jumps = vec![];
         let all = cases(guard.clone(), value);

@@ -26,7 +26,8 @@
 //! only the search, without an LLM. It ends the run, and prints and saves its report. If the
 //! search finds very many rules for larger patterns, the run waits until `--larger-rules`
 //! says what to do with them.
-//! `vb breakdown <run> [--hand-written <file>]` prints what a run did, from its log.
+//! `vb breakdown <run> [--hand-written <file>] [--rules <folder>]` prints what a run did, from
+//! its log. Fails if the files of the run in this folder, or in `rules`, do not match the log.
 //! `vb generate <directory> [--rules <directory>] <isa>...` writes LLVM targets. Only
 //! with rules can they compile programs. Each rule must have a valid proof beside the
 //! rule file, and come from a run. `--allow-hand-written` and `--allow-unproved` are for
@@ -273,24 +274,25 @@ fn dispatch_public(scope: &Scope<'_>, arguments: &[&str], question_limit: Durati
             })
         }
         ["breakdown", run, options @ ..] => {
-            let hand_written = match options {
-                [] => None,
-                ["--hand-written", file] => Some(*file),
+            let (hand_written, rules) = match options {
+                [] => (None, None),
+                ["--hand-written", file] => (Some(*file), None),
+                ["--rules", folder] => (None, Some(*folder)),
+                ["--hand-written", file, "--rules", folder]
+                | ["--rules", folder, "--hand-written", file] => (Some(*file), Some(*folder)),
                 _ => bail!("{}", usage()),
             };
-            let (text, is_contradicted) = breakdown(scope, run, hand_written)?;
+            let finished = Path::new(rules.unwrap_or(run::RULES));
+            let (text, problem) = breakdown(scope, run, hand_written, finished)?;
             write!(std::io::stdout(), "{text}")?;
             writeln!(
                 std::io::stderr(),
                 "It quotes agents. Look through it before it goes into git."
             )?;
-            if is_contradicted {
-                bail!(
-                    "the result of this run does not count: two answers about a rule contradict \
-                     each other"
-                );
+            match problem {
+                Some(problem) => bail!(problem),
+                None => Ok(()),
             }
-            Ok(())
         }
         ["mcp", "selection", isa, run, "--seconds", limit] => {
             let limit = seconds(limit)?;

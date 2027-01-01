@@ -10,7 +10,9 @@ use std::{
 use model::TargetModel;
 use proofs::Origin;
 use rules::{
-    Rule, RuleSet, steps,
+    Rule, RuleSet,
+    cases::KnownCases,
+    steps,
     work_list::{Section, State as EntryState, WorkList},
 };
 use serde_json::Value;
@@ -25,6 +27,7 @@ pub use crate::shared::{LargerRules, Settings};
 use crate::{
     in_steps::{AllSteps, HIDDEN_STEPS, fact_list, hide_steps, proved_facts},
     log::{Event, Notes, Reason},
+    origins::{Source, no_source, source_of},
     proved::{Marked, NotChanged, NotProved, ProvedRule, Rules, nameless, preview, prove, set_of},
     review::{differences, endless, missing, objections, review},
     shared::{Harness, Shared, Step, current, fitting, fitting_by},
@@ -60,8 +63,8 @@ pub struct Entries {
     /// The rules in each `check` that an agent called, by the line of the call. As soon as
     /// there is an answer, only those that were proved.
     checks: BTreeMap<u64, Check>,
-    /// The lines of all searches.
-    searched: BTreeSet<u64>,
+    /// Who added rules, by the line that is the number of these rules.
+    sources: BTreeMap<u64, Source>,
     /// The entry that an agent gave up, with the reason, by the line of the call.
     given_up: BTreeMap<u64, (String, String)>,
     search: Progress,
@@ -115,8 +118,8 @@ impl<'m> Harness<'m> for Selection {
     const TAKES_COMBINES: bool = false;
     type Own = Entries;
 
-    fn own(model: &TargetModel, rules: &Rules) -> Result<Entries, String> {
-        let (list, _) = review(model, &rules.marked()).map_err(|(_, error)| error)?;
+    fn own(cases: &Arc<KnownCases>, rules: &Rules) -> Result<Entries, String> {
+        let (list, _) = review(cases, &rules.marked()).map_err(|(_, error)| error)?;
         // Another version of the tool can say something else than before, and so can a rule
         // without an answer about the stack pointer that had one before.
         if let Some(reason) = &list.refused {
@@ -130,7 +133,7 @@ impl<'m> Harness<'m> for Selection {
             since: BTreeMap::new(),
             submissions: BTreeMap::new(),
             checks: BTreeMap::new(),
-            searched: BTreeSet::new(),
+            sources: BTreeMap::new(),
             given_up: BTreeMap::new(),
             search: Progress::default(),
         })
@@ -486,10 +489,10 @@ impl<'m> Run<'m> {
                     // Only if a rule is replaced twice.
                     Err(text) => return Ok((None, vec![(Reason::Names, text)])),
                 };
-                let (after, reason) = review(self.model, &all)?;
+                let (after, reason) = review(&self.cases, &all)?;
                 let new = set_of(&new).rules;
                 let number_of = |name: &str| rules.number_of(name);
-                let mut reasons = endless(self.model, &set_of(&all), &new, number_of)?;
+                let mut reasons = endless(&self.cases, &set_of(&all), &new, number_of)?;
                 reasons.extend(objections(&before, (&after, reason), |_| true));
                 Ok((Some(after), reasons))
             };
@@ -779,16 +782,9 @@ impl Entries {
     /// Who added a rule to the run with this name. The number of the rule is the line of the
     /// call, or of the search.
     fn origin(&self, number: u64, run: &str) -> Result<Origin, String> {
-        if self.submissions.contains_key(&number) {
-            return Ok(Origin::Llm(run.into()));
-        }
-        match self.searched.contains(&number) {
-            true => Ok(Origin::Search(run.into())),
-            false => Err(format!(
-                "line {} of the log neither submits rules nor has a search",
-                number + 1
-            )),
-        }
+        let source = self.sources.get(&number);
+        let source = source.ok_or_else(|| no_source(number))?;
+        Ok(source(run.into()))
     }
 
     /// Whether an agent may see the steps of a submission for this rule: its own, and those
@@ -809,6 +805,9 @@ impl Entries {
     /// understand them in the same way.
     fn add(&mut self, model: &TargetModel, number: u64, event: &Event) {
         self.search.add(number, event);
+        if let Some(source) = source_of(event) {
+            self.sources.insert(number, source);
+        }
         match event {
             Event::Assigned { agent, entries } => {
                 let since = self.since.entry(agent.clone()).or_default();
@@ -870,7 +869,6 @@ impl Entries {
                 }
                 _ => {}
             },
-            Event::Searched(_) => _ = self.searched.insert(number),
             // What only the log says about proofs is not remembered, so that no tool can
             // show it by accident. Only which facts are proved is.
             Event::Answered {
@@ -1321,6 +1319,33 @@ mod tests {
         assert!(written.contains("select sub"), "{written}");
     }
 
+    /// Each submission makes the whole list again, and a run that continues does too.
+    #[test]
+    fn a_run_asks_the_solver_only_what_is_new() {
+        let model = model("toymin");
+        let folder = folder("known-cases");
+        let run = Run::start(model, &folder, RUN, Settings::new(LIMIT)).unwrap();
+        run.assign("a", &["`add`", "`sub`"].map(String::from))
+            .unwrap();
+        let small = "select small\n  (add $a #c)\n  if c >= 0 && c < 0x1234\n  \
+                     ADDI rd=$dst ra=$a imm=c";
+        let small = json!({ "rules": small });
+        run.call_json("a", "submit_rule", &small).unwrap();
+        let asked = run.cases.asked();
+        assert!(asked > 0);
+        assert_eq!(run.cases.answered(), asked);
+        // The list of this submission has all questions about `small` again.
+        submit(&run, "sub", "SUB").unwrap();
+        assert_eq!(names(&run), ["small", "sub"]);
+        assert_eq!(run.cases.asked(), asked);
+
+        let list = json!(*run.work_list().unwrap());
+        drop(run);
+        let run = Run::resume(model, &folder, RUN, &folder, Settings::new(LIMIT)).unwrap();
+        assert_eq!(json!(*run.work_list().unwrap()), list);
+        assert_eq!(run.cases.answered(), run.cases.asked());
+    }
+
     /// Neither the check of a rule nor the work list may then say that a rule is wrong, or
     /// accept it.
     #[test]
@@ -1340,7 +1365,7 @@ mod tests {
         let mut forms = unknown.syntax.forms.iter_mut();
         let form = forms.find(|form| form.form.name == "LW").unwrap();
         form.instruction = Box::leak(Box::new(with_unknown_guards(form.instruction)));
-        run.model = Box::leak(Box::new(unknown));
+        run.change_model(Box::leak(Box::new(unknown)));
 
         let load = "select load\n  (load32 $a)\n  LW rd=$dst ra=$a imm=0";
         let load = run.call_json("a", "submit_rule", &json!({ "rules": load }));

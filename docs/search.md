@@ -41,7 +41,7 @@ An operand of an instruction can be:
 
 The random tester would take too long for all candidates. So `trial.rs` runs one instruction once for each input, and compares the result with all patterns of the same shape. The inputs are fixed, and constants are chosen so that the instruction can hold them.
 
-A trial only leaves out candidates. Whatever it cannot run stays, for example everything with a symbol, because only the linker fills in the address. It also leaves out rules for shifts that apply only to distances of 0, or of 32 and more.
+A trial only leaves out candidates. Whatever it cannot run stays, for example everything with a symbol, because only the linker fills in the address. A trial decides nothing if the register of the result gets [a value that nobody knows](target-model.md#values-that-an-instruction-leaves-unknown). It also leaves out rules for shifts that apply only to distances of 0, or of 32 and more.
 
 ### Decisions
 
