@@ -4,7 +4,7 @@ use std::{
     fs,
     path::Path,
     process::Command,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -29,22 +29,22 @@ fn text(isa: &str) -> String {
 struct Shared {
     /// Rules whose [`Rule::moves_sp`] is known. The prover needs only the rule and the model
     /// for it, so the other rules of a set make no difference.
-    marked: Mutex<Vec<Rule>>,
-    /// The list of each set of rules, so that nobody makes the same one twice.
-    lists: Mutex<Vec<(RuleSet, Arc<OnceLock<WorkList>>)>>,
+    marked: Vec<Rule>,
+    /// The list of all hand-written rules.
+    complete: Option<WorkList>,
 }
 
-fn shared(isa: &str) -> Arc<Shared> {
-    static ALL: Mutex<BTreeMap<String, Arc<Shared>>> = Mutex::new(BTreeMap::new());
+/// What is known about an ISA. One thread at a time works on each.
+fn shared(isa: &str) -> Arc<Mutex<Shared>> {
+    static ALL: Mutex<BTreeMap<String, Arc<Mutex<Shared>>>> = Mutex::new(BTreeMap::new());
     ALL.lock().unwrap().entry(isa.into()).or_default().clone()
 }
 
-/// Asks the prover about each rule only once, because it needs many seconds for some. One
-/// thread at a time asks about the rules of an ISA, but about several of them at once.
+/// Asks the prover about each rule only once, because it needs many seconds for some.
 fn marked(model: &TargetModel, text: &str) -> RuleSet {
     let mut rules = RuleSet::parse(model, text).unwrap();
     let shared = shared(&model.machine.name);
-    let known = &mut *shared.marked.lock().unwrap();
+    let known = &mut shared.lock().unwrap().marked;
     for rule in &mut rules.rules {
         let is_same = |old: &&Rule| {
             let moves_sp = rule.moves_sp;
@@ -55,38 +55,25 @@ fn marked(model: &TargetModel, text: &str) -> RuleSet {
         };
         rule.moves_sp = known.iter().find(is_same).and_then(|old| old.moves_sp);
     }
-    rules.rules = programs::in_parallel(&rules.rules, |rule| {
-        let rules = vec![rule.clone()];
-        let mut alone = RuleSet { rules };
-        prover::mark_all(model, &mut alone, Duration::from_secs(60)).unwrap();
-        alone.rules.remove(0)
-    });
+    prover::mark_all(model, &mut rules, Duration::from_secs(60)).unwrap();
     let new = rules.rules.iter().filter(|rule| !known.contains(rule));
     let new: Vec<_> = new.cloned().collect();
     known.extend(new);
     rules
 }
 
-fn list(model: &TargetModel, text: &str) -> WorkList {
-    list_of(model, &marked(model, text))
+/// The list of all hand-written rules of an ISA.
+fn complete(model: &TargetModel) -> WorkList {
+    let isa = &model.machine.name;
+    let rules = marked(model, &text(isa));
+    let shared = shared(isa);
+    let known = &mut shared.lock().unwrap().complete;
+    let list = known.get_or_insert_with(|| WorkList::new(model, &rules).unwrap());
+    list.clone()
 }
 
-/// The list of marked rules. Others can make other lists meanwhile.
-fn list_of(model: &TargetModel, rules: &RuleSet) -> WorkList {
-    let shared = shared(&model.machine.name);
-    let list = {
-        let mut lists = shared.lists.lock().unwrap();
-        match lists.iter().find(|(known, _)| known == rules) {
-            Some((_, list)) => list.clone(),
-            None => {
-                let list = Arc::default();
-                lists.push((rules.clone(), Arc::clone(&list)));
-                list
-            }
-        }
-    };
-    let list = list.get_or_init(|| WorkList::new(model, rules).unwrap());
-    list.clone()
+fn list(model: &TargetModel, text: &str) -> WorkList {
+    WorkList::new(model, &marked(model, text)).unwrap()
 }
 
 fn errors(list: &WorkList) -> Vec<&str> {
@@ -107,7 +94,7 @@ type Case<'a> = (&'a [&'a str], &'a str, &'a [&'a str]);
 fn check(isa: &str, cases: &[Case]) {
     with_model(isa, |model, _| {
         let all = text(isa);
-        let complete = list(model, &all);
+        let complete = complete(model);
         assert!(errors(&complete).is_empty(), "{complete}");
         // Three at the same time, because some lists need many seconds.
         let next = Mutex::new(cases.iter());
@@ -209,42 +196,34 @@ fn a_rule_must_be_safe_for_the_stack_pointer() {
             without(&text("arm7tdmi"), left_out),
             lower(copied)
         );
-        let set = marked(model, &rules);
+        let mut set = marked(model, &rules);
         assert_eq!(
             set.rules.last().unwrap().moves_sp,
             Some(StackPointer::MustNot)
         );
-        // All at the same time, because each list needs many seconds.
-        let answers = [
-            StackPointer::Unknown,
-            StackPointer::MustNot,
-            StackPointer::May,
-        ];
-        let entries = programs::in_parallel(&answers, |answer| {
-            let mut set = set.clone();
-            set.rules.last_mut().unwrap().moves_sp = Some(*answer);
-            let mut entries = list_of(model, &set).entries.into_iter();
+        let mut entry = |answer| {
+            set.rules.last_mut().unwrap().moves_sp = Some(answer);
+            let list = WorkList::new(model, &set).unwrap();
+            let mut entries = list.entries.into_iter();
             let entry = entries.find(|entry| entry.name == "adding -8 to `sp`");
             let entry = entry.unwrap();
             (entry.state, entry.problem.unwrap_or_default())
-        });
-        let [unknown, must_not, may] = &entries[..] else {
-            panic!("one entry for each answer");
         };
         // Without an answer in time, the entry is just as open, but says why.
         let reason = "The rule `lower` matches, but the prover has no answer whether it may \
                       move the stack pointer";
-        let (state, problem) = unknown;
+        let (state, problem) = entry(StackPointer::Unknown);
         assert!(
-            *state == State::Open && problem.contains(reason),
+            state == State::Open && problem.contains(reason),
             "{problem}"
         );
-        let (state, problem) = must_not;
+        let (state, problem) = entry(StackPointer::MustNot);
         assert!(
-            *state == State::Open && !problem.contains("lower"),
+            state == State::Open && !problem.contains("lower"),
             "{problem}"
         );
-        assert_eq!(may.0, State::Covered);
+        let (state, _) = entry(StackPointer::May);
+        assert_eq!(state, State::Covered);
         Ok(())
     })
     .unwrap();
@@ -1062,16 +1041,12 @@ fn refused_rules() {
     let reason = "rule `select_product`: `MUL_COND` changes a register that may have to be \
                   copied first, but no rule copies `r0` to `r1` without changing anything else, \
                   such as flags";
-    // Both at the same time, because each needs many seconds.
-    let options: [&[_]; 2] = [&[], &["--json"]];
-    let printed = programs::in_parallel(&options, |options| print_list("arm7tdmi", file, options));
-    let [printed, json] = &printed[..] else {
-        panic!("one output for each");
-    };
+    let printed = print_list("arm7tdmi", file, &[]);
     assert!(printed.starts_with("arm7tdmi: rules cover 54 of 54 required"));
     let end = format!("\n`vb generate` refuses these rules: {reason}.\n");
     assert!(printed.ends_with(&end), "{printed}");
-    let list: serde_json::Value = serde_json::from_str(json).unwrap();
+    let printed = print_list("arm7tdmi", file, &["--json"]);
+    let list: serde_json::Value = serde_json::from_str(&printed).unwrap();
     assert_eq!(list["refused"], reason);
 }
 
