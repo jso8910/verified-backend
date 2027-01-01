@@ -11,6 +11,35 @@
 using namespace llvm;
 using namespace llvm::@ID@;
 
+bool @ID@TargetLowering::shouldLocalize(const MachineInstr &MI,
+                                        const TargetTransformInfo *TTI) const {
+  if (!TargetLowering::shouldLocalize(MI, TTI))
+    return false;
+  // The selector inserts nothing here.
+  RuleSelector Selector(*const_cast<MachineBasicBlock *>(MI.getParent()),
+                        const_cast<MachineInstr &>(MI), MI.getDebugLoc());
+  APInt Number;
+  switch (MI.getOpcode()) {
+  case TargetOpcode::G_GLOBAL_VALUE:
+    return !Selector.isLoaded(Selector.target(MI.getOperand(1)));
+  case TargetOpcode::G_CONSTANT:
+    Number = MI.getOperand(1).getCImm()->getValue();
+    break;
+  case TargetOpcode::G_FCONSTANT:
+    Number = MI.getOperand(1).getFPImm()->getValueAPF().bitcastToAPInt();
+    break;
+  default:
+    return true;
+  }
+  // The legalizer extends it like this, and then makes words of it.
+  unsigned Bits = Number.getBitWidth(), Words = divideCeil(Bits, 32);
+  Number = Bits % 8 == 0 ? Number.sext(32 * Words) : Number.zext(32 * Words);
+  return none_of(seq(Words), [&](unsigned Word) {
+    return Selector.isLoaded(
+        Selector.constant(Number.extractBits(32, 32 * Word).getSExtValue()));
+  });
+}
+
 bool @ID@TargetLowering::isLegalAddressingMode(const DataLayout &DL,
                                                const AddrMode &AM, Type *Ty,
                                                unsigned AS,

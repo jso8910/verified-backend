@@ -6,6 +6,7 @@ mod calls;
 mod clang;
 mod codegen;
 mod combines;
+mod constants;
 mod copies;
 #[path = "../../../../tests/expressions.rs"]
 mod expressions;
@@ -80,6 +81,10 @@ checks! {
     loops_without_counter: |t| codegen::check_loop(t.tools);
     merged_variables: |t| passes::check_merged(t.isa, t.model, t.tools);
     promoted_calculations: |t| passes::check_promoted(t.isa, t.model, t.tools);
+    constants_of_loops: |t| constants::check_loops(t.isa, t.model, t.tools);
+    constants_again: |t| constants::check_again(t.isa, t.model, t.tools);
+    constant_arguments: |t| constants::check_arguments(t.isa, t.model, t.tools);
+    frame_addresses: |t| constants::check_addresses(t.isa, t.model, t.tools);
     plain_addresses: |t| codegen::check_plain_addresses(t.tools);
     unsupported_features: |t| codegen::check_unsupported(t.model, t.tools);
     refused_features: |t| refused::check(t.model, t.tools);

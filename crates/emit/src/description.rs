@@ -309,6 +309,11 @@ fn properties(
             leaves && transfer.is_some_and(|t| !t.conditional),
         ),
         ("ReadsPC", facts.reads_pc && transfer.is_none()),
+        // `isReMaterializableImpl` in InstrInfo.cpp also looks at the operands.
+        (
+            "isReMaterializable",
+            layout.results == 1 && !has_list && depends_on_operands(model, index, &registers),
+        ),
     ];
     let flags = flags.into_iter().filter(|(_, value)| *value);
     let_in(
@@ -317,6 +322,22 @@ fn properties(
         facts.delay_slots,
         flags.map(|(name, _)| name),
     )
+}
+
+/// Whether an instruction only calculates a result from its operands, wherever it is: it
+/// changes nothing else, such as a flag, and reads no memory, no PC and no other register
+/// whose value can change. `registers` are those that it uses besides its operands, or those
+/// of the whole rule that it is in.
+pub(crate) fn depends_on_operands(model: &TargetModel, index: usize, registers: &Sequence) -> bool {
+    let facts = &model.instructions[index];
+    let is_constant = |register| model.abi.registers.constant(register).is_some();
+    model::does_only_its_effects(model.syntax.forms[index].form, facts)
+        && facts.memory.is_empty()
+        && !facts.reads_pc
+        && facts.transfer.is_none()
+        && facts.delay_slots == 0
+        && registers.defs.is_empty()
+        && registers.uses.iter().copied().all(is_constant)
 }
 
 /// `let ... in` for an instruction that uses these registers besides its
@@ -465,31 +486,55 @@ mod tests {
     /// LLVM must not run them where the program would not.
     #[test]
     fn undefined_cases_are_side_effects() {
-        let flagged = with_side_effects(&isa_or1k::machine(), &isa_or1k::abi::abi());
+        let flag = "hasSideEffects";
+        let flagged = instructions_with(flag, &isa_or1k::machine(), &isa_or1k::abi::abi());
         // `NOP_K` is not undefined, but can have a meaning in a simulator.
         assert_eq!(flagged, ["DIV", "DIVU", "NOP_K"]);
         // The second one always shifts by register 0, which is 0.
-        let flagged = with_side_effects(&isa_lanai::machine(), &isa_lanai::abi::abi());
+        let flagged = instructions_with(flag, &isa_lanai::machine(), &isa_lanai::abi::abi());
         let has = |name: &str| flagged.iter().any(|flagged| flagged == name);
         assert!(has("LD_RRM_SH") && !has("LD_RRM_SH_ZERO"), "{flagged:?}");
     }
 
-    /// The instructions with the flag `hasSideEffects`.
-    fn with_side_effects(machine: &Machine, abi: &Abi) -> Vec<String> {
+    /// The instructions with this flag of LLVM.
+    fn instructions_with(flag: &str, machine: &Machine, abi: &Abi) -> Vec<String> {
+        let flag = format!("{flag} = true");
         let model = TargetModel::derive(machine, abi).unwrap();
         let text = described(&model).unwrap();
         let mut found = vec![];
-        for (properties, name) in text
-            .split("def I_")
-            .skip(1)
-            .zip(text.split("def I_").skip(2))
-        {
+        for (properties, name) in text.split("def I_").zip(text.split("def I_").skip(1)) {
             let before = properties.rsplit_once(';').unwrap().1;
-            if before.contains("hasSideEffects = true") {
+            if before.contains(&flag) {
                 found.push(name.split(' ').next().unwrap().into());
             }
         }
         found
+    }
+
+    /// LLVM may calculate the results of these again, if their operands are constant. It
+    /// does not ask whether that changes a flag that the program still needs.
+    #[test]
+    fn repeated_instructions_change_nothing_else() {
+        let (machine, abi) = toy_isas::all().swap_remove(2);
+        let flagged = instructions_with("isReMaterializable", &machine, &abi);
+        // Not `CMP`, which writes flags, a load such as `LDPC`, or `ADDSP`, which writes the
+        // stack pointer.
+        let expected = [
+            "MOVI", "ADDI", "MOV", "SLLI", "SRLI", "SRAI", "ADD", "SUB", "AND", "OR", "XOR", "SLL",
+            "SRL", "SRA",
+        ];
+        assert_eq!(flagged, expected);
+        // They write or read flags, read the old value, or jump.
+        let flagged = instructions_with(
+            "isReMaterializable",
+            &isa_arm::machine(),
+            &isa_arm::abi::aapcs32(),
+        );
+        let has = |name: &str| flagged.iter().any(|flagged| flagged == name);
+        assert!(has("MOV_I") && has("MVN_I"), "{flagged:?}");
+        for name in ["MOVS_I", "MOV_I_COND", "ADC_I", "MOV_I_PC"] {
+            assert!(!has(name), "{name}");
+        }
     }
 
     #[test]

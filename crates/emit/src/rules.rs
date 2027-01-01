@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     Files,
     arrays::Arrays,
-    description::{Classes, constraint_list, early_clobber, let_in},
+    description::{Classes, constraint_list, depends_on_operands, early_clobber, let_in},
     forms, names,
     template::template,
 };
@@ -517,6 +517,11 @@ fn describe_rule(
         !model::does_only_its_effects(model.syntax.forms[s.form].form, &model.instructions[s.form])
     });
 
+    let sequence = rule.sequence(model);
+    // Without registers in its pattern, it always has the same result.
+    let is_constant = pseudo.outs.len() == 1
+        && pseudo.classes.is_empty()
+        && (rule.steps().iter()).all(|step| depends_on_operands(model, step.form, &sequence));
     let flags = [
         ("hasSideEffects", has_other_effects),
         ("mayLoad", may_load),
@@ -524,14 +529,10 @@ fn describe_rule(
         ("isTerminator", is_terminator),
         ("isBranch", is_branch),
         ("isBarrier", is_barrier),
+        ("isReMaterializable", is_constant),
     ];
     let flags = flags.into_iter().filter(|(_, value)| *value);
-    let properties = let_in(
-        model,
-        &rule.sequence(model),
-        delay_slots,
-        flags.map(|(name, _)| name),
-    )?;
+    let properties = let_in(model, &sequence, delay_slots, flags.map(|(name, _)| name))?;
 
     let list = |marker: &str, items: &[String]| {
         format!("({marker} {})", items.join(", ")).replace(" )", ")")

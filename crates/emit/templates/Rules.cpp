@@ -629,6 +629,65 @@ bool RuleSelector::changes(Register Reg) {
   });
 }
 
+bool RuleSelector::additionsChangeNothingElse() {
+  static const bool Result = [] {
+    // An addition of 0 is a copy. Rewrites can add more operations.
+    SmallVector<RuleOp> Ops = {RuleOp::Add, RuleOp::Copy, RuleOp::Value};
+    auto CanMatch = [&](const Rule &R) {
+      return all_of(R.Pattern, [&](const PatternNode &P) {
+        return P.Kind != PatternNode::Operation || is_contained(Ops, P.Op);
+      });
+    };
+    for (size_t Before = 0; Before != Ops.size();) {
+      Before = Ops.size();
+      for (const Rule &R : Rules) {
+        if (!CanMatch(R))
+          continue;
+        if (!R.Changes.empty())
+          return false;
+        for (const PatternNode &P : R.Replacement) {
+          if (P.Kind != PatternNode::Operation || is_contained(Ops, P.Op))
+            continue;
+          // The search has more ways for these than rules, see `fallBack`.
+          if (isComparison(P.Op) || P.Op == RuleOp::Select)
+            return false;
+          Ops.push_back(P.Op);
+        }
+      }
+    }
+    return true;
+  }();
+  return Result;
+}
+
+bool RuleSelector::isCheapConstant(unsigned Opcode) {
+  static const DenseSet<unsigned> Cheap = [] {
+    SmallVector<const Rule *> Copies, Constants;
+    for (RuleOp Op : {RuleOp::Value, RuleOp::Copy, RuleOp::Add})
+      for (uint16_t Index : RulesByOperation[unsigned(Op)]) {
+        const Rule &R = Rules[Index];
+        if (R.IsRewrite || R.Steps.size() != 1 || R.PseudoOpcode || R.Into)
+          continue;
+        if (Op == RuleOp::Value)
+          Constants.push_back(&R);
+        else if (R.NumPatternRegisters == 1)
+          // An addition of 0 is a copy too.
+          Copies.push_back(&R);
+      }
+    DenseSet<unsigned> Found;
+    if (Copies.empty())
+      return Found;
+    for (const Rule *R : Constants)
+      if (all_of(Copies, [R](const Rule *Copy) {
+            return R->Numbers.Cycles <= Copy->Numbers.Cycles &&
+                   R->Numbers.Bytes <= Copy->Numbers.Bytes;
+          }))
+        Found.insert(forms()[R->Steps[0].Form].Opcode);
+    return Found;
+  }();
+  return Cheap.contains(Opcode);
+}
+
 const TestConditions &llvm::@ID@::testConditions() { return Conditions; }
 
 std::optional<bool> RuleSelector::firstMatch(
@@ -2056,6 +2115,29 @@ std::optional<Cost> RuleSelector::price(Node N, Register Result,
   return W->Sum;
 }
 
+/// Whether an instruction loads a word near the code.
+static bool stepLoadsWord(const RuleStep &Step) {
+  return any_of(Step.Operands, [](const StepOperand &S) {
+    return S.Kind == StepOperand::PoolNumber ||
+           S.Kind == StepOperand::PoolSymbol;
+  });
+}
+
+bool RuleSelector::loadsWord(const Way &W) {
+  auto Loads = [](const Way *Part) { return Part && loadsWord(*Part); };
+  return (W.Kind == Way::ByRule && any_of(W.Outer->Steps, stepLoadsWord)) ||
+         any_of(W.Parts, Loads) || any_of(W.Copies, Loads);
+}
+
+bool RuleSelector::isLoaded(Node N) {
+  // As for a price, the choice is never random.
+  Noted Ignored;
+  SaveAndRestore Noting(Notes, &Ignored);
+  Search Search(*this);
+  const Way *W = Search.best(N, plannedRegister());
+  return W && loadsWord(*W);
+}
+
 /// Inserts the instructions of a way, or only notes what they read. This names the same
 /// nodes and takes the registers in the same order as the search, so the same ones are
 /// free for each part.
@@ -2316,12 +2398,8 @@ void RuleSelector::emitStep(const RuleStep &Step, ArrayRef<Register> Slots,
   // loads besides what the pattern loads. An instruction that can load such a word
   // has no other access, so it gets no memory operand: then LLVM assumes that it
   // may access anything.
-  bool LoadsWord = any_of(Step.Operands, [](const StepOperand &S) {
-    return S.Kind == StepOperand::PoolNumber ||
-           S.Kind == StepOperand::PoolSymbol;
-  });
   insert(Desc, Operands,
-         LoadsWord ? ArrayRef<MachineMemOperand *>() : ArrayRef(M.Memory),
+         stepLoadsWord(Step) ? ArrayRef<MachineMemOperand *>() : ArrayRef(M.Memory),
          Step.Unread, Step.NeverRead);
 }
 

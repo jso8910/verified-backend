@@ -375,11 +375,24 @@ public:
   /// Whether a rule changes Reg without naming it as its result.
   static bool changes(Register Reg);
 
+  /// Whether the cheapest way to get a constant or symbol into a register loads a word near
+  /// the code. Inserts nothing.
+  bool isLoaded(Node N);
+
+  /// Whether no rule that can take part in an addition of a constant to a register changes
+  /// anything besides its result.
+  static bool additionsChangeNothingElse();
+
+  /// Whether a rule makes a constant with only this instruction, and it costs at most as
+  /// much as each rule that copies a register with one instruction.
+  static bool isCheapConstant(unsigned Opcode);
+
 private:
   struct Match;
   struct Way;
   class Search;
 
+  static bool loadsWord(const Way &W);
   /// Returns what Do does while there are no registers for other values.
   bool withoutRegisters(function_ref<bool()> Do);
   bool orAlone(Node N, function_ref<bool(Node, bool &IsLimited)> Try);

@@ -1,0 +1,176 @@
+//! Tests where LLVM calculates constants and addresses in the stack frame, and how often.
+use std::fs;
+
+use ::rules::{
+    Node, Operand, Rule,
+    operation::{Binary::Add, Operation},
+};
+use model::TargetModel;
+
+use crate::{
+    codegen::fixture,
+    passes::{self, LEVELS, run_programs},
+    rules::{only_required, read},
+    run, test_rules,
+    tools::Tools,
+};
+
+/// A constant without a short instruction on any ISA, in both halves.
+const LARGE: u32 = 0x1234_5679;
+
+/// The machine code of a function of `constants.ll` after a pass, for this constant.
+fn function(
+    tools: &Tools,
+    name: &str,
+    (ty, value): (&str, &str),
+    stop: &str,
+    options: &[&str],
+) -> String {
+    let source = fs::read_to_string(fixture("constants.ll")).unwrap();
+    let source = source.replace("@TYPE@", ty).replace("@VALUE@", value);
+    let input = tools.write(&format!("constants-{name}.ll"), &source);
+    let stop = format!("-stop-after={stop}");
+    let own = ["-O2", "-verify-machineinstrs", &stop, "-o", "-"];
+    let run = tools.llc(&[&own[..], options].concat(), &input);
+    run.succeeded();
+    let start = format!("\nname:            {name}\n");
+    let (_, body) = run.output.split_once(&start).expect("is in the output");
+    body.split("\n...").next().unwrap().to_owned()
+}
+
+/// Whether a rule for a constant or symbol loads a word near the code.
+fn loads_word(rule: &Rule) -> bool {
+    let operands = rule.steps().iter().flat_map(|step| &step.operands);
+    matches!(rule.pattern, Node::Operation(Operation::Value, _)) && { operands }
+        .any(|operand| matches!(operand, Operand::Pool(_)))
+}
+
+/// LLVM makes each constant at the start of the function. `Localizer` moves it into the loop
+/// that needs it, but not if it is loaded.
+pub fn check_loops(isa: &str, model: &TargetModel, tools: &Tools) {
+    let loads = read(isa, model).rules.iter().any(loads_word);
+    let large = LARGE.to_string();
+    // Only one half is large, and it can be either one.
+    let wide = [u64::from(LARGE) << 32 | 5, 5 << 32 | u64::from(LARGE)];
+    let wide = wide.map(|value| value.to_string());
+    // 1.1 has no short instruction either. LLVM wants all bits of a `double`.
+    let float = format!("{:#x}", f64::from(1.1_f32).to_bits());
+    let rewritten = test_rules::REWRITTEN.to_string();
+    let has_test_rules = isa == test_rules::ISA && !only_required();
+    for (ty, value, is_loaded) in [
+        ("i32", "5", false),
+        ("i64", "5", false),
+        ("i32", &*large, loads),
+        ("i64", &*wide[0], loads),
+        ("i64", &*wide[1], loads),
+        ("float", &*float, loads),
+        ("double", "1.1", loads),
+        ("ptr", "@variable", loads),
+        // The first rule that fits is another one than what the compiler uses.
+        ("i32", &*rewritten, loads && !has_test_rules),
+    ] {
+        let body = function(tools, "in_loop", (ty, value), "localizer", &[]);
+        let (before, inside) = body.split_once("\n  bb.2").expect("a loop");
+        let inside = inside.split("\n  bb.").next().unwrap();
+        let count = |text: &str| {
+            let is_constant = |line: &&str| {
+                [" G_CONSTANT ", " G_FCONSTANT ", " G_GLOBAL_VALUE "]
+                    .iter()
+                    .any(|operation| line.contains(operation))
+            };
+            text.lines().filter(is_constant).count()
+        };
+        let places = [count(before), count(inside)].map(|count| count > 0);
+        // A half that is not loaded can move alone.
+        let is_right = match is_loaded {
+            true => places[0] && (ty == "i64" || !places[1]),
+            false => places == [false, true],
+        };
+        assert!(is_right, "{ty} {value}, loaded: {is_loaded}\n{body}");
+    }
+    println!("constants are in the loop that needs them, except loaded ones: {loads}");
+}
+
+/// Whether the function keeps its value in a register for both calls. Each call changes the
+/// register of its argument, so LLVM has to copy the value or calculate it again.
+fn keeps(body: &str) -> bool {
+    body.contains(" COPY ") || body.contains(" P_FRAME_LOAD32 ")
+}
+
+/// A constant is calculated again for the second call, and so is an address. But not if that
+/// changes flags.
+pub fn check_again(isa: &str, model: &TargetModel, tools: &Tools) {
+    let body = |name, value: &str, options: &[&str]| {
+        function(tools, name, ("i32", value), "virtregrewriter", options)
+    };
+    let rules = read(isa, model).rules;
+    // Each ISA makes at least one of these with a single instruction.
+    let values = ["5", "65536"].map(|value| (value, body("repeated", value, &[])));
+    let again = values.iter().find(|(_, body)| !keeps(body));
+    let (value, _) = again.unwrap_or_else(|| panic!("no constant again:\n{}", values[0].1));
+    for rule in rules.iter().filter(|rule| rule.name.ends_with("_flagged")) {
+        let prefer = format!("-{}-test-preferred-rule={}", model.names.triple, rule.name);
+        let body = body("repeated", value, &[&prefer]);
+        assert!(keeps(&body), "{}:\n{body}", rule.name);
+        println!("`{}` changes flags, and is not repeated", rule.name);
+    }
+
+    let adds = |rule: &&Rule| {
+        use Operation::{Binary, Copy, Value};
+        let Node::Operation(operation, _) = rule.pattern else {
+            return false;
+        };
+        matches!(operation, Binary(Add) | Copy | Value)
+    };
+    let flags = rules.iter().filter(adds);
+    let flags = { flags }.find(|rule| !rule.changes(model).is_empty());
+    let body = body("repeated_address", value, &[]);
+    let flags = flags.map(|rule| &rule.name);
+    assert_eq!(keeps(&body), flags.is_some(), "{flags:?}:\n{body}");
+    println!("{value} is calculated again. Rule against it for addresses: {flags:?}");
+}
+
+/// `Localizer` puts a constant between the copies of arguments to their registers. A rule
+/// that writes it to the register of the first one must not apply there.
+pub fn check_arguments(isa: &str, model: &TargetModel, tools: &Tools) {
+    if isa != test_rules::ISA || only_required() {
+        println!(
+            "only the compiler of {} has a rule for this",
+            test_rules::ISA
+        );
+        return;
+    }
+    let source = fs::read_to_string(fixture("constant_argument.ll")).unwrap();
+    let rule = test_rules::TO_ARGUMENT;
+    let prefer = format!("-{}-test-preferred-rule={rule}", model.names.triple);
+    let library = run::library(tools);
+    let arguments = ["-O2", "-verify-machineinstrs", &prefer];
+    let program = run::compile(tools, "constant_argument.ll", &source, &arguments, &library);
+    let found = run::call(
+        &program,
+        &mut program.caller(),
+        "call_with_constant",
+        &[1, 200, 3],
+    );
+    assert_eq!(found[0], (200 - 77) ^ 3);
+}
+
+/// An address in the frame is right wherever it is calculated, also inside of a call and
+/// after the stack pointer has moved.
+pub fn check_addresses(isa: &str, model: &TargetModel, tools: &Tools) {
+    let file = passes::source("frame_addresses.c");
+    let programs = [
+        ("usual", vec![]),
+        ("pointer", vec!["-fno-omit-frame-pointer"]),
+    ];
+    let programs = programs.map(|(name, options)| {
+        let options = options.into_iter().map(String::from).collect();
+        (
+            format!("frame-addresses-{name}"),
+            vec![file.clone()],
+            options,
+        )
+    });
+    let levels = [&["-O0"], &LEVELS[..]].concat();
+    run_programs((isa, model, tools), "frame-addresses", &levels, &programs);
+}

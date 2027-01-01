@@ -17,18 +17,19 @@ use crate::{
     tools::Tools,
 };
 
-const LEVELS: [&str; 3] = ["-O1", "-O2", "-Os"];
+pub const LEVELS: [&str; 3] = ["-O1", "-O2", "-Os"];
 const MERGED: &str = "@_MergedGlobals";
 
-fn source(name: &str) -> PathBuf {
+pub fn source(name: &str) -> PathBuf {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/passes");
     folder.join(name)
 }
 
-/// Compiles and runs a program at each level, and compares what it prints with this machine.
-fn run_programs(
+/// Compiles and runs a program at each of the levels, and compares what it prints with this machine.
+pub fn run_programs(
     (isa, model, tools): (&str, &TargetModel, &Tools),
     kind: &str,
+    levels: &[&str],
     programs: &[(String, Vec<PathBuf>, Vec<String>)],
 ) {
     let include = format!("-I{PROGRAMS}");
@@ -37,7 +38,7 @@ fn run_programs(
         let options: Vec<_> = options.iter().map(String::as_str).collect();
         let options = [&options[..], &[&*include]].concat();
         let expected = host_output(tools, name, files, &options);
-        for level in LEVELS {
+        for &level in levels {
             let prefix = format!("{name}{level}-");
             let options = [&options[..], &[level]].concat();
             let compile = |file: &PathBuf| compile_file(tools, &prefix, file, &options);
@@ -225,7 +226,7 @@ pub fn check_merged(isa: &str, model: &TargetModel, tools: &Tools) {
             .succeeded();
     }
 
-    run_programs((isa, model, tools), "merged", &programs);
+    run_programs((isa, model, tools), "merged", &LEVELS, &programs);
 }
 
 /// The functions in LLVM IR that `llc` prints.
@@ -284,6 +285,7 @@ pub fn check_promoted(isa: &str, model: &TargetModel, tools: &Tools) {
     run_programs(
         (isa, model, tools),
         "promoted",
+        &LEVELS,
         &[("promoted".into(), vec![file], vec![])],
     );
 }
