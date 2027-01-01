@@ -32,6 +32,9 @@ pub const WITH_FOUR: &str = "test_store_with_four";
 /// The smallest offset for these.
 pub const FAR: i64 = 1 << 20;
 
+/// Its name ends like a purpose in a mark.
+pub const LIKE_A_PURPOSE: &str = "test_branch_plain.copy";
+
 /// Branches after a sum with 80 or 81, which no hand-written rule needs. The `xor` with `$b`
 /// on both sides changes nothing. The rules save it, so even the longest one is cheaper
 /// than separate instructions, and the compiler takes it.
@@ -54,7 +57,7 @@ select test_branch_long_ne
   CMPI rs=$sum imm=c
   BNE target=@l
 
-select test_branch_plain_eq
+select test_branch_plain.copy
   (branch (eq (xor (add $a 81) $b) (xor $b #c)) @l)
   ADDI rd=$a -> $sum imm=81
   CMPI rs=$sum imm=c

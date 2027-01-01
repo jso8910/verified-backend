@@ -43,6 +43,7 @@ void adjustStack(MachineBasicBlock &MBB, MachineBasicBlock::iterator I,
   auto Adjust = [&](int64_t Step, ArrayRef<Register> Free) {
     RuleSelector Selector(MBB, I, DL, Flags);
     Selector.useOnly(Free);
+    Selector.setOrigin(Origin(Purpose::StackPointer));
     return Selector.select(addConstant(Selector, StackPointer, Step),
                            StackPointer);
   };
@@ -74,11 +75,13 @@ void adjustStack(MachineBasicBlock &MBB, MachineBasicBlock::iterator I,
 
 void copyRegister(MachineBasicBlock &MBB, MachineBasicBlock::iterator I,
                   const DebugLoc &DL, Register From, Register To,
-                  uint32_t Flags = 0, bool IsExpanding = false) {
+                  const Origin &Why, uint32_t Flags = 0,
+                  bool IsExpanding = false) {
   const MachineFunction &MF = *MBB.getParent();
   const TargetRegisterInfo &TRI = *MF.getSubtarget().getRegisterInfo();
   RuleSelector Selector(MBB, I, DL, Flags);
   Selector.useOnly({});
+  Selector.setOrigin(Why);
   if (IsExpanding)
     Selector.useAfterExpansion(LiveRegUnits(TRI));
   if (Selector.select(Selector.value(From), To))
@@ -161,6 +164,7 @@ bool accessWithoutRegister(MachineInstr &MI, RuleOp Op, Register Base,
                            int64_t Offset) {
   RuleSelector Selector(*MI.getParent(), MI, MI.getDebugLoc(), MI.getFlags());
   Selector.useOnly({});
+  Selector.setOrigin(Origin(Purpose::Spill));
   auto [Node, Result] = frameAccess(Selector, Op, MI.getOperand(0).getReg(),
                                     Base, Offset, MI.memoperands());
   return Selector.select(Node, Result);
@@ -377,6 +381,7 @@ void @ID@FrameLowering::emitPrologue(MachineFunction &MF,
               MachineInstr::FrameSetup);
   if (hasFP(MF))
     copyRegister(MBB, I, DL, StackPointer, FramePointer,
+                 Origin(Purpose::StackPointer),
                  MachineInstr::FrameSetup);
 }
 
@@ -396,6 +401,7 @@ void @ID@FrameLowering::emitEpilogue(MachineFunction &MF,
                                                        /*isImp=*/true));
   if (MFI.hasVarSizedObjects())
     copyRegister(MBB, Restore, DL, FramePointer, StackPointer,
+                 Origin(Purpose::StackPointer),
                  MachineInstr::FrameDestroy);
   adjustStack(MBB, Restore, DL, int64_t(MFI.getStackSize()) - Outer,
               MachineInstr::FrameDestroy);
@@ -436,6 +442,9 @@ bool @ID@RegisterInfo::eliminateFrameIndex(MachineBasicBlock::iterator II,
     Base = StackPointer;
     Offset += outerSize(MF) - int64_t(MFI.getStackSize());
     Selector.useOnly(freeRegisters(MBB, II));
+    Selector.setOrigin(Origin(Purpose::SavedRegister));
+  } else if (MFI.isSpillSlotObjectIndex(Index)) {
+    Selector.setOrigin(Origin(Purpose::Spill));
   }
   Offset += MI.getOperand(FIOperandNum + 1).getImm();
   // LLVM's scavenger uses its slots because no register is free. If this needed
@@ -471,7 +480,12 @@ void @ID@InstrInfo::copyPhysReg(MachineBasicBlock &MBB,
   // LLVM calls this while it expands pseudo-instructions, and does not look at
   // what this inserts. No flag is in use between two of them, and a proved rule
   // changes no other register besides its result.
-  copyRegister(MBB, MBBI, DL, SrcReg, DstReg, /*Flags=*/0,
+  Origin Why;
+  if (MBBI != MBB.end() && MBBI->isCopy() &&
+      MBBI->getOperand(0).getReg() == DstReg &&
+      MBBI->getOperand(1).getReg() == SrcReg)
+    Why = Origin::of(*MBBI);
+  copyRegister(MBB, MBBI, DL, SrcReg, DstReg, Why, /*Flags=*/0,
                /*IsExpanding=*/true);
 }
 
@@ -518,6 +532,9 @@ bool @ID@FrameLowering::accessSlot(MachineBasicBlock &MBB, const DebugLoc &DL,
   RuleSelector Selector(MBB, MBB.end(), DL);
   Selector.useOnly({});
   Selector.useAfterExpansion(InUse);
+  Origin Why(Purpose::LongJump);
+  Why.add(Purpose::Spill);
+  Selector.setOrigin(Why);
   auto [Node, Result] = frameAccess(Selector, Op, Reg, Base, Offset);
   if (Selector.select(Node, Result))
     return true;

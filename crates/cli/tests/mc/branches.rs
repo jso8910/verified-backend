@@ -15,7 +15,7 @@ use crate::{
 
 /// Which rules of [`test_rules`] share a pseudo-instruction, and which do not.
 const SHARING: [&str; 2] = ["test_branch_short_eq", "test_branch_long_ne"];
-const NOT_SHARING: [&str; 2] = ["test_branch_plain_eq", "test_branch_register_ne"];
+const NOT_SHARING: [&str; 2] = [test_rules::LIKE_A_PURPOSE, "test_branch_register_ne"];
 
 /// No test needs more code than this between two places.
 const MAX_REACH: i64 = 1 << 21;
