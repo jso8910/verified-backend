@@ -146,7 +146,7 @@ This leaves out a pair only if it is wrong for some input, or for one of these r
 
 - **It cannot be better.** Proved rules with one instruction cover all constants that are tried, and none costs as many cycles as the sequence. `least_cycles` in `crates/rules` first leaves out pairs whose forms always cost more, whatever their operands are. Then the real cost of each remaining pair decides.
 - **The second instruction uses nothing from the first one.** Then one instruction does the same alone. The only exception would be two stores that each write a part.
-- **It applies to none of the constants that are tried.** Then no entry with this pattern says that nothing fits.
+- **It applies to none of the constants that are tried, or only to a shift by 0.** LLVM leaves out such a shift, and nearly every instruction can do it. Then no entry with this pattern says that nothing fits.
 - **The pattern has no defined result for any tried input to which it applies.** Each constant is first tried with one set of registers, so a pair for a single constant can have only one input. An example on toymin is a store of 16 bits that applies only to the constant 0: the address for this constant is odd, and such a store has no defined behavior. The pair is right, but nothing was compared. Then no entry with this pattern says that nothing fits either ([decided](decisions.md#the-search-inside-a-run), Q476).
 - **An instruction cannot run in the trial.** Then no entry says that nothing fits.
 
@@ -233,8 +233,22 @@ ARM is not measured yet, so its row in the table above is from before too. Besid
 | Building Lanai's part of `llc` and Clang again | 191.6 (190.5 to 192.0) | 178.7 (175.4 to 184.4) |
 | Lanai's library for code generation | 1,979,280 bytes | 2,029,384 bytes (2.5% more) |
 
-- **The times show no difference** that is larger than between two equal calls. Proving the 113 rules again took 70 seconds in one call, and all are right.
-- **On Lanai, 111 of the 113 rules have no effect.** The work list says it: LLVM never makes `clmul` (22), and for `mul`, `mulhu`, `mulhs` and `divu` (89) no rule covers any registers. Only those for `geu` and `gtu` can be used. So this does not show what such rules cost where they are used, as they can be on OpenRISC.
+- **The times show no cost.** The ranges of `vb generate` and `vb work-list` overlap. The build took 190.5 to 192.0 s without the new rules, and only 175.4 to 184.4 s with them. That is probably chance: the server was shared with other programs, and nothing explains why more rules would make the build faster.
+- Proving the 113 rules again took 70 seconds in one call, and all are right.
+- **On Lanai, 111 of the 113 rules have no effect.** The work list says it: LLVM never makes `clmul` (22), and for `mul`, `mulhu`, `mulhs` and `divu` (89) no rule covers any registers. Only those for `geu` and `gtu` can be used. So this does not show what such rules cost where they are used.
+
+**The same on OpenRISC,** where more of them can be used. The search finds 110 new rules for one constant there, and no longer finds 8 for `clmul`. 66 of the 110 can be used, 22 each for `mul`, `divu` and `mulhu`. `rules/or1k/stage4-or1k` already has 36 of them, among them all for `mulhu`. So it gets 74 new ones, and 44 of these can be used. Measured in the same way on the same day, with 38 to 128 running threads:
+
+| | 432 rules, none of the 110 | 468 rules, `stage4-or1k` | 534 rules, all 110 |
+|---|---|---|---|
+| `vb generate`, without proofs | 3.6 (3.0 to 4.1) | 2.6 (2.4 to 3.8) | 3.6 (2.9 to 4.4) |
+| `vb work-list` | 3.3 (2.4 to 3.7) | 2.6 (2.6 to 2.9) | 3.9 (3.4 to 4.1) |
+| Building OpenRISC's part of `llc` and Clang again | 202.1 (190.1 to 208.6) | 205.8 (187.5 to 208.6) | 188.8 (186.6 to 205.6) |
+| OpenRISC's library for code generation | 1,830,736 bytes | 1,851,088 bytes | 1,870,080 bytes |
+
+- **The library gets 1.0% larger** than with the rules of `stage4-or1k`, and 2.1% larger than without any of the 110.
+- **`vb generate` and the build show no cost,** because the ranges overlap. `vb work-list` took longer with all rules than with those of `stage4-or1k`. But the fewest rules took longer too, so three calls on this busy server do not show whether the rules are the reason.
+- The 74 new rules were proved again, and all are right. Whether programs get faster is not measured.
 
 OpenRISC's undecided ones are all for `mul` by a constant, such as `MULI` with `c - 1` and then `ADD`. They take nearly all of its time. The one of toymin is for a symbol, and its reason is that two relocations with the same operator do different things.
 
@@ -278,6 +292,7 @@ Nothing. A mistake here can miss a rule, or take longer, but cannot make a wrong
   - checks on two ISAs that leaving out pairs early by the cost of their forms leaves out exactly those that cost more
   - checks on Lanai that two wrong sequences that agree by chance are left out, and that a right one for few constants stays. On toymin, it checks the same for three wrong ones without constants, which agree for the first 16 inputs.
   - keeps only 1, 2 or 10 candidates for each of nine patterns on two toy ISAs, and expects the same result as when all are kept. For some of them, the best ones are all wrong or undecided. It also checks that the log names each undecided pattern.
+  - checks on toyflags that a right pair for `load16u` stays, although its load has no defined behavior for odd addresses
   - checks that a pattern is named as not compared, also if the same sequence is right for another pattern, and that only this pattern is named
   - uses up the time for all proofs of a pattern before, during and after the first one, and expects that no new proof starts, that random inputs still find the wrong candidate, and that another pattern has its own time
   - puts a larger pattern into both rounds, and expects that the time of the first one counts in the second

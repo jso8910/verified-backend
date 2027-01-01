@@ -58,7 +58,8 @@ pub struct Effort {
     pub second: usize,
     /// How often a second instruction ran.
     pub runs: usize,
-    /// Pairs that apply to none of the constants that are tried.
+    /// Pairs that apply to none of the constants that are tried, only to a shift by 0, or only
+    /// where the pattern has no defined result.
     pub never_applied: usize,
 }
 
@@ -943,8 +944,8 @@ pub struct Pairs {
     /// Patterns for which the time was over, in the first search or in a later one. They have
     /// no candidates of that search.
     pub not_searched: BTreeSet<usize>,
-    /// Patterns with sequences that apply to none of the constants that are tried, or only to
-    /// inputs for which the pattern has no defined result.
+    /// Patterns with sequences that apply to none of the constants that are tried, only to a
+    /// shift by 0, or only where the pattern has no defined result.
     pub not_compared: BTreeSet<usize>,
     /// The time for each shape that was searched. It depends on the computer.
     pub looked: HashMap<Shape, Looked>,
@@ -2139,6 +2140,19 @@ mod tests {
         let limits = everything(&[u32::MAX]);
         let found = pairs(&model, &patterns, limits, &Progress::quiet()).unwrap();
         look(&model, &patterns[0], rule, found)
+    }
+
+    /// An address can be odd, and then a load of 16 bits has no defined behavior, in the pattern
+    /// and in the first instruction. This must not count against the pair.
+    #[test]
+    fn keeps_a_pair_that_is_undefined_only_where_the_pattern_is() {
+        let text = "select load16u_lh_andi
+          (load16u $a)
+          LH rd=$t1 imm=0 ra=$a
+          ANDI rd=$dst ra=$t1 imm=65535";
+        search_for("toyflags", text, |_, _, rule, found| {
+            assert!(found.candidates[0].contains(rule));
+        });
     }
 
     /// Both conditions of [`may_be_left_out`] are needed.
