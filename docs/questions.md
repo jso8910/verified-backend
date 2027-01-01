@@ -6,7 +6,7 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-The next question is Q636.
+The next question is Q637.
 
 **Q631 to Q635: details of the command that measures the hidden half.** The author of the command and the coordinator recommend the same options. Nothing starts because of an answer: [the one measurement of the nine runs](decisions.md#test-programs) still waits for your own message in the coordinator's chat after the ninth run.
 
@@ -50,3 +50,15 @@ The next question is Q636.
 **Source:** the code of our measurements, read by the author. The author tried here, with invented files, that the folder of the compiled programs exists only in memory and disappears with the command. Not checked: how long it takes.
 
 **Waits:** the end of the command and its review, so an answer today or tomorrow morning is early enough.
+
+**Q636: is the warning about a search for circles that gave up still there after `--continue`?** By Q622, the search for circles gives up after 3,000 steps, and the answer to the submission then has a warning. This question is only about the harness that selects rules, and only about its work list after a run was stopped and continued.
+
+- a) The warning is gone then, and comes back with the next submission that has a `rewrite` rule. The answer to the first submission stays in the log. This is built now.
+- b) Each `--continue` searches again. That can take minutes: 428 seconds for the largest list on ARM, before the new limit.
+- c) The log gets a line for it, so that the warning stays.
+
+**Recommended:** a, as the author does too. It is only a warning and refuses nothing, and b or c can follow later.
+
+**Source:** the code, read by the author, and our measurement for Q622.
+
+**Waits:** nothing. The change is built with a, and can be changed afterwards.
