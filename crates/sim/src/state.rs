@@ -35,7 +35,7 @@ pub struct State<'a> {
     /// is a set because a specification can name the same load twice.
     pub accesses: Option<RefCell<BTreeSet<(u64, u32, u16)>>>,
     /// How many [unknown values](ReadState::unknown_value) registers have got.
-    unknown_values: Cell<u64>,
+    pub unknown_values: Cell<u64>,
 }
 
 /// Fills the stack, and returns the registers by identifier. Both get arbitrary

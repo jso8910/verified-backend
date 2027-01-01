@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use isa_spec::{
     evaluator::PreparedInstruction,
-    instruction_semantics::{Effect, Expr},
+    instruction_semantics::{Effect, Expr, RegisterValue},
     semantic_matching::BitWord,
 };
 
@@ -60,16 +60,14 @@ pub enum Op {
     Store,
     /// Leaves out the next `b` steps if `a` is 0.
     Skip,
-    /// The manual does not define the instruction if `a` is 1.
-    Undefined,
+    /// Leaves the instruction to isa-spec if `a` is 1: the manual does not define it, or
+    /// not what a register gets.
+    Leave,
 }
 
 impl Op {
     fn is_calculation(self) -> bool {
-        !matches!(
-            self,
-            Self::Load | Self::Store | Self::Skip | Self::Undefined
-        )
+        !matches!(self, Self::Load | Self::Store | Self::Skip | Self::Leave)
     }
 }
 
@@ -183,7 +181,7 @@ pub fn calculate(op: Op, width: u8, a: u64, b: u64, c: u64) -> u64 {
         Op::Select if c == 1 => a,
         Op::Select => b,
         Op::Copy => a,
-        Op::Load | Op::Store | Op::Skip | Op::Undefined => unreachable!("not a calculation"),
+        Op::Load | Op::Store | Op::Skip | Op::Leave => unreachable!("not a calculation"),
     }
 }
 
@@ -460,7 +458,7 @@ pub fn translate(
     };
     for case in prepared.undefined_cases() {
         let a = t.expr(&case.condition)?;
-        t.act(Op::Undefined, 1, a, a);
+        t.act(Op::Leave, 1, a, a);
     }
     let mut target = None;
     let mut moves: Vec<Move> = vec![];
@@ -488,8 +486,17 @@ pub fn translate(
                 register, value, ..
             } => {
                 let to = register_number(register)?;
-                // The evaluator asks the state for a value that can be unknown.
-                write = Some((to, t.expr(value.known()?)?));
+                let from = match value {
+                    RegisterValue::Known(value) => t.expr(value)?,
+                    RegisterValue::KnownIf { condition, value } => {
+                        let is_known = t.expr(condition)?;
+                        let zero = t.constants.place(0);
+                        let is_unknown = t.step(Op::Equal, 1, [is_known, zero, zero])?;
+                        t.act(Op::Leave, 1, is_unknown, is_unknown);
+                        t.expr(value)?
+                    }
+                };
+                write = Some((to, from));
             }
             Effect::WriteMemory {
                 address,

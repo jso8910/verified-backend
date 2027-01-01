@@ -121,6 +121,12 @@ fn random_value(round: usize, rng: &mut StdRng) -> u32 {
     }
 }
 
+/// Which versions ran an instruction that isa-spec accepts.
+enum Ran {
+    Both,
+    OnlySlow,
+}
+
 /// Both versions of the simulator, for single instructions.
 struct Versions<'a> {
     program: &'a Program<'a>,
@@ -145,8 +151,10 @@ impl<'a> Versions<'a> {
 
     /// Runs the instruction at `address` with these numbers in the registers. The fast
     /// version must give the same as isa-spec, or leave the instruction to it with an
-    /// unchanged state. It may only leave what isa-spec refuses too. Then this returns why.
-    fn step(&mut self, address: u32, values: &[u32]) -> Result<(), Reason> {
+    /// unchanged state. It must leave what isa-spec refuses, and then this returns why.
+    /// It must also leave an instruction that gives a register an unknown value. This is
+    /// [`Ran::OnlySlow`]. It may leave nothing else.
+    fn step(&mut self, address: u32, values: &[u32]) -> Result<Ran, Reason> {
         let machine = self.program.machine;
         let mut text = format!("{} at {address:#x}:", machine.name);
         self.fast.prepare(&mut self.fast_state);
@@ -161,6 +169,7 @@ impl<'a> Versions<'a> {
         }
         let before = self.fast_state.clone();
 
+        let unknown_values = self.slow_state.unknown_values.get();
         // The next instruction is not in a delay slot of this one.
         self.runner.set_transfer(Transfer::default());
         let mut target = None;
@@ -176,9 +185,11 @@ impl<'a> Versions<'a> {
             Err(error) => Err(self.program.reason(error)),
         };
         let found = self.fast.step(&mut self.fast_state);
-        assert_eq!(expected.as_ref().ok(), found.as_ref(), "cycles of {text}");
+        let has_unknown = self.slow_state.unknown_values.get() > unknown_values;
+        let wanted = expected.as_ref().ok().filter(|_| !has_unknown);
+        assert_eq!(wanted, found.as_ref(), "cycles of {text}");
         let waiting = self.fast.take_transfer();
-        if let Err(reason) = expected {
+        if wanted.is_none() {
             // Loads may be recorded already.
             self.fast_state.accesses = before.accesses.clone();
             let difference = before.difference(&self.fast_state, true);
@@ -190,14 +201,14 @@ impl<'a> Versions<'a> {
             for state in [&mut self.slow_state, &mut self.fast_state] {
                 state.accesses = Some(Default::default());
             }
-            return Err(reason);
+            return expected.map(|_| Ran::OnlySlow);
         }
         let slots = self.runner.transfer().slots;
         let expected = (slots > 0).then_some(Transfer { slots, target });
         assert_eq!(waiting, expected, "{text}");
         let difference = self.slow_state.difference(&self.fast_state, true);
         assert_eq!(difference, None, "{text}");
-        Ok(())
+        Ok(Ran::Both)
     }
 }
 
@@ -218,11 +229,14 @@ fn compare_instructions(machine: &Machine, abi: Abi) {
         registers.map(|_| random_value(round, rng)).collect()
     };
     let mut missing: BTreeSet<_> = forms.iter().map(|(_, form)| form.clone()).collect();
+    let mut left = 0;
     let mut versions = Versions::new(&program);
     for round in 0..ROUNDS {
         for (address, form) in &forms {
-            if versions.step(*address, &values(round, &mut rng)).is_ok() {
-                missing.remove(form);
+            match versions.step(*address, &values(round, &mut rng)) {
+                Ok(Ran::Both) => drop(missing.remove(form)),
+                Ok(Ran::OnlySlow) => left += 1,
+                Err(_) => {}
             }
         }
     }
@@ -240,11 +254,14 @@ fn compare_instructions(machine: &Machine, abi: Abi) {
             && start < u32::MAX - DATA_BYTES as u32
         {
             program.regions[1].start = start.into();
-            if Versions::new(&program).step(*address, &values).is_ok() {
+            if matches!(
+                Versions::new(&program).step(*address, &values),
+                Ok(Ran::Both)
+            ) {
                 missing.remove(form);
             }
             program.regions[1].start = DATA.into();
-        } else if result.is_ok() {
+        } else if matches!(result, Ok(Ran::Both)) {
             missing.remove(form);
         }
     }
@@ -253,6 +270,8 @@ fn compare_instructions(machine: &Machine, abi: Abi) {
         missing.is_empty(),
         "{name}: these never worked: {missing:?}"
     );
+    // The only ISA whose manual leaves values open.
+    assert_eq!(left > 0, name == "lanai", "{name}: {left}");
 }
 
 #[test]
