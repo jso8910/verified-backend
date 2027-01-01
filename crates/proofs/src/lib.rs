@@ -733,6 +733,7 @@ select last
         for origin in [
             Origin::Search("run-1".into()),
             Origin::Llm("run-1".into()),
+            Origin::Llm("run-1/first".into()),
             Origin::HandWritten,
         ] {
             let of_run = origin != Origin::HandWritten;

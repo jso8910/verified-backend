@@ -175,7 +175,7 @@ Decided on 29 December 2026:
 
 **Hand-written rules are never used for a real backend.** They may only test the tool, be compared with the results after a run, and show the format in a prompt for another ISA.
 - **A file of rules comes from one run at most** (30 December 2026, Q221, passed on by vb-advisor). If the origins name more than one run, that is an error that names both, wherever rules of a run are written or used, also with `--allow-hand-written`. `search` and `llm` of the same run may be together. [Built](prover.md#stored-proofs) for files with proofs.
-- **If the origin of a rule does not match the log of its run, that is an error, and the result of the run does not count** (30 December 2026, Q220, passed on by vb-advisor). The evaluation of a run checks it. The reason: `vb generate` tells hand-written rules apart only by this word, so a wrong word could bring one into a real backend. [Built](harnesses.md#the-breakdown-of-a-run) in `vb breakdown`, for selection runs. Optimization runs write no final rules into `rules/` yet, so nothing is compared for them.
+- **If the origin of a rule does not match the log of its run, that is an error, and the result of the run does not count** (30 December 2026, Q220, passed on by vb-advisor). The evaluation of a run checks it. The reason: `vb generate` tells hand-written rules apart only by this word, so a wrong word could bring one into a real backend. [Built](harnesses.md#the-breakdown-of-a-run) in `vb breakdown`, for selection runs and [optimizations](harnesses.md#the-final-rules-of-an-optimization).
   - **What if the origins cannot be compared, or only in part?** (Q567, option a for all three, 31 December 2026, passed on by vb-advisor) As long as they are not checked, the result does not count as final, and the message says so.
     - If the run has finished but its files are not there, `vb breakdown` shows everything, says at the top that the origins were not checked and why, and ends with an error code.
     - If the run has not finished, the files are compared with the log up to the point where they were written last. Without such a point, there is nothing to compare, and that is no error.
@@ -184,7 +184,7 @@ Decided on 29 December 2026:
   - **If everything matches, `vb breakdown` says so in one line:** "The origins were compared with the log" (chosen by Claude, 31 December 2026).
   - **Four cases that this did not name** (Q568, option a for all four, 31 December 2026, passed on by vb-advisor). Built.
     - Another order of the same rules is an error, like a changed rule, because [the order of the file](#rules-that-change-less) can decide which rule the compiler takes.
-    - An optimization run writes no rule files yet, so nothing can be compared. The output says so at the top, and that the result does not count as final. This is no error code.
+    - An optimization run wrote no rule files then, so nothing could be compared. The output said so at the top, and that the result does not count as final. This was no error code. Since 1 January 2027, [an optimization writes them](harnesses.md#the-final-rules-of-an-optimization), and is compared like a run.
     - If there are files, but the run has not finished and its log has no line about writing them, the output says so at the top and ends with an error code.
     - The same holds if a run has not finished, its log says that it wrote files, and they are missing.
 
@@ -2059,7 +2059,7 @@ Decided on 31 December 2026, in the morning, passed on by vb-advisor. [Built](ha
 - `--continue` also refuses if the log of the run with the first rules cannot be read (chosen by Claude, 31 December 2026, in the daily list of 1 January 2027).
 - **If the prover contradicts itself about the new rule of `--search-again`,** the log of the run gets the contradiction, and nobody can start from this run any more (Q572, option a, 1 January 2027, passed on by vb-advisor). This is the strictest option.
 
-**The final rules of an optimization** (Q573 to Q577, option a for all, 1 January 2027, passed on by vb-advisor). Not built yet.
+**The final rules of an optimization** (Q573 to Q577, option a for all, 1 January 2027, passed on by vb-advisor). [Built](harnesses.md#the-final-rules-of-an-optimization).
 
 - **The files go to `rules/ISA/RUN.NAME/`,** such as `rules/arm7tdmi/stage4-arm7tdmi.second/` (Q573). The name of a run cannot have a point.
 - **`vb generate` accepts a file with rules of several parts of one run** (Q574), because an optimization can start from a stopped one. It still refuses rules of two runs and hand-written ones. `vb breakdown` compares the parts with the logs, and without this check no result is final.

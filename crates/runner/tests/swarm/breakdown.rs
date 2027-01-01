@@ -879,6 +879,28 @@ fn a_breakdown_reads_the_log_of_an_optimization() {
             &["cannot count its submissions yet", "- Limits: 60 seconds"],
         );
     }
+    // Q596: a `combine` rule is only counted. Without that, this one would be one for `add`.
+    const COMBINE: &str = "combine turned\n  (add $a $b)\n  (add $b $a)";
+    let with_rule = |rule: &str| {
+        let mut events = events.to_vec();
+        events[2]["called"]["call"]["arguments"]["rules"] = json!(rule);
+        events.push(json!({ "changed": { "call": 2, "removed": [], "added": [rule] } }));
+        of(&log_of(&events).concat()).unwrap()
+    };
+    let (select, combine) = (with_rule(RULE), with_rule(COMBINE));
+    let line = "- `combine` rules at the end: 1. They change operations";
+    assert!(!select.contains("`combine`"), "{select}");
+    has(
+        &combine,
+        &[line, "Together they added 1 rules, and 2 are left"],
+    );
+    // This `select` rule is for no entry, so nothing else is another one.
+    let others = combine.lines().filter(|other| !other.starts_with(line));
+    assert_eq!(
+        others.collect::<Vec<_>>(),
+        select.lines().collect::<Vec<_>>()
+    );
+
     let replaced = "One rule of the run was replaced before the start: the prover refuses `old`";
     let text = of(&lines.concat()).unwrap();
     assert!(!text.contains(replaced), "{text}");
@@ -925,6 +947,11 @@ fn a_breakdown_reads_the_log_of_an_optimization() {
     assert!(of(&twice).unwrap_err().contains("a second time"));
 }
 
+/// The log of a run names no others.
+fn no_other<'l>(_: Option<&str>) -> Result<std::borrow::Cow<'l, [harness::log::Line]>, String> {
+    panic!("another log was read")
+}
+
 /// Q220: `vb generate` does not read the log, so only this finds a wrong origin.
 #[test]
 fn the_files_of_a_run_must_have_the_origins_of_its_log() {
@@ -946,7 +973,7 @@ fn the_files_of_a_run_must_have_the_origins_of_its_log() {
     let log = test.log();
     let compare = |log: &str, name: &str, rules: &str, proofs: &str| {
         let lines = parse(complete(log.as_bytes())).unwrap();
-        origins(model, name, &lines, Some(rules), Some(proofs)).unwrap()
+        origins(model, name, &lines, Some(rules), Some(proofs), &no_other).unwrap()
     };
     let mismatch = |rules: &str, proofs: &str, parts: &[&str]| {
         let Origins::Mismatch(found) = compare(&log, RUN, rules, proofs) else {
@@ -1060,13 +1087,13 @@ fn the_files_of_a_run_must_have_the_origins_of_its_log() {
     // Without one of the files.
     let without_files = |log: &str| {
         let lines = parse(complete(log.as_bytes())).unwrap();
-        origins(model, RUN, &lines, None, None).unwrap()
+        origins(model, RUN, &lines, None, None, &no_other).unwrap()
     };
     assert_eq!(without_files(&log), Origins::NoFiles);
     // Any file is one too many if the log has no line about it.
     let start = parse(log.split_inclusive('\n').next().unwrap().as_bytes()).unwrap();
     for (rules, proofs) in [(Some(&*rules), None), (None, Some(&*proofs))] {
-        let found = origins(model, RUN, &start, rules, proofs).unwrap();
+        let found = origins(model, RUN, &start, rules, proofs, &no_other).unwrap();
         assert_eq!(found, Origins::UnknownFiles);
     }
     // The log ends at any place. After the line about the files, they are compared.
@@ -1111,7 +1138,8 @@ fn a_run_that_was_killed_is_compared_with_the_log_up_to_its_files() {
     let log = test.log();
     let lines = parse(log.as_bytes()).unwrap();
     assert!(!rules.contains("select sub") && log.contains("select sub"));
-    let compare = |proofs: &str| origins(model, RUN, &lines, Some(&rules), Some(proofs)).unwrap();
+    let compare =
+        |proofs: &str| origins(model, RUN, &lines, Some(&rules), Some(proofs), &no_other).unwrap();
     assert_eq!(compare(&proofs), Origins::Same);
     let wrong = proofs.replace(" llm:", " search:");
     assert!(matches!(compare(&wrong), Origins::Mismatch(_)));
@@ -1140,7 +1168,7 @@ fn a_run_is_compared_with_its_last_files_and_also_without_a_line_about_them() {
     let compare = |log: &str, files: Option<&[String; 2]>| {
         let lines = parse(log.as_bytes()).unwrap();
         let [rules, proofs] = [0, 1].map(|one| files.map(|files| &*files[one]));
-        origins(model, RUN, &lines, rules, proofs).unwrap()
+        origins(model, RUN, &lines, rules, proofs, &no_other).unwrap()
     };
     let is_mismatch = |found| assert!(matches!(found, Origins::Mismatch(_)), "{found:?}");
     submit("add", "ADD");

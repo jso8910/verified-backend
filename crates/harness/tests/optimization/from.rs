@@ -18,7 +18,7 @@ use super::{
 };
 
 /// Starts `name` from the optimization `from`, and gives its first line.
-fn try_after(test: &Test, from: &str, name: &str) -> Result<Optimization<'static>, String> {
+pub fn try_after(test: &Test, from: &str, name: &str) -> Result<Optimization<'static>, String> {
     let _starting = one_start();
     Optimization::start_after(
         model("toymin"),
@@ -34,7 +34,7 @@ fn error_after(test: &Test, from: &str, name: &str) -> String {
     try_after(test, from, name).map(|_| ()).unwrap_err()
 }
 
-fn log_of(folder: &Path, name: &str) -> PathBuf {
+pub fn log_of(folder: &Path, name: &str) -> PathBuf {
     folder.join(RUN).join(name).join("log.jsonl")
 }
 
@@ -175,7 +175,7 @@ fn starts_only_from_a_right_and_stopped_one() {
 }
 
 /// Copies the files of the finished run, and gives the one with the proofs.
-fn copy_files(test: &Test) -> PathBuf {
+pub fn copy_files(test: &Test) -> PathBuf {
     let files = Path::new("rules/toymin").join(RUN);
     let to = test.folder.join(&files);
     fs::create_dir_all(&to).unwrap();
@@ -187,7 +187,7 @@ fn copy_files(test: &Test) -> PathBuf {
 }
 
 /// Changes the first answer of the prover in this log.
-fn say_the_opposite(log: &Path) {
+pub fn say_the_opposite(log: &Path) {
     let old = fs::read_to_string(log).unwrap();
     let new = old.replacen(r#""answer":"proved""#, r#""answer":"wrong""#, 1);
     assert_ne!(old, new);
@@ -230,7 +230,7 @@ fn text_of(first: &Optimizes, name: &str) -> String {
 }
 
 /// As if somebody had found two answers about each of these rules.
-fn add_contradictions(log: &Path, rules: &[&str]) {
+pub fn add_contradictions(log: &Path, rules: &[&str]) {
     let old = fs::read_to_string(log).unwrap();
     let all = rules.iter().map(|rule| -> Contradiction {
         serde_json::from_value(json!({ "rule": rule, "reason": "two answers" })).unwrap()

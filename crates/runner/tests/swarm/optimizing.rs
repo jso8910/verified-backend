@@ -10,7 +10,7 @@ use harness::{
     Optimization,
     log::{OptimizationEvent, Progress},
 };
-use runner::{Budget, Interrupts, Optimizing, Stop, optimize};
+use runner::{Budget, Ended, Interrupts, Optimizing, Stop, how_ended, optimize};
 use server::optimization::{self, StartingRules};
 
 use super::{base, *};
@@ -240,8 +240,10 @@ fn an_orchestrator_leads_its_agents() {
         }
     }
     assert!(heard(&test, report).contains("the last note"));
+    assert_eq!(how_ended(&test.lines()), Ok(Ended::Finished));
     // Nothing starts again after the end.
     assert_eq!(work(&test, &OPTIONS), Ok(Ok(())));
+    assert_eq!(how_ended(&test.lines()), Ok(Ended::Finished));
     assert_eq!(test.agents().len(), 5);
 }
 
@@ -313,6 +315,7 @@ fn the_report_comes_also_without_a_budget() {
     };
     assert_eq!(work(&test, &options), Ok(Err(Stop::BudgetUsed)));
     assert_eq!(reports(&test), ["the report"]);
+    assert_eq!(how_ended(&test.lines()), Ok(Ended::BudgetUsed));
 }
 
 /// What `runner_in_another_process` does.
@@ -348,6 +351,7 @@ fn ctrl_c_ends_waiting_for_news() {
     wait_until(is_waiting);
     interrupt(&runner);
     assert_eq!(status_of_stopped(&mut runner).code(), Some(7));
+    assert!(how_ended(&test.lines()).is_err());
     // The news of the end come to the next process of the same orchestrator.
     let goes_on = [WAIT_FOR_ALL, &*end_run()].concat();
     test.step(ORCHESTRATOR, 1, &goes_on);
@@ -737,6 +741,7 @@ fn it_continues_wherever_it_was_killed() {
     let check = |what: &str| {
         let end = within(3 * LONG, what, || work(&whole, &OPTIONS));
         assert_eq!(end, Ok(Ok(())), "{what}");
+        assert_eq!(how_ended(&whole.lines()), Ok(Ended::Finished), "{what}");
         assert_eq!(places(&whole), ["sums"], "{what}");
         assert_eq!(reports(&whole), ["the report"], "{what}");
         let ends = whole.ends();

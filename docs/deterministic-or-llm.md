@@ -58,6 +58,7 @@ Until the parts below exist, tests use [hand-written rules](../tests/unproved-ru
 | Reports of problems and complaints, and their summary | **LLM**. A report changes nothing by itself. | The tool that takes them, for the selection harness. Not the summary. | 4, 6 |
 | Costs, benchmarks and conflicts between agents | Deterministic | No | 6 |
 | The final report of an optimization | **LLM**, a new agent | [Built and tested](harnesses.md#leading-an-optimization), used by `vb run optimization` | 6 |
+| [The final rules of an optimization](harnesses.md#the-final-rules-of-an-optimization), and where each one is from | Deterministic, from the log and the proofs | Built and tested, used by `vb run optimization` and `vb final-rules` | 6 |
 | Which measured submission to accept | **LLM**. Only proved ones can be accepted. | No | 6 |
 
 Steps 1 to 3 use no LLM at all.
