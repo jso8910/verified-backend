@@ -107,22 +107,13 @@ type Case<'a> = (&'a [&'a str], &'a str, &'a [&'a str]);
 fn check(isa: &str, cases: &[Case]) {
     with_model(isa, |model, _| {
         let all = text(isa);
-        let complete = list(model, &all);
-        assert!(errors(&complete).is_empty(), "{complete}");
-        // Three at the same time, because some lists need many seconds.
-        let next = Mutex::new(cases.iter());
-        let work = || {
-            // Not in the condition of the loop, which would keep the lock.
-            let take = || next.lock().unwrap().next();
-            while let Some((names, added, expected)) = take() {
-                let left = format!("{}\n\n{added}\n", without(&all, names));
-                assert_eq!(errors(&list(model, &left)), *expected, "{isa} {names:?}");
-            }
-        };
-        std::thread::scope(|scope| {
-            for _ in 0..3 {
-                scope.spawn(work);
-            }
+        // All rules first. Several at the same time, because some lists need many seconds.
+        let everything: Case = (&[], "", &[]);
+        let all_cases: Vec<_> = [&everything].into_iter().chain(cases).collect();
+        programs::in_parallel(&all_cases, |(names, added, expected)| {
+            let left = format!("{}\n\n{added}\n", without(&all, names));
+            let list = list(model, &left);
+            assert_eq!(errors(&list), *expected, "{isa} {names:?}: {list}");
         });
         Ok(())
     })
