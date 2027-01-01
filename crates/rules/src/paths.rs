@@ -276,14 +276,12 @@ impl<'a> Solver<'a> {
             question: question.into(),
         });
         let [holds, fails] = [expr.clone(), negate(expr)].map(|expr| self.keep(expr));
-        // For one without unknown constants, `split` compares both itself.
-        if !matches!(*holds.0, Expr::Const { .. }) {
-            let mut all = self.calculations.borrow_mut();
-            for (kept, is_yes) in [(&holds, true), (&fails, false)] {
-                let same = all.entry(kept.clone()).or_default();
-                same.push((Rc::clone(&calculation), is_yes));
-            }
+        let mut all = self.calculations.borrow_mut();
+        for (kept, is_yes) in [(&holds, true), (&fails, false)] {
+            let same = all.entry(kept.clone()).or_default();
+            same.push((Rc::clone(&calculation), is_yes));
         }
+        drop(all);
         Condition {
             holds,
             fails,
@@ -302,10 +300,17 @@ impl<'a> Solver<'a> {
         let holds = |example: &Constants| (condition.calculation.holds)(model, example);
         if let Expr::Const { value, .. } = *condition.holds.0 {
             let is_yes = value == 1;
-            let difference = self.difference(&condition.calculation, path.example(), Ok(is_yes));
-            if let Some(difference) = difference {
-                return Err(self.fail(difference));
+            // It is the same for all constants, so this is a fact of every path. It is kept only
+            // for `compare`, which needs it again if a later split leaves another example.
+            let mut path = path;
+            let fact = match is_yes {
+                true => &condition.holds,
+                false => &condition.fails,
+            };
+            if !path.facts.contains(fact) {
+                Rc::make_mut(&mut path.facts).insert(fact.clone());
             }
+            self.compare(&path)?;
             return Ok(match is_yes {
                 true => [Some(path), None],
                 false => [None, Some(path)],
@@ -370,7 +375,9 @@ impl<'a> Solver<'a> {
                         is_late: false,
                     }));
                 }
-                // Only now, so that no other compiler gets an example that is wrong.
+                // Only now, so that no other compiler gets an example about which Rust and the
+                // solver disagree here. The other facts are compared below. That does not
+                // depend on what is kept: each compiler does it again for its own conditions.
                 self.cases.keep(asked, Some(found));
                 examples.push(example.into());
             }
@@ -1079,6 +1086,50 @@ mod tests {
                 assert_differs(&solver, parts, value);
             }
         }
+    }
+
+    /// The same for an expression that is always 1, if only a later example shows the difference.
+    #[test]
+    fn a_constant_expression_is_compared_again_for_another_example() {
+        let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        for is_yes in [true, false] {
+            let solver = Solver::new(KnownCases::new(&model));
+            let always = constant(is_yes.into(), 1);
+            let wrong = solver.condition(always, 1, "the wrong one", move |_, example| {
+                (example[&name(0)] != 2) == is_yes
+            });
+            let parts = solver.split(everything(1), &wrong, "a test").unwrap();
+            let path = match (is_yes, parts) {
+                (true, [Some(path), None]) | (false, [None, Some(path)]) => path,
+                parts => panic!("it is always the same: {parts:?}"),
+            };
+            let parts = solver.split(path, &is(&solver, 1, 2), "a test");
+            assert_differs(&solver, parts, 2);
+        }
+    }
+
+    /// A brief path leaves out the conditions on other constants when it asks the solver. The
+    /// example that the solver finds must still meet them.
+    #[test]
+    fn an_example_of_a_brief_path_meets_the_conditions_that_were_left_out() {
+        let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let solver = Solver::new(KnownCases::new(&model));
+        let expr = equal(unknowns(2)[&name(1)].clone(), constant(0x1234567, 32));
+        let second = solver.condition(expr, 2, "a test", |_, example| {
+            example[&name(1)] == 0x1234567
+        });
+        // No example has these values, so the solver finds both.
+        let mut path = everything(2).brief();
+        for condition in [second, is(&solver, 2, 0x7654321)] {
+            let [Some(part), Some(_)] = solver.split(path, &condition, "a test").unwrap() else {
+                panic!("both are possible");
+            };
+            path = part;
+        }
+        let values = [0, 1].map(|index| path.example()[&name(index)]);
+        assert_eq!(values, [0x7654321, 0x1234567]);
     }
 
     /// Two rules can have the same expression, and each has its own calculation.

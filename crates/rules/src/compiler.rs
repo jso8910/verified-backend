@@ -259,8 +259,9 @@ pub struct Compiler<'a> {
     solver: Solver<'a>,
     /// The conditions that [`Compiler::split`] has built.
     conditions: RefCell<HashMap<Asked, Condition>>,
-    /// The same for [`Compiler::can_calculate`], for a number and how many constants there are.
-    validities: RefCell<HashMap<(Number, usize), Condition>>,
+    /// The same for [`Compiler::can_calculate`], for a rule, one of its numbers and how many
+    /// constants there are. The rule is only there so that an error names the right one.
+    validities: RefCell<HashMap<(usize, Number, usize), Condition>>,
     /// For a test: [`Compiler::why_hidden`] searches for all constants at once even if an
     /// example is enough.
     asks_everything: bool,
@@ -1106,7 +1107,7 @@ impl<'a> Compiler<'a> {
         let name = &self.rules[index].rule.name;
         for number in numbers {
             let question = format!("for which constants the rewrite `{name}` can be calculated");
-            let is_valid = self.validity(number, path.example().len(), &question)?;
+            let is_valid = self.validity(index, number, path.example().len(), &question)?;
             let [_, invalid] = self.solver.split(path.clone(), &is_valid, &question)?;
             if invalid.is_some() {
                 return Err(format!(
@@ -1117,9 +1118,15 @@ impl<'a> Compiler<'a> {
         Ok(())
     }
 
-    /// The condition that a number can be calculated.
-    fn validity(&self, number: &Number, count: usize, question: &str) -> Result<Condition, String> {
-        let asked = (number.clone(), count);
+    /// The condition that a number of a rule can be calculated.
+    fn validity(
+        &self,
+        rule: usize,
+        number: &Number,
+        count: usize,
+        question: &str,
+    ) -> Result<Condition, String> {
+        let asked = (rule, number.clone(), count);
         if let Some(known) = self.validities.borrow().get(&asked) {
             return Ok(known.clone());
         }

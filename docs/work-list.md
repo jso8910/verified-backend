@@ -128,7 +128,11 @@ An entry has one of four states:
 
 - **All conditions of the case, not only the newest one:** after a split, a case can have another example than before. And for one that Z3 found, Rust has only calculated the newest condition. What was calculated for the same constants already is not repeated.
 - **What this shows:** Z3's conditions of each case can be met together, as far as `evaluate` is right, because its example meets all of them. It does not show that both mean the same for all constants.
-- **What is not compared:** if all constants that a rule finds are known numbers, only Rust decides, and there is no expression.
+- **Also conditions whose expression is the same for all constants,** such as that a number without shifts can be calculated.
+- **What is not compared:** what only Rust decides, because no unknown constant is part of it:
+  - **Matches whose constants are all known numbers,** if they have no other conditions. There is no expression then.
+  - **Conditions without unknown constants:** while a pattern is matched, and when the search asks whether it is back at an operation that it has seen. They are decided at once and left out, also if other constants of the match are unknown.
+  - **Numbers without constants:** in patterns and replacements (`Tree::constant`), and as operands of instructions (`fitted`). There is an expression, but it already has the answer from Rust. So comparing it would compare Rust with itself.
 
 A rewrite whose result no rule can write does not count, here and in the compiler. This is an error only if no other way is left. If it never helps, there is a warning that it is never used. But for every rewrite that LLVM can lead to, the list checks that its numbers can be calculated wherever it applies: a shift by too much would stop the compiler. The prover checks this for every rule too, but only later (`Compiler::check_numbers`).
 
@@ -235,7 +239,7 @@ The list decides only whether something is missing, not whether a rule is correc
 
 - `cargo test -p rules` has rule sets with gaps and with rewrites that never end, and compares the meanings of special operations with results from LLVM's documentation.
 - `one_constant_decides_whether_a_rule_is_hidden` in the same tests has rules that differ from hidden ones in only one constant. `examples_and_the_solver_find_the_same_hidden_rules` asks the solver also where an example is enough, for the hand-written rules of all ISAs. The whole list must be the same, and the solver must agree with the rules about each example that it finds. This test also searches for one rule that is always better where an example rules it out. `an_example_never_shows_that_one_better_rule_is_enough` has rules for which an example alone would give the wrong name.
-- `conditions_are_compared_again_for_another_example` in `paths.rs` and two tests beside it have conditions that are wrong in Rust or for the solver. `shifts_by_too_much_are_no_difference` in `work_list.rs` has rules whose shifts are not possible for all constants.
+- `conditions_are_compared_again_for_another_example` in `paths.rs` and the tests beside it have conditions that are wrong in Rust or for the solver. `shifts_by_too_much_are_no_difference` in `work_list.rs` has rules whose shifts are not possible for all constants.
 - `kept_answers_change_no_list` in `work_list.rs` makes lists that share the answers, also three at once, for the hand-written rules of all ISAs. Each must be the same, byte for byte, as one that asks everything itself, and no question may be asked twice. `a_late_answer_is_asked_for_again` and `only_the_same_question_has_the_same_answer` in `paths.rs` test the key and what is kept.
 - `cargo test -p cli --test work_list` leaves out rules for each kind of entry and expects exactly the right entries. `--test combine` adds a `combine` rule, and the list must stay the same. It also checks the warnings, the JSON, and that the hand-written rules of all ISAs are complete.
 - `only_valid_stored_proofs_count` in the same file stores wrong answers on purpose. The list must take the one with a valid proof, and none of a changed rule, an old version, another answer than "proved", or a damaged file.
