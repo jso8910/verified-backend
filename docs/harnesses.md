@@ -1520,7 +1520,30 @@ On 31 December 2026, 21:36 to 22:16, as [the designer ordered](progress.md#the-f
 2. **Small limits.** An area can use 400,000 tokens. But the orchestrator may choose less, and gave each area 150,000 or 200,000. On OpenRISC it always left the normal limit, and on RV32IM it chose 250,000 in the first round. 10 of the 12 areas ended at their limit.
 3. **Long waits.** Five of the eight submissions took 4 to 15 minutes until their answer. The condition for this run, less than 2 minutes, had been measured with a single agent, and here four worked at once. So the measurement did not show what the run needed. After more than 5 minutes, an agent's conversation is also no longer in the cache: 270,000 tokens were written to it again, compared with 84,000 on OpenRISC and 39,000 on RV32IM.
 
-[ARM gets a second run](decisions.md#more-details-of-the-optimization-harness) after corrections, when the designer starts it.
+[The second run on ARM](#the-fourth-real-run-arm-again) followed after corrections.
+
+### The fourth real run: ARM again
+
+On 1 January 2027, 1:33 to 6:42, as [the designer ordered](progress.md#the-second-run-on-arm-and-the-first-on-lanai), once, after [the corrections](decisions.md#more-details-of-the-optimization-harness) that the third run had shown to be necessary. Same model and settings, and the same 3,033 rules of [stage 4](#three-real-isas) at the start. It ended with 3,259. The coordinator went through the log in the same way as for the others. **The corrections worked:** it brought 2.37% instead of 0.10%.
+
+| Means over the groups of the visible half | Cycles `-O2` | Bytes `-Os` | Cycles `-Os` | Bytes `-O2` |
+|---|---|---|---|---|
+| The end, compared with the start | -2.37% | -2.11% | -3.05% | -2.00% |
+
+The comparison with Clang waits for the correction of the slow checks, because it has to generate a compiler too. The start is not exactly the start of the third run, because the generated compiler itself [has changed in between](decisions.md#llvms-other-steps). As in the other runs, the agents saw the results of these programs.
+
+- **No proved rule gave a wrong program in the run.** GCC's complete tests passed with the final rules: all 5,787 programs that compile give the right result, in the simulator and in QEMU. They ran with the compiler of the run, which loads its rules from a library. Generating a new compiler with these rules takes hours, for the same reason as the slow checks below.
+- **Accepted:** 20 of 29 submissions, with 231 new rules, of which 5 replaced old ones. Counting leading zeros with fewer instructions brought most (1.1% fewer cycles at `-O2`), then comparisons (0.5%), constants from two instructions instead of a load (0.3%) and saturating additions (0.2%).
+- **Not accepted:** 6 were refused. One had wrong rules, which random inputs showed before any proof. In two, the solver did not finish in 60 seconds. One had the name of an existing rule, one was outside of its area, and one was too late for its round. Of the other three, one cost too much, one changed no program, and one was proved only when its agent had no tokens left.
+- **Slower programs:** `lift` needs 11% more cycles at `-O2` since the new comparisons, and `sha` 0.9% more since offsets are split. Both were accepted, because the means got better. There is no limit for a single program yet. The cause in `lift`: the new rules compare two registers, and the agent added no form with a constant (`cmp r0, #5`). One function compares a value with 1 to 13. These constants now stay in registers, so it has 29 saves and reloads instead of 4.
+- **Cost:** 5.8 million weighted tokens of 12 million, so about 58 cents, with 30 agents. All three rounds took place. The third had only one area, and brought nothing.
+
+**What went wrong in the harness:**
+
+- **Two checks took 73 and 200 minutes,** both for the same agent, each with 16 rules for constants. Nearly everything else waited, so 4.5 of the 5 hours are these two checks. The time goes into one question of [the work list](work-list.md). See [Q579 and Q580](questions.md).
+- Without these two, the waits were shorter than in the third run, but still up to 9 minutes for a submission. Accepting a change makes all others be measured again.
+- `vb` needed up to 11.4 GB of memory. The cause is not measured.
+- Agents guessed the names of sample programs seven times, and the orchestrator asked for more than eight agents in a round. The errors helped them.
 
 ## Experiment: areas or a message board
 
