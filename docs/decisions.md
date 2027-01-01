@@ -655,6 +655,7 @@ LLVM asks each backend questions about its processor, for example which addresse
 - The answers and the pass only choose between equivalent programs, so no proof depends on them. But they change the code of every program.
 - **The better check of flags holds for every operand that has names** (Q589, first part, option a, 1 January 2027, passed on by vb-advisor), and not only for the operators of loads and stores (Q559 c). If the description of an instruction reads no flag with this name, it needs no earlier instruction that sets the flag. An example is Lanai's `SEL` with the condition `t` (always). Nothing is special for one ISA, and every rule still needs its proof. The prover gives a flag that nothing has set any value.
 - **A test may allow exactly one kind of undefined value** (Q589, second part, option a, 1 January 2027, passed on by vb-advisor): the mark `undef` for a flag, in an instruction whose printed operator reads no flag according to the ISA description. Every other `undef` still fails, also this one in an instruction that adds with carry. Two deliberate mistakes must show this.
+- **The prover forgets each flag that the next instruction does not read** (Q597, option a, 1 January 2027, passed on by vb-advisor), according to the list of what reads flags (`reads_no_flag`). If the instruction reads it after all, its value is unknown, and the rule is not proved. So a mistake in the list cannot lead to a proof of a wrong rule in this way. Before, only the random tester noticed it. The review is strict. If proofs get clearly slower, the designer sees the numbers before the merge. Not built yet.
 
 ### LLVM's other steps
 
@@ -1219,6 +1220,7 @@ Decided on 30 December 2026, passed on by vb-advisor (Q358 to Q365), and on 31 D
   - **It knows that LLVM uses equal operations again** (Q525, option a, 31 December 2026, passed on by vb-advisor): if a new operation or constant is equal to one in the same block, LLVM takes the old one, and the comparison counts it so. So it compares the real costs.
 - **A rule for an operation that an earlier pass has already turned into a library call** has no effect in this part of the work, such as one for `x * 5` on an ISA without a multiplication. The tool says so, and the documents name it (Q362).
   - **The tool warns about this for all kinds of rules** (Q592, option a, 1 January 2027, passed on by vb-advisor), so also for `select` and `rewrite`. It refuses nothing, because a later rule for any registers makes them useful. Not built yet.
+  - **`work_list` shows one text for all rules with the same reason,** with the list of their names (Q598, option b, 1 January 2027, passed on by vb-advisor). The designer sees the text before the next run. Not built yet.
   - **A small trial measures** what it brings if multiplications by a constant reach the rules when one fits (same day). Nothing of this is built for good before the designer has seen the numbers.
 - **An operation without a selection rule:** `vb generate` refuses a `combine` rule that makes one, and the pass makes no step to an expression whose cost it does not know (Q363).
   - **It also makes no step from an expression without a known cost** (Q515, option a, 31 December 2026, passed on by vb-advisor). In the harness, such a rule waits, and the answer says which side has no cost. So a missing selection rule stays visible.
@@ -1844,6 +1846,8 @@ Decided on 30 December 2026, passed on by vb-advisor (Q286, Q289 to Q293). Not b
 1. A practice run on OpenRISC with Haiku 5.5, one round, whose results do not count. OpenRISC is not one of the two ISAs of step 6, and one measurement takes about a quarter of the time that it takes on toymin (80 and 307 seconds of processor time, measured on 30 December 2026).
 2. RV32IM and ARM once each, with areas, and the model that [the large comparison](next-steps.md#stages) chooses. The orchestrator has the same model.
 
+**A comparison of Haiku 5.5, Sonnet 5.6 and Opus 5.6 on RV32IM is proposed next** (1 January 2027, passed on by vb-advisor): what the optimization harness reaches with each. Only the proposal is approved, with its open points as questions. No run is ordered, and each one needs the designer's own message.
+
 **Still open:** how many runs [the experiment](harnesses.md#experiment-areas-or-a-message-board) has (24 or 12), and the model of its orchestrator. The question comes again when the second stage shows what a run costs.
 
 ### Details of the optimization harness
@@ -2048,6 +2052,7 @@ Decided on 31 December 2026, in the morning, passed on by vb-advisor. [Built](ha
 
 - **The files go to `rules/ISA/RUN.NAME/`,** such as `rules/arm7tdmi/stage4-arm7tdmi.second/` (Q573). The name of a run cannot have a point.
 - **`vb generate` accepts a file with rules of several parts of one run** (Q574), because an optimization can start from a stopped one. It still refuses rules of two runs and hand-written ones. `vb breakdown` compares the parts with the logs, and without this check no result is final.
+  - **The tables of `vb breakdown` leave out `combine` rules** (Q596, option a, 1 January 2027, passed on by vb-advisor), and one line says how many there are. Their origins are compared with the log like those of all other rules.
 - **An optimization is finished if its work ends without a stop by the budget** (Q575). If the budget is used up, it writes its proved rules too, but stays open.
 - **A new command `vb final-rules RUN/NAME` writes the files of those that have already ended** (Q576). It proves all rules again with today's prover and uses no LLM. It works also after a change of the compiler or the simulator, because it measures nothing. After Ctrl-C or an error it refuses. If today's prover refuses an old rule, the log of the run says so for good, so the coordinator tries it on a copy first.
 - **If a rule is contradicted later,** the line in `ISA.proofs` is replaced at once in the files of all optimizations of this run that have the rule (Q577), as for the run itself (Q317).
