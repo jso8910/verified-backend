@@ -1469,6 +1469,28 @@ The comparison with GCC has 32 programs in 21 groups. The same limits hold as fo
 
 **What went wrong in the harness:** no mistake that makes the next run useless. The orchestrator again asked for more agents than a round has (three times), and agents guessed names of sample programs (six times). The errors helped them. An area is opened without knowing whether programs use it, so some had no result: nobody sees yet how often a program uses a rule.
 
+### The third real run: ARM
+
+On 31 December 2026, 21:36 to 22:16, as [the designer ordered](progress.md#the-first-real-runs-of-the-optimization-harness), once, with the same model and settings. It started with the 3,033 rules of [stage 4](#three-real-isas) and ended with 3,051. The coordinator went through the log in the same way as for the other two. **It brought almost nothing, mostly because of the harness and not because of the rules that ARM already has.**
+
+| Means over the groups of the visible half | Cycles `-O2` | Bytes `-Os` | Cycles `-Os` | Bytes `-O2` |
+|---|---|---|---|---|
+| The end, compared with the start | -0.10% | -0.02% | -0.10% | +0.01% |
+| Start, divided by Clang | 1.23 | 1.38 | 1.22 | 1.35 |
+| End, divided by Clang | 1.23 | 1.38 | 1.22 | 1.35 |
+
+- **No proved rule gave a wrong program,** also not in GCC's complete tests with the final rules. All 5,787 programs that compile give the right result, in the simulator and in QEMU.
+- **Accepted:** 1 of 8 submissions, with 18 new rules. They multiply by a constant such as 6 or 80 with two instructions. Of the others, four were proved and measured, but not accepted before their round ended (the best one: 0.04% fewer cycles). Two waited because of their costs, and one was outside of its area.
+- **Cost:** 2.7 million weighted tokens of 12 million, so about 27 cents, with 18 agents. The orchestrator ended the run after two of three rounds, because most agents had stopped before they submitted anything.
+
+**Why so little,** from the log:
+
+1. **Long answers.** ARM has far more rules and forms of instructions than the other ISAs. `find_instructions` has no limit for its answer: one had 97,000 characters. `list_rules` shows up to 30,000, and agents called it 68 times. So a few questions filled a conversation.
+2. **Small limits.** An area can use 400,000 tokens. But the orchestrator may choose less, and gave each area 150,000 or 200,000. On OpenRISC it always left the normal limit, and on RV32IM it chose 250,000 in the first round. 10 of the 12 areas ended at their limit.
+3. **Long waits.** Five of the eight submissions took 4 to 15 minutes until their answer. The condition for this run, less than 2 minutes, had been measured with a single agent, and here four worked at once. So the measurement did not show what the run needed. After more than 5 minutes, an agent's conversation is also no longer in the cache: 270,000 tokens were written to it again, compared with 84,000 on OpenRISC and 39,000 on RV32IM.
+
+[The designer decides](questions.md) what changes, and whether ARM gets another run (Q566).
+
 ## Experiment: areas or a message board
 
 Which one finds better rules is a question of its own, and worth a section if this project becomes a paper or an article. It is not clear in advance: a board spreads good ideas, but all agents may follow the first one, and separate agents may find more different ones.
