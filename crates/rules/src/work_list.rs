@@ -357,8 +357,8 @@ impl Operations {
             false => format!("LLVM replaces `{name}` with other operations or a library call"),
         };
         Some(format!(
-            "{what}, because no `select` or `rewrite` rule covers `{}` for any registers. Only \
-             with such a rule can this one have an effect",
+            "{what}, because no `select` or `rewrite` rule covers `{}` for any registers. With \
+             such a rule, this one can have an effect",
             general(operation)
         ))
     }

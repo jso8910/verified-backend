@@ -403,7 +403,7 @@ fn replaced_operations() {
         assert_eq!(check(SUM), Ok(()));
         let sum = "the rule `sum`: it is never used: LLVM replaces `mul` with other operations \
                    or a library call, because no `select` or `rewrite` rule covers \
-                   `(mul $a $b)` for any registers. Only with such a rule can this one have an \
+                   `(mul $a $b)` for any registers. With such a rule, this one can have an \
                    effect";
         assert_eq!(warnings(SUM), [sum]);
         // Both sides are looked at, also inside, and every rule is named.

@@ -42,7 +42,7 @@ All values have 32 bits. The last column says when an operation is undefined:
 - **Changed flags.** If an instruction also changes flags or other registers, the tool knows it, and you do not have to write it.
 - **Copies.** If an instruction overwrites a value that is still needed, the compiler copies the value first. For this, some rule must copy the register and change no other register. The copy may change flags, except between the instructions of a rule that uses flags or branches. If it is missing, the submission is refused and says so. You can add that rule in the same submission.
 - **Delay slots.** If your CPU still runs the instruction after a jump before it jumps, the compiler fills that place. Your rule ends with the jump.
-- **Warnings.** An answer can warn that a rule is never used, because there is always a better way without it. That is no error, but the rule is useless. Remove it.
+- **Warnings.** An answer can warn that a rule is never used, and why. That is no error, but the rule has no effect. Remove it, or add what the warning says is missing.
 - **Comparisons.** A comparison or a `select` without a rule becomes a branch. That is correct, but slower.
 
 ## Limits
