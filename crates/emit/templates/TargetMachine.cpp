@@ -1,5 +1,6 @@
 #include "TargetMachine.h"
 #include "ABI.h"
+#include "InstrInfo.h"
 #include "MachineFunctionInfo.h"
 #include "Processor.h"
 #include "Rules.h"
@@ -36,6 +37,14 @@
 #include "llvm/Transforms/Utils/LoopUtils.h"
 
 using namespace llvm;
+
+static cl::opt<std::string>
+    Again("@NAME@-test-again", cl::Hidden,
+          cl::desc("How LLVM may calculate constants again, for a trial"));
+
+bool llvm::@ID@::calculatesAgain(char Way) {
+  return StringRef(Again).contains(Way);
+}
 
 static cl::opt<bool>
     BufferErrors("@NAME@-test-buffer-errors", cl::Hidden,

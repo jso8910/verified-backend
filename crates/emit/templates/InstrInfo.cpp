@@ -5,21 +5,12 @@
 #include "Subtarget.h"
 #include "llvm/CodeGen/MachineFunction.h"
 #include "llvm/MC/MCInst.h"
-#include "llvm/Support/CommandLine.h"
 #include "llvm/Target/TargetMachine.h"
 
 #define GET_INSTRINFO_CTOR_DTOR
 #include "@ID@GenInstrInfo.inc"
 
 using namespace llvm;
-
-static cl::opt<std::string>
-    Again("@NAME@-test-again", cl::Hidden,
-          cl::desc("How LLVM may calculate constants again, for a trial"));
-
-bool llvm::@ID@::calculatesAgain(char Way) {
-  return StringRef(Again).contains(Way);
-}
 
 @ID@InstrInfo::@ID@InstrInfo(const @ID@Subtarget &STI)
     : @ID@GenInstrInfo(STI, RegInfo, @ID@::ADJCALLSTACKDOWN,
