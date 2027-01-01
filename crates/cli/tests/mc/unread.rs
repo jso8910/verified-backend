@@ -378,12 +378,15 @@ pub fn check_operators(isa: &str, model: &TargetModel, tools: &Tools) {
         let print = tools.print_stages();
         let stages = ["-o", "-", &print[0], &print[1], &print[2]];
         let printed = tools.llc(&[&options[..], &stages].concat(), &input);
-        printed.succeeded();
+        assert!(printed.success, "{rule}: {}", printed.errors);
         let problems = wrong_marks(model.abi, &printed.errors);
         assert!(problems.is_empty(), "{rule}: {}", problems.join("\n"));
 
         // After the last stage, the compiler does not change the instructions any more.
-        let (_, last) = printed.errors.rsplit_once("function read").unwrap();
+        let (_, last) = printed
+            .errors
+            .rsplit_once("# Machine code for function read:")
+            .unwrap();
         let lines = |opcode: &str| -> Vec<&str> {
             let lines = last.lines();
             lines.filter(|line| line.contains(opcode)).collect()
