@@ -6,7 +6,23 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-The next question is Q578.
+The next question is Q580.
+
+**Q578: may the second run on ARM continue after a correction in `crates/rules`? The run waits for this, since 1 January 2027, 2:03, and so does the run on Lanai.** One check has calculated since then, and everything else in the run waits for it.
+
+- The check is about one submission of 16 rules that load constants, each with another condition on the constant. Nearly all its time goes into one question of [the work list](work-list.md): how many new values an access to the stack frame needs at once. Measured without an LLM, for the entry "`add` at any distance from `sp`": 123 seconds without these rules, 193 with two of them. In another measurement, it was 95 without and 326 with four. With eight or more, it did not end while the coordinator waited, at most 6 minutes. There are four such entries. The search has a limit of 1,000,000 steps, so the check ends at some point, but perhaps only after hours.
+- Until then the run has 18 accepted changes and has used 45% of its budget. Waiting costs no tokens. No rule is wrong as far as we know.
+- An agent makes this calculation faster, without changing any answer. That gets a strict review. [The order for the run](progress.md#the-second-run-on-arm-and-the-first-on-lanai) allows to continue "after a reviewed correction, within the same budget". But [an optimization does not continue](decisions.md#starting-and-continuing-an-optimization) if the parts that generate the compiler changed (Q454), and `crates/rules` is one of them. The reason of Q454 is that old and new measurements would be mixed.
+- a) (recommended) Yes, once, for this run and this correction. The condition: the old and the new version generate exactly the same files of the compiler for the rules of this run, and all rules are proved again. Then no measurement can differ. The log names both versions. `--continue` needs a small option for this, which is part of the same review.
+- b) No. The run waits until the check ends by itself. If that is too late for Lanai, there is no run on Lanai under the present order.
+- c) No, and the run is stopped for good. Its 18 changes count, with a note that it did not end normally. Then a condition for Lanai does not hold, and Lanai needs a new order.
+- Until the answer, the coordinator lets the run wait, because of Q550 a (point 1, "refuse or wait").
+
+**Q579: does one check get a time limit?** The run on Lanai should have the answer before it starts. Today only the single questions to the solver have a limit, and the steps of one search, but not the whole check (read in the code). So another submission can block a run in the same way, even if this case gets fast.
+
+- a) (recommended) Yes, 10 minutes, as a setting. Then the submission is refused, and its agent hears that the check took too long and that fewer rules, or fewer different conditions on constants, can help. Nothing is accepted without a complete check. The 10 minutes are a guess: the longest wait for an answer in this run was 9 minutes, except for this case. On a busy computer, a right submission could be refused.
+- b) A limit for the number of questions to the solver. It does not depend on how busy the computer is, but nobody knows a good number yet.
+- c) No limit, only the faster calculation.
 
 **Q571: may one half sentence that the designer has not seen stay in an explanation for agents?** Nothing waits for this any more: both ordered runs use it, because [what Claude may do while the designer cannot be reached](decisions.md#small-details-that-the-coordinator-may-settle) (Q550 a, points 2 and 3) covers it. The designer decides afterwards. If they decide otherwise, the results of the runs say so.
 
