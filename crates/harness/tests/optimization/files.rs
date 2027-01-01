@@ -231,22 +231,16 @@ fn the_end_is_completed_wherever_it_was_killed() {
             drop(run);
             assert_eq!(read(&test, &full(NAME)), files, "{count} {has_files}");
             let now = fs::read_to_string(&log).unwrap();
-            let events = names(&now);
+            let mut events = names(&now);
             // After the end, a start only says that it was there.
-            let last = match count == lines.len() {
-                true => &["finished", "continued"][..],
-                false => &["ending", "finished"],
-            };
-            assert!(
-                events.ends_with(
-                    &last
-                        .iter()
-                        .map(|&name| name.into())
-                        .collect::<Vec<String>>()
-                ),
-                "{count}: {events:?}"
-            );
-            assert_eq!(now.matches("\"finished\"}\n").count(), 1);
+            if count == lines.len() {
+                assert_eq!(events.pop().unwrap(), "continued");
+            }
+            assert_eq!(events.last().unwrap(), "finished", "{count}: {events:?}");
+            for once in ["ending", "finished"] {
+                let all = events.iter().filter(|event| *event == once);
+                assert_eq!(all.count(), 1, "{count}: {events:?}");
+            }
             assert_eq!(mismatches(&test, NAME, &files), Vec::<String>::new());
         }
     }
