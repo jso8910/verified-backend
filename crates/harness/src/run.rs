@@ -5,6 +5,7 @@ use std::{
     path::Path,
     slice,
     sync::{Arc, Mutex, OnceLock},
+    time::Instant,
 };
 
 use model::TargetModel;
@@ -67,6 +68,8 @@ pub struct Entries {
     sources: BTreeMap<u64, Source>,
     /// The entry that an agent gave up, with the reason, by the line of the call.
     given_up: BTreeMap<u64, (String, String)>,
+    /// See [`Event::NeededRules`].
+    needed: Vec<RuleWarning>,
     search: Progress,
 }
 
@@ -135,6 +138,7 @@ impl<'m> Harness<'m> for Selection {
             checks: BTreeMap::new(),
             sources: BTreeMap::new(),
             given_up: BTreeMap::new(),
+            needed: vec![],
             search: Progress::default(),
         })
     }
@@ -304,13 +308,15 @@ impl<'m> Run<'m> {
         let (covered, missing): (Vec<_>, Vec<_>) =
             entries.partition(|entry| entry.state == EntryState::Covered);
         let yours = state.own.agents.get(agent);
+        let mut warnings = warnings_of(&state.own.list, |name| state.rules.number_of(name));
+        warnings.retain(|warning| !state.own.needed.contains(warning));
         Ok(Answer::WorkList(Overview {
             yours: yours.into_iter().flatten().cloned().collect(),
             all_yours_are_covered: state.own.covers_all(agent),
             covered: covered.len(),
             all: covered.len() + missing.len(),
             missing: missing.into_iter().cloned().collect(),
-            warnings: warnings_of(&state.own.list, |name| state.rules.number_of(name)),
+            warnings,
         }))
     }
 
@@ -367,14 +373,22 @@ impl<'m> Run<'m> {
         // work list and the proved rules must have the same marks.
         let mut marked: Option<Vec<Marked>> = None;
         let mut proved: Option<Vec<ProvedRule>> = None;
+        // The time of one answer, also if another change makes it start again.
+        let mut first_needed_check: Option<Instant> = None;
         loop {
-            let (rules, before, own) = {
+            let (rules, before, own, needed) = {
                 let state = self.locked()?;
                 if let Some(why) = state.why_ended() {
                     return refuse(notes, vec![(Reason::Ended, why)]);
                 }
                 let own = state.own.agents.get(agent).cloned();
-                (state.rules.clone(), Arc::clone(&state.own.list), own)
+                let needed = state.own.needed.clone();
+                (
+                    state.rules.clone(),
+                    Arc::clone(&state.own.list),
+                    own,
+                    needed,
+                )
             };
             let own = own.unwrap_or_default();
             let is_own = |rule: &Rule| {
@@ -481,21 +495,8 @@ impl<'m> Run<'m> {
                     }
                 }
             };
-            // The work list and all reasons against these new rules, as if every name were
-            // free. An error is one of the tool, and says nothing about the rules.
-            let try_with = |new: Vec<Marked<'m>>| -> Result<_, (Reason, String)> {
-                let all = match preview(rules.marked(), &removed, new.clone()) {
-                    Ok(all) => all,
-                    // Only if a rule is replaced twice.
-                    Err(text) => return Ok((None, vec![(Reason::Names, text)])),
-                };
-                let (after, reason) = review(&self.cases, &all)?;
-                let new = set_of(&new).rules;
-                let number_of = |name: &str| rules.number_of(name);
-                let mut reasons = endless(&self.cases, &set_of(&all), &new, number_of)?;
-                reasons.extend(objections(&before, (&after, reason), |_| true));
-                Ok((Some(after), reasons))
-            };
+            let number_of = |name: &str| rules.number_of(name);
+            let try_with = |new| self.try_rules(&before, rules.marked(), &removed, new, number_of);
             let no_list = |notes: &mut Notes, (reason, error)| {
                 notes.refused.insert(reason);
                 format!("{error}. Nothing was changed")
@@ -629,12 +630,34 @@ impl<'m> Run<'m> {
                 }
             };
             let entries = differences(&before, &after);
-            let old = warnings_of(&before, |name| rules.number_of(name));
+            let old = warnings_of(&before, number_of);
             let is_new = |name: &str| new.iter().any(|rule| rule.name == name);
-            let mut warnings = warnings_of(&after, |name| match is_new(name) {
+            let number_after = |name: &str| match is_new(name) {
                 true => Some(call),
-                false => rules.number_of(name),
-            });
+                false => number_of(name),
+            };
+            let warnings = warnings_of(&after, number_after);
+            let all = preview(rules.marked(), &removed, marked.clone());
+            let all = all.expect("these rules have a work list");
+            // What `remove_rule` would say.
+            let is_needed = |warning: &RuleWarning| {
+                self.reach(Step::Needed);
+                let name = slice::from_ref(&warning.rule.name);
+                is_refused(&self.try_rules(&after, all.clone(), name, vec![], number_after))
+            };
+            // One check can take seconds, so each warning is checked only when it is new, and
+            // without a check, it is shown. `remove_rule` asks again in any case.
+            let mut has_time = || {
+                let start = first_needed_check.get_or_insert_with(Instant::now);
+                start.elapsed() < self.settings.needed_limit
+            };
+            let (needed_after, mut warnings): (Vec<_>, Vec<_>) =
+                warnings
+                    .into_iter()
+                    .partition(|warning| match old.contains(warning) {
+                        true => needed.contains(warning),
+                        false => is_never_used(warning) && has_time() && is_needed(warning),
+                    });
             warnings.retain(|warning| !old.contains(warning));
             // Everything that can crash is before the change.
             let answer = Answer::Change(Changed {
@@ -659,6 +682,12 @@ impl<'m> Run<'m> {
                 return refuse(notes, vec![(Reason::Ended, why)]);
             }
             self.reach(Step::Locked);
+            // Before the change, because nothing may fail after it. If it does not happen,
+            // these warnings are about rules that nobody sees, or still right.
+            if needed_after != needed && state.rules.version() == rules.version() {
+                let warnings = needed_after;
+                state.record(self.model, Event::NeededRules { warnings })?;
+            }
             match state.commit(self.model, rules.version(), call, &removed, ready) {
                 Ok(()) => {
                     state.own.list = after;
@@ -668,6 +697,28 @@ impl<'m> Run<'m> {
                 Err(NotChanged::Refused(reason)) => return Err(reason),
             }
         }
+    }
+
+    /// The work list after a change, and all reasons against the change, as if every name were
+    /// free. There is no list only if a rule is removed twice. An error is one of the tool, and
+    /// says nothing about the rules. `number_of` knows the rules that are not new.
+    fn try_rules(
+        &self,
+        before: &WorkList,
+        rules: Vec<Marked<'m>>,
+        removed: &[String],
+        new: Vec<Marked<'m>>,
+        number_of: impl Fn(&str) -> Option<u64>,
+    ) -> Tried {
+        let all = match preview(rules, removed, new.clone()) {
+            Ok(all) => all,
+            Err(text) => return Ok((None, vec![(Reason::Names, text)])),
+        };
+        let (after, reason) = review(&self.cases, &all)?;
+        let new = set_of(&new).rules;
+        let mut reasons = endless(&self.cases, &set_of(&all), &new, number_of)?;
+        reasons.extend(objections(before, (&after, reason), |_| true));
+        Ok((Some(after), reasons))
     }
 
     fn report(
@@ -731,6 +782,20 @@ fn warnings_of(list: &WorkList, number_of: impl Fn(&str) -> Option<u64>) -> Vec<
         text: warning.text.clone(),
     });
     warnings.collect()
+}
+
+/// See [`Run::try_rules`].
+type Tried = Result<(Option<WorkList>, Vec<(Reason, String)>), (Reason, String)>;
+
+/// Whether a change is surely refused. Without an answer in time, nobody knows.
+fn is_refused(tried: &Tried) -> bool {
+    tried.as_ref().is_ok_and(|(_, reasons)| !reasons.is_empty())
+}
+
+/// Other warnings are about a rewrite that the tool could not follow to its end. They are true
+/// whether or not an entry needs the rule.
+fn is_never_used(warning: &RuleWarning) -> bool {
+    warning.text.starts_with("it is never used")
 }
 
 /// Whether rules cover all of these entries, and there is one.
@@ -893,6 +958,7 @@ impl Entries {
                     self.given_up.remove(call);
                 }
             }
+            Event::NeededRules { warnings } => self.needed.clone_from(warnings),
             _ => {}
         }
     }
@@ -958,7 +1024,13 @@ impl Submission {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::{
+        fs,
+        path::PathBuf,
+        sync::atomic::{AtomicBool, Ordering},
+        thread,
+        time::Duration,
+    };
 
     use rules::test::About;
     use serde_json::json;
@@ -1386,6 +1458,15 @@ mod tests {
         assert_eq!(reasons(&folder), [vec![], failed.clone(), failed]);
     }
 
+    /// Then a warning stays, as if nobody had checked it.
+    #[test]
+    fn without_an_answer_no_rule_is_called_needed() {
+        let why = || (Reason::NoAnswer, "the time ran out".to_owned());
+        assert!(!is_refused(&Err(why())));
+        assert!(!is_refused(&Ok((None, vec![]))));
+        assert!(is_refused(&Ok((None, vec![why()]))));
+    }
+
     /// The proof helper does not exist yet, so nothing else makes such a proof.
     #[test]
     fn says_only_that_there_are_hidden_steps() {
@@ -1426,6 +1507,94 @@ mod tests {
             call("a").unwrap();
             let unknown = json!({ "entry": "unknown" });
             run.call_json("a", "work_list", &unknown).unwrap_err();
+        }
+    }
+
+    /// An entry needs `plain`, and `general` hides it.
+    const PLAIN: &str = "select plain\n  (load32 $a)\n  LW rd=$dst imm=0 ra=$a";
+    const GENERAL: &str = "select general\n  (load32 (add $a #c))\n  LW rd=$dst imm=c ra=$a";
+    const OTHERS: &str = "select add\n  (add $a $b)\n  ADD rd=$dst ra=$a rb=$b\n\
+                          select constant\n  (value #c)\n  LUI rd=$high imm=zext(c >> 16, 16)\n  \
+                          ORI rd=$dst ra=$high imm=c & 0xffff";
+
+    fn start_with(name: &str, needed_limit: Duration) -> (PathBuf, Run<'static>) {
+        let folder = folder(name);
+        let mut settings = Settings::new(LIMIT);
+        settings.needed_limit = needed_limit;
+        let run = Run::start(model("toymin"), &folder, RUN, settings).unwrap();
+        let list = run.work_list().unwrap();
+        let all: Vec<_> = list.entries.iter().map(|e| e.name.clone()).collect();
+        run.assign("a", &all).unwrap();
+        (folder, run)
+    }
+
+    /// The names of the rules with a warning.
+    fn warned(run: &Run, rules: &[&str]) -> Vec<String> {
+        let rules = json!({ "rules": rules.join("\n") });
+        match run.call_json("a", "submit_rule", &rules).unwrap() {
+            Answer::Change(Changed {
+                is_done: true,
+                warnings,
+                ..
+            }) => warnings.into_iter().map(|one| one.rule.name).collect(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Q590: another change makes the answer start again, but its time goes on.
+    #[test]
+    fn the_time_for_checks_of_warnings_is_for_an_answer() {
+        let limit = Duration::from_millis(200);
+        let (folder, run) = start_with("needed-again", limit);
+        assert_eq!(warned(&run, &[PLAIN, OTHERS]), [""; 0]);
+        at(&run, Step::Proved, move |run| {
+            thread::sleep(limit);
+            submit(run, "sub", "SUB").unwrap();
+        });
+        assert_eq!(warned(&run, &[GENERAL]), ["plain"]);
+        // The first round found that an entry needs the rule, but its change did not happen.
+        drop(run);
+        let (_, lines) = Log::open(&folder.join(RUN)).unwrap();
+        let mut needed = lines.iter().map(|line| &line.event);
+        assert!(!needed.any(|event| matches!(event, Event::NeededRules { .. })));
+    }
+
+    /// The check must use the rules after the change.
+    #[test]
+    fn a_new_rule_that_an_entry_needs_gets_no_warning() {
+        let (_, run) = start_with("needed-new", Duration::MAX);
+        assert_eq!(warned(&run, &[PLAIN, OTHERS, GENERAL]), [""; 0]);
+    }
+
+    /// Only the warning that a rule is never used is wrong if an entry needs the rule.
+    #[test]
+    fn only_warnings_that_a_rule_is_never_used_are_checked() {
+        let rule = |text: &str| RuleWarning {
+            rule: RuleId {
+                name: "a".into(),
+                number: 1,
+            },
+            text: text.into(),
+        };
+        assert!(is_never_used(&rule(
+            "it is never used: `b` is used instead"
+        )));
+        assert!(!is_never_used(&rule("the tool follows 20 rewrites")));
+    }
+
+    /// Without time, no check may start. Otherwise the limit saves nothing.
+    #[test]
+    fn without_time_no_check_of_a_warning_starts() {
+        for (limit, checks) in [(Duration::ZERO, false), (Duration::MAX, true)] {
+            let (_, run) = start_with("needed-none", limit);
+            warned(&run, &[PLAIN, OTHERS]);
+            let has_checked = Arc::new(AtomicBool::new(false));
+            let seen = Arc::clone(&has_checked);
+            at(&run, Step::Needed, move |_| {
+                seen.store(true, Ordering::Relaxed)
+            });
+            assert_eq!(warned(&run, &[GENERAL]).is_empty(), checks);
+            assert_eq!(has_checked.load(Ordering::Relaxed), checks);
         }
     }
 

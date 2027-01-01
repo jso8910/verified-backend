@@ -30,6 +30,7 @@ use crate::{
     accepting::{Case, No, decide, is_unnoticed, slower},
     answers::Answers,
     areas::{self, Area, Areas, Decision, Edit, Heard, Owner, Part, Refused},
+    calculations::Calculations,
     compiler::{self, Failed, Trials, WAIT},
     costs::{NOT_YET, UNKNOWN},
     in_steps::{
@@ -120,6 +121,8 @@ pub struct Improvement<'m> {
     outside: Mutex<leading::Outside>,
     /// The costs of the accepted `combine` rules, for `list_rules`.
     sides: ShownCosts,
+    /// **A real run must always set it.** Without it, no check has a limit.
+    calculations: Option<Arc<Calculations<'m>>>,
 }
 
 /// Everything here follows from the lines of the log, except what says otherwise.
@@ -305,15 +308,58 @@ impl Spent {
     /// Compares these rules with these selection rules.
     fn compare(
         &mut self,
-        cases: &Arc<KnownCases>,
+        limit: &CheckLimit,
         selection: &RuleSet,
         rules: &[&Rule],
     ) -> Result<Vec<ComparedSides>, (Reason, String)> {
         let start = Instant::now();
-        let compared = compare(cases, selection, rules);
+        let own = selection.clone();
+        let all: Vec<Rule> = rules.iter().map(|rule| (*rule).clone()).collect();
+        let compared =
+            limit.within(move |cases| compare(cases, &own, &all.iter().collect::<Vec<_>>()));
         self.time += start.elapsed();
         self.comparisons += rules.iter().filter(|rule| !is_rewrite(rule)).count();
         compared
+    }
+}
+
+/// What the calculations about all rules together have in one check.
+struct CheckLimit<'r, 'm> {
+    calculations: Option<&'r Calculations<'m>>,
+    cases: &'r Arc<KnownCases<'m>>,
+    until: Instant,
+    /// The same for exactly the same change.
+    about: String,
+    /// The name of the text for the agent if there is no time left.
+    late: &'static str,
+}
+
+impl<'m> CheckLimit<'_, 'm> {
+    /// The result of `work`, which owns all that it needs, because nobody can end it. After the
+    /// limit, this is an error that says nothing about the rules.
+    fn within<T: Send + 'm>(
+        &self,
+        work: impl FnOnce(&Arc<KnownCases<'m>>) -> Result<T, (Reason, String)> + Send + 'm,
+    ) -> Result<T, (Reason, String)> {
+        let Some(calculations) = self.calculations else {
+            return work(self.cases);
+        };
+        let cases = Arc::clone(self.cases);
+        let result = calculations.within(self.until, &self.about, move || work(&cases));
+        result.unwrap_or_else(|| Err(self.is_late()))
+    }
+
+    /// An error if the same was given up before and still goes on. So nobody can fill the
+    /// computer with one change.
+    fn may_start(&self) -> Result<(), (Reason, String)> {
+        match self.calculations {
+            Some(all) if all.is_given_up(&self.about) => Err(self.is_late()),
+            _ => Ok(()),
+        }
+    }
+
+    fn is_late(&self) -> (Reason, String) {
+        (Reason::NoAnswer, text(self.late).into())
     }
 }
 
@@ -1562,6 +1608,19 @@ impl<'m> Optimization<'m> {
         Ok(opened)
     }
 
+    /// What calculates for its checks, so that they have a limit. The same one for the whole
+    /// program.
+    pub fn calculate_with(&mut self, calculations: &Arc<Calculations<'m>>) {
+        self.harness.calculations = Some(Arc::clone(calculations));
+    }
+
+    /// How many calculations still go on that were given up. Only the end of the program ends
+    /// them.
+    pub fn given_up(&self) -> usize {
+        let calculations = self.harness.calculations.as_ref();
+        calculations.map_or(0, |all| all.given_up())
+    }
+
     fn measure_with(&mut self, measuring: Option<(Trials<'m>, Measurer<'m>)>) {
         if let Some((trials, measurer)) = measuring {
             self.trials = Some(trials);
@@ -2546,13 +2605,26 @@ impl<'m> Optimization<'m> {
                     continue;
                 }
             };
-            // This can take a moment, so nothing is locked.
-            let (list, _) = review(&self.cases, &after)
-                .map_err(|(_, why)| refuse((Reason::ToolFailed, why)))?;
-            let objections = unnoticed.map(|change| cost_objections(&self.cases, &change));
-            let objections = objections
-                .transpose()
-                .map_err(|(_, why)| refuse((Reason::ToolFailed, why)))?;
+            // This can take a moment, so nothing is locked. An error refuses nothing: the
+            // submission stays as it is.
+            let limit = {
+                let submission = &self.locked()?.own.submissions[&call];
+                let removed = submission.removed();
+                self.check_limit(&submission.new, &removed, "accept too long")
+            };
+            let looked = limit.may_start().and_then(|()| {
+                let (list, _) = limit.within(move |cases| review(cases, &after))?;
+                let objections = unnoticed
+                    .map(|change| limit.within(move |cases| cost_objections(cases, &change)));
+                Ok((list, objections.transpose()?))
+            });
+            let (list, objections) = looked.map_err(|(reason, why)| {
+                let reason = match reason {
+                    Reason::NoAnswer => reason,
+                    _ => Reason::ToolFailed,
+                };
+                refuse((reason, why))
+            })?;
             self.reach(Step::Described);
             let mut state = self
                 .working(agent)
@@ -3073,14 +3145,18 @@ impl<'m> Optimization<'m> {
             }
         };
         let removed = submission.removed();
+        // The questions above have a limit each, so the time only starts here.
+        let limit = self.check_limit(new, &removed, "check too long");
         let check = || {
+            limit.may_start()?;
             let all = preview(rules.marked(), &removed, marked.clone())
                 .map_err(|error| (Reason::Names, error))?;
-            let (after, reason) = review(&self.cases, &all)?;
-            let new = set_of(marked).rules;
-            let number_of = |name: &str| rules.number_of(name);
             let set = set_of(&selection(&all));
-            let mut reasons = endless(&self.cases, &set, &new, number_of)?;
+            let (after, reason) = limit.within(move |cases| review(cases, &all))?;
+            let (new, numbers) = (set_of(marked).rules, rules.clone());
+            let mut reasons = limit.within(move |cases| {
+                endless(cases, &set, &new, |name: &str| numbers.number_of(name))
+            })?;
             // An agent may leave an optional entry open again.
             let counts = |entry: &rules::work_list::Entry| entry.is_required || entry.is_error();
             reasons.extend(objections(list, (&after, reason), counts));
@@ -3095,11 +3171,11 @@ impl<'m> Optimization<'m> {
         let all = preview(rules.marked(), &removed, marked.clone());
         let all = all.expect("the same worked before");
         let own: Vec<_> = new.iter().map(|(_, rule)| rule).collect();
-        let costs = match spent.compare(&self.cases, &set_of(&selection(&all)), &own) {
+        let costs = match spent.compare(&limit, &set_of(&selection(&all)), &own) {
             Ok(costs) => costs,
             Err(why) => return Ok(refusal([why])),
         };
-        let found = match self.needs(submission, areas, (&all, &costs), spent) {
+        let found = match self.needs(submission, areas, (&all, &costs), (&limit, spent)) {
             Ok(found) => found,
             Err(why) => return Ok(refusal([why])),
         };
@@ -3121,7 +3197,7 @@ impl<'m> Optimization<'m> {
         let are_costs_compared =
             new.iter().all(|(_, rule)| !is_rewrite(rule)) && costs.iter().all(is_known);
         let mut costs: Vec<_> = costs.into_iter().filter(ComparedSides::waits).collect();
-        match self.hidden_costs((&rules.marked(), &all), &removed, &own, &mut *spent) {
+        match self.hidden_costs((&rules.marked(), &all), &removed, &own, (&limit, spent)) {
             Ok(hidden) => costs.extend(hidden),
             Err(why) => return Ok(refusal([why])),
         }
@@ -3143,6 +3219,23 @@ impl<'m> Optimization<'m> {
                 areas: decisions.to_vec(),
             },
         })
+    }
+
+    /// The limit for the calculations about this change, from now on.
+    fn check_limit(
+        &self,
+        new: &[(String, Rule)],
+        removed: &[String],
+        late: &'static str,
+    ) -> CheckLimit<'_, 'm> {
+        let new: Vec<_> = new.iter().map(|(text, _)| text).collect();
+        CheckLimit {
+            calculations: self.harness.calculations.as_deref(),
+            cases: &self.cases,
+            until: Instant::now() + self.settings.check_limit,
+            about: json!([late, new, removed]).to_string(),
+            late,
+        }
     }
 
     fn is_outside(
@@ -3171,7 +3264,7 @@ impl<'m> Optimization<'m> {
         submission: &Submission,
         areas: &Areas,
         (all, costs): (&[Marked<'m>], &[ComparedSides]),
-        spent: &mut Spent,
+        (limit, spent): (&CheckLimit, &mut Spent),
     ) -> Result<Needs, (Reason, String)> {
         let mut needs = Needs::default();
         if submission.is_over {
@@ -3189,7 +3282,7 @@ impl<'m> Optimization<'m> {
             let without = set_of(&selection(&without));
             let others = combining.iter().filter(|other| other.name != rule);
             let others: Vec<_> = others.copied().collect();
-            for without in spent.compare(&self.cases, &without, &others)? {
+            for without in spent.compare(limit, &without, &others)? {
                 let by = without.rule.clone();
                 let mut with = costs.iter().filter(|one| one.rule == by);
                 match with.next().map(|with| need(with, &without)) {
@@ -3216,7 +3309,7 @@ impl<'m> Optimization<'m> {
         (before, after): (&[Marked], &[Marked]),
         removed: &[String],
         new: &[&Rule],
-        spent: &mut Spent,
+        (limit, spent): (&CheckLimit, &mut Spent),
     ) -> Result<Vec<ComparedSides>, (Reason, String)> {
         let is_removed = |rule: &Rule| removed.contains(&rule.name);
         let accepted = || before.iter().map(Marked::rule);
@@ -3228,8 +3321,7 @@ impl<'m> Optimization<'m> {
         let left = accepted().filter(|rule| is_combine(rule) && !is_removed(rule));
         let left: Vec<_> = left.collect();
         let sets = [before, after].map(|rules| set_of(&selection(rules)));
-        let compare =
-            |rules: &RuleSet, combines: &[&Rule]| spent.compare(&self.cases, rules, combines);
+        let compare = |rules: &RuleSet, combines: &[&Rule]| spent.compare(limit, rules, combines);
         lost_costs(compare, [&sets[0], &sets[1]], &left)
     }
 
@@ -5066,7 +5158,11 @@ fn not_accepted(
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::{
+        fs,
+        sync::atomic::{AtomicUsize, Ordering},
+        thread,
+    };
 
     use ::rules::test::About;
 
@@ -6355,6 +6451,248 @@ mod tests {
             assert_eq!(run.work(), Ok(true));
         }
         assert!(run.work().unwrap_err().contains("cannot measure"));
+    }
+
+    /// Calculations of which one can be held, as if it took very long.
+    struct Slow {
+        calculations: Arc<Calculations<'static>>,
+        gate: Arc<Mutex<()>>,
+        /// Which one is held, counted from now on. Zero is none.
+        held: Arc<AtomicUsize>,
+        started: Arc<AtomicUsize>,
+    }
+
+    impl Slow {
+        fn new(run: &mut Optimization<'static>) -> Self {
+            let gate = Arc::new(Mutex::new(()));
+            let [held, started] = [0, 0].map(|number| Arc::new(AtomicUsize::new(number)));
+            let (own_gate, own_held) = (Arc::clone(&gate), Arc::clone(&held));
+            let own_started = Arc::clone(&started);
+            let calculations = Calculations::new(move |job| {
+                own_started.fetch_add(1, Ordering::SeqCst);
+                let next = |left: usize| left.checked_sub(1);
+                let left = own_held.fetch_update(Ordering::SeqCst, Ordering::SeqCst, next);
+                let gate = (left == Ok(1)).then(|| Arc::clone(&own_gate));
+                thread::spawn(move || {
+                    if let Some(gate) = gate {
+                        drop(gate.lock().unwrap());
+                    }
+                    job();
+                });
+            });
+            run.calculate_with(&calculations);
+            Self {
+                calculations,
+                gate,
+                held,
+                started,
+            }
+        }
+
+        /// The next calculation goes on until this is dropped, and has a short limit.
+        fn hold(&self, run: &mut Optimization) -> MutexGuard<'_, ()> {
+            self.hold_number(1, Duration::from_millis(50), run)
+        }
+
+        /// The same for a later one. Those before it must end within the limit.
+        fn hold_number(
+            &self,
+            number: usize,
+            limit: Duration,
+            run: &mut Optimization,
+        ) -> MutexGuard<'_, ()> {
+            run.settings.check_limit = limit;
+            self.started.store(0, Ordering::SeqCst);
+            self.held.store(number, Ordering::SeqCst);
+            self.gate.lock().unwrap()
+        }
+
+        /// The one with this number was held and given up, and nothing has started after it.
+        fn assert_last(&self, number: usize) {
+            assert_eq!(self.calculations.given_up(), 1);
+            assert_eq!(self.started.load(Ordering::SeqCst), number);
+        }
+
+        fn wait_for(&self, given_up: usize) {
+            while self.calculations.given_up() != given_up {
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+
+    const NO_LIMIT: Duration = Duration::from_secs(1000);
+
+    /// Q579. Nothing that ends after the limit changes anything.
+    #[test]
+    fn a_check_that_takes_too_long_refuses_the_submission() {
+        let (mut run, folder) = start("optimization-long-check");
+        let slow = Slow::new(&mut run);
+        let held = slow.hold(&mut run);
+        assert_eq!(submit(&run), SubmissionState::Refused);
+        slow.wait_for(1);
+        let log = log_of(&folder);
+        let line = log
+            .lines()
+            .rfind(|line| line.contains("\"moved\""))
+            .unwrap();
+        assert!(line.contains("\"refused\":[\"no_answer\"]"), "{line}");
+        assert!(line.contains(text("check too long")), "{line}");
+        assert!(run.state().unwrap().own.proofs.is_empty());
+
+        // The same again, while that goes on. Nothing starts, however much time there is.
+        run.settings.check_limit = NO_LIMIT;
+        assert_eq!(submit(&run), SubmissionState::Refused);
+        slow.assert_last(1);
+        assert!(last_line(&folder).contains(text("check too long")));
+        // Another change does not wait for it.
+        let other = submit_as_first(&run, OWN, json!([]));
+        assert_eq!(other, SubmissionState::WaitsForProof);
+
+        let log = log_of(&folder);
+        drop(held);
+        slow.wait_for(0);
+        assert_eq!(log_of(&folder), log);
+        assert_eq!(state_of(&run, 1), SubmissionState::Refused);
+        assert_eq!(state_of(&run, 2), SubmissionState::Refused);
+        for wrong in ["tool_failed", "contradiction", "\"wrong\""] {
+            assert!(!log.contains(wrong), "{wrong}: {log}");
+        }
+        while run.work().unwrap() {}
+        assert_eq!(submit(&run), SubmissionState::WaitsForProof);
+        while run.work().unwrap() {}
+        assert_eq!(state(&run), SubmissionState::Proved);
+    }
+
+    /// Each calculation of a check must refuse, not only the work list, which is the first one.
+    #[test]
+    fn a_later_calculation_that_takes_too_long_refuses_too() {
+        for (what, number) in [("cycles", 2), ("costs", 3)] {
+            let (mut run, folder) = start(&format!("optimization-long-{what}"));
+            let slow = Slow::new(&mut run);
+            let held = slow.hold_number(number, Duration::from_secs(3), &mut run);
+            assert_eq!(submit(&run), SubmissionState::Refused, "{what}");
+            // Otherwise, the next one would refuse, because no time is left for it.
+            slow.assert_last(number);
+            assert!(log_of(&folder).contains("\"refused\":[\"no_answer\"]"));
+            drop(held);
+            slow.wait_for(0);
+            run.settings.check_limit = NO_LIMIT;
+            assert_eq!(submit(&run), SubmissionState::WaitsForProof, "{what}");
+        }
+    }
+
+    /// Whatever was answered before the limit counts, so nobody asks for it again.
+    #[test]
+    fn answers_before_the_limit_stay_in_the_log() {
+        let name = "optimization-long-check-answers";
+        let folder = folder(name);
+        let mut run = start_on(arm(), &folder, name, vec![], Settings::new(LIMIT));
+        run.change_areas(vec![area(&["(eq _ _)"])]).unwrap();
+        let slow = Slow::new(&mut run);
+        let held = slow.hold(&mut run);
+        assert_eq!(
+            submit_as_first(&run, SAME, json!([])),
+            SubmissionState::Refused
+        );
+        let lines = lines_in(&folder).unwrap();
+        let questions = lines.iter().filter_map(|line| line.event.questions());
+        let asked: Vec<_> = questions.flat_map(|all| &all.stack_pointer).collect();
+        assert_eq!(asked.len(), 1, "{}", log_of(&folder));
+        drop(held);
+    }
+
+    /// The agents wait for the state of the run, and not for each other's calculations.
+    #[test]
+    fn the_limit_can_come_while_others_have_the_lock() {
+        let (mut run, folder) = start("optimization-long-check-lock");
+        let slow = Slow::new(&mut run);
+        let held = slow.hold(&mut run);
+        thread::scope(|scope| {
+            let first = scope.spawn(|| submit(&run));
+            while slow.held.load(Ordering::SeqCst) > 0 {
+                thread::sleep(Duration::from_millis(1));
+            }
+            let state = run.state().unwrap();
+            slow.wait_for(1);
+            let lines = log_of(&folder).lines().count();
+            thread::sleep(Duration::from_millis(50));
+            assert_eq!(log_of(&folder).lines().count(), lines);
+            drop(state);
+            assert_eq!(first.join().unwrap(), SubmissionState::Refused);
+        });
+        drop(held);
+    }
+
+    /// Only the calculations count. Here the check waits for longer than its limit, and then
+    /// looks at other rules.
+    #[test]
+    fn waiting_does_not_count_for_the_limit_of_a_check() {
+        let (mut run, _) = start("optimization-long-wait");
+        let slow = Slow::new(&mut run);
+        let limit = Duration::from_secs(3);
+        run.settings.check_limit = limit;
+        at(&run, Step::Checked, move |run| {
+            thread::sleep(limit);
+            run.change_areas(vec![area(&["(add _ _)", "(sub _ _)"])])
+                .unwrap();
+        });
+        assert_eq!(submit(&run), SubmissionState::WaitsForProof);
+        assert_eq!(slow.calculations.given_up(), 0);
+    }
+
+    /// As without an answer of the solver.
+    #[test]
+    fn a_waiting_submission_keeps_waiting_if_its_check_takes_too_long() {
+        let (mut run, folder) = start_waiting("optimization-waiting-long-check");
+        commit_other(&run);
+        let slow = Slow::new(&mut run);
+        let held = slow.hold(&mut run);
+        while run.work().unwrap() {}
+        let why = why_it_waits_now(&run, 1);
+        assert!(why.contains(text("check too long")), "{why}");
+        assert!(!log_of(&folder).contains("[\"no_answer\"]"));
+        drop(held);
+        slow.wait_for(0);
+        // The next change.
+        run.settings.check_limit = NO_LIMIT;
+        let entries = ["(add _ _)", "(sub _ _)"];
+        run.change_areas(vec![area(&entries)]).unwrap();
+        assert!(run.work().unwrap());
+        assert_eq!(state_of(&run, 1), SubmissionState::WaitsForProof);
+    }
+
+    /// Then nothing is accepted, also not later, until the agent calls `accept` again. The second
+    /// calculation is about the costs, and only for a change that no program notices.
+    #[test]
+    fn nothing_is_accepted_if_the_last_check_takes_too_long() {
+        for (name, number, cycles) in [
+            ("optimization-accept-long", 1, [2, 1]),
+            ("optimization-accept-long-costs", 2, [2, 2]),
+        ] {
+            let (mut run, folder) = start_complete(name);
+            measured_as(&run, 1, 0, cycles);
+            let before = state_of(&run, 1);
+            let slow = Slow::new(&mut run);
+            let held = slow.hold_number(number, Duration::from_secs(3), &mut run);
+            let late = |run: &Optimization| {
+                let error = run.call_json("a", "accept", &json!({ "submission": 1 }));
+                let error = error.unwrap_err();
+                assert!(error.contains(text("accept too long")), "{error}");
+                slow.assert_last(number);
+                assert!(last_line(&folder).contains("\"refused\":[\"no_answer\"]"));
+                assert_eq!(state_of(run, 1), before);
+                assert!(!log_of(&folder).contains("\"changed\":{\""));
+            };
+            late(&run);
+            run.settings.check_limit = NO_LIMIT;
+            late(&run);
+            drop(held);
+            slow.wait_for(0);
+            assert_eq!(state_of(&run, 1), before);
+            assert!(!log_of(&folder).contains("\"changed\":{\""));
+            // Nothing compares the costs of its `rewrite` rule.
+            assert_eq!(accept_first(&run)["is_accepted"], cycles == [2, 1]);
+        }
     }
 
     /// With its line in the log, which a change needs.

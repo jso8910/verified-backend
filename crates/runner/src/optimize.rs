@@ -18,8 +18,8 @@ use server::{
 };
 
 use crate::{
-    BeforeLimit, Budget, Interrupts, Kind, Left, Limits, NotAdded, Place, Record, Round, Settings,
-    Stop, Swarm, Weights, Work, open_again,
+    BeforeLimit, Budget, CONTINUE, Interrupts, Kind, Left, Limits, NotAdded, Place, Record, Round,
+    Settings, Stop, Swarm, Weights, Work, open_again,
     progress::Progress,
     spent,
     swarm::{StopOnPanic, TICK},
@@ -143,6 +143,10 @@ pub(crate) fn until_end<R: Record>(
     }
 }
 
+/// How many calculations may go on after a check has given them up. Each needs a processor and
+/// more and more memory, and only the end of the program ends it. The number is a guess.
+const MOST_GIVEN_UP: usize = 4;
+
 /// The name of the settings of an optimization in [`RunnerEvent::Began`].
 const OPTIONS: &str = "optimization";
 
@@ -232,9 +236,16 @@ impl<'a, 'm> Team<'_, 'a, 'm> {
                 });
             }
             // At once, because the runner waits for the processes, and one that waits for news
-            // may not hear that it should stop.
+            // may not hear that it should stop. This also looks at what nobody can end.
             scope.spawn(|| {
                 while !has_ended.load(Ordering::SeqCst) {
+                    let given_up = self.run.given_up();
+                    if given_up >= MOST_GIVEN_UP {
+                        self.swarm.stop(Stop::Everyone(format!(
+                            "{given_up} checks took too long and still go on, and only the end \
+                             of this program ends them{CONTINUE}"
+                        )));
+                    }
                     if self.swarm.check().is_err() {
                         return self.run.stop_waiting();
                     }

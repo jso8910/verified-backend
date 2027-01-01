@@ -574,7 +574,7 @@ pub struct ProvedFact {
 }
 
 /// Something about a rule of the run that is no error.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuleWarning {
     /// As `remove_rule` and `replaces` need it.
     pub rule: RuleId,

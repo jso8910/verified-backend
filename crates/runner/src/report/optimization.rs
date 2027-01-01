@@ -285,7 +285,8 @@ impl<'a> OptimizationReport<'a> {
             | Event::Started { .. }
             | Event::Assigned { .. }
             | Event::Searched(_)
-            | Event::SearchChecked(_) => {}
+            | Event::SearchChecked(_)
+            | Event::NeededRules { .. } => {}
         }
         Ok(())
     }
