@@ -647,12 +647,14 @@ fn beside(cases: &Arc<KnownCases>, own: &Rule, other: &Rule) -> Result<Option<Be
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use rules::work_list::{State, WorkList};
     use serde_json::json;
 
     use super::*;
     use crate::{
-        common::{LIMIT, model},
+        common::{LIMIT, model, model_within},
         hand_written::rule_file,
         proved::tests::arm,
     };
@@ -721,7 +723,29 @@ mod tests {
         }
     }
 
-    /// `-> zero` is part of what a rule does.
+    /// The solver has no time to say for which constants the rules are.
+    #[test]
+    fn a_rule_without_known_costs_stays_and_is_listed() {
+        let model = model_within("toymin", Duration::ZERO);
+        let start = "select odd\n  (mul $a #c)\n  if c * 3 == 21\n  ";
+        let old = format!("{start}MOV rd=$copy ra=$a\n  SUB rd=$dst ra=$copy rb=$a");
+        let new = format!("{start}SUB rd=$dst ra=$a rb=$a");
+        let old = with_found(all_logged(model, &old), None);
+        let new = all_logged(model, &new);
+        let settings = Settings::new(LIMIT);
+        let (chosen, not_compared) =
+            choose(&KnownCases::new(model), &old, &new, &settings).unwrap();
+        assert!(chosen.is_empty());
+        let [listed] = &not_compared[..] else {
+            panic!("{not_compared:?}")
+        };
+        assert!(
+            listed.contains("does not know all costs of `odd`"),
+            "{listed}"
+        );
+    }
+
+    /// The register after `->` is part of what a rule does.
     #[test]
     fn a_result_in_a_fixed_register_is_another_one() {
         let model = model("toymin");
