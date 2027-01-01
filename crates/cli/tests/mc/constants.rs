@@ -46,7 +46,7 @@ fn loads_word(rule: &Rule) -> bool {
 }
 
 /// LLVM makes each constant at the start of the function. `Localizer` moves it into the loop
-/// that needs it, but not if it is loaded.
+/// that needs it. A loaded one does not move, except if it is a floating-point number.
 pub fn check_loops(isa: &str, model: &TargetModel, tools: &Tools) {
     let loads = read(isa, model).rules.iter().any(loads_word);
     let large = LARGE.to_string();
@@ -63,8 +63,8 @@ pub fn check_loops(isa: &str, model: &TargetModel, tools: &Tools) {
         ("i32", &*large, loads),
         ("i64", &*wide[0], loads),
         ("i64", &*wide[1], loads),
-        ("float", &*float, loads),
-        ("double", "1.1", loads),
+        ("float", &*float, false),
+        ("double", "1.1", false),
         ("ptr", "@variable", loads),
         // The first rule that fits is another one than what the compiler uses.
         ("i32", &*rewritten, loads && !has_test_rules),
@@ -77,7 +77,7 @@ pub fn check_loops(isa: &str, model: &TargetModel, tools: &Tools) {
         let moved = operations.iter().any(|name| inside.contains(name));
         assert_eq!(moved, !is_loaded, "{ty} {value}\n{body}");
     }
-    println!("constants are in the loop that needs them, except loaded ones: {loads}");
+    println!("constants are in the loop that needs them, except loaded whole numbers: {loads}");
 }
 
 /// Whether the function keeps its value in a register for both calls. Each call changes the
