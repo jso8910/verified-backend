@@ -256,6 +256,9 @@ impl Answers {
             })?;
             let line = logged.line + 1;
             why.reason += &format!(". The other answer is in line {line} of the log");
+            if let Some(run) = &answer.run {
+                why.reason += &format!(" of the run {run}");
+            }
             Some(why)
         });
         found.collect()

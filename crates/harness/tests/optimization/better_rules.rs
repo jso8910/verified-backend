@@ -332,7 +332,12 @@ fn a_new_rule_that_a_log_calls_wrong_ends_the_run() {
     let now = search::Versions::current();
     add_answer(&log_of(&folder, NAME), &now, ADD, "wrong");
     let error = take(&folder, PART, SEARCH).unwrap_err();
-    ends_the_run(&folder, &error, &renamed(ADD, "add.2"));
+    assert!(
+        error.contains(&format!("of the log of the run {SEARCH}")),
+        "{error}"
+    );
+    // The rule as the search has it.
+    ends_the_run(&folder, &error, ADD);
 }
 
 /// A lack of time is no contradiction.
