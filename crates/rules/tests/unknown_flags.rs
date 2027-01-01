@@ -5,7 +5,8 @@ mod common;
 
 use std::time::Duration;
 
-use common::{LIMIT, RUNS, Toy, both, fails, passes};
+use common::{LIMIT, RUNS, Toy, both, fails, instruction, passes, toyflags};
+use isa_spec::instruction_semantics::*;
 use model::{TargetModel, Write};
 use prover::{Answer, Method, solve_with};
 use rules::{
@@ -170,6 +171,31 @@ fn rules_that_read_an_unknown_flag() {
     // False if they are equal. If they differ, the condition holds, and this clears `Z`.
     let equal = "SUBS_R_COND rs1=r0 rs2=r1 rd=$z -> $u cond=ne";
     is_wrong(&model, &rule("eq $a $b", &[ZERO, before, equal, read]));
+}
+
+/// Here a comparison sets its flags only if the second number is even. So a rule is right
+/// only if it makes that number even.
+#[test]
+fn flags_that_are_known_for_some_numbers() {
+    let (mut machine, abi) = toyflags();
+    for effect in &mut instruction(&mut machine, "cmp").effects {
+        let Effect::WriteRegister { value, .. } = effect else {
+            panic!("it only sets flags");
+        };
+        *value = RegisterValue::KnownIf {
+            condition: equal(extract(read_register_field("rb", 32), 0, 0), constant(0, 1)),
+            value: value.known().unwrap().clone(),
+        };
+    }
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    for (compare, branch) in [("eq", "BEQ"), ("lts", "BLT"), ("geu", "BCS")] {
+        let jump = format!("{branch} target=@l");
+        let any = format!("branch ({compare} $a $b) @l");
+        is_wrong(&model, &rule(&any, &["CMP ra=$a rb=$b", &jump]));
+        let even = format!("branch ({compare} $a (shl $b 1)) @l");
+        let double = "ADD rd=$t ra=$b rb=$b";
+        passes(&model, &rule(&even, &[double, "CMP ra=$a rb=$t", &jump]));
+    }
 }
 
 /// Without it, nobody could follow the example.

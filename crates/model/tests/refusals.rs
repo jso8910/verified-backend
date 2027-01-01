@@ -302,6 +302,25 @@ fn register_windows() {
     accept(&plain_with(vec![slide(&[(4, 0)])]));
     accept(&plain_with(vec![slide(&[(4, 0), (0, 4)])]));
 
+    // In half of the cases, they are not copied, or nobody knows what they get.
+    type Write = fn(Expr, Expr, Expr) -> Effect;
+    let ways: [Write; 2] = [Effect::write_register_if, |is_known, register, value| {
+        Effect::write_register_known_if(bool_const(true), is_known, register, value)
+    }];
+    for write in ways {
+        let copy = |to, from| {
+            let is_odd = equal(extract(field("ra"), 0, 0), constant(1, 1));
+            write(is_odd, fixed_register(Register(to), 4), fixed(from))
+        };
+        let fields = "1000 %ra:4 000000000000000000000000";
+        let save = |copies| plain_with(vec![toy("save", fields, copies)]);
+        refuse(
+            &save(vec![copy(4, 0), copy(5, 1)]),
+            &["register windows", "SAVE"],
+        );
+        accept(&save(vec![copy(4, 0)]));
+    }
+
     // The number of the register depends on a window pointer.
     let number = extract(add(fixed(5), zero_extend(immediate_field("ra"), 32)), 3, 0);
     let fields = "1000 %ra:4 000000000000000000000000";
@@ -598,4 +617,8 @@ fn a_jump_to_an_unknown_address() {
     refuse(&fixed(PC), &["LEAVE", reason]);
     let fields = "1000 %rd:4 %ra:4 00000000000000000000";
     refuse(&leave(fields, register_field("rd")), &["LEAVE", reason]);
+
+    // Here the address is unknown for only one number in a field, which no sample has.
+    let target = rare_unknown("0000", fixed_register(Register(PC), 4));
+    refuse(&target, &["LEAVE", "it can jump to an unknown address"]);
 }

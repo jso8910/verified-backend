@@ -88,6 +88,38 @@ fn hard_wired_registers_keep_their_value() {
     assert!(is_refuted(&prove(&semantics, &[&sequence], &[], &unknown)));
 }
 
+/// Two sequences with the same instruction leave values that are not always equal and not
+/// always different, and not always the old ones. Nobody may assume anything about them.
+#[test]
+fn two_sequences_have_different_unknown_values() {
+    let Target { machine, abi } = leaves_unknown();
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let semantics = Semantics::new(&model);
+    let mut sequences = [semantics.sequence(), semantics.sequence()];
+    let operands = [constant(1, 4), constant(2, 4)];
+    for sequence in &mut sequences {
+        push(&model, sequence, "LEAVE", &operands);
+    }
+    for (register, number_width, width) in [(Z, 5, 1), (C, 5, 1), (5, 4, 32)] {
+        let register = constant(register.into(), number_width);
+        let [first, second] = &mut sequences;
+        let first = first.register(&register, width).unwrap();
+        let second = second.register(&register, width).unwrap();
+        let old = read_register(register, width);
+        let both = [&sequences[0], &sequences[1]];
+        for claim in [
+            equal(first.clone(), second.clone()),
+            differ(&first, &second),
+            equal(first.clone(), old),
+        ] {
+            assert!(is_refuted(&prove(&semantics, &both, &[], &claim)));
+        }
+        let assumed = equal(first, constant(0, width));
+        let verdict = semantics.prove(&both, slice::from_ref(&assumed), &assumed, LIMIT);
+        assert!(verdict.is_err(), "{verdict:?}");
+    }
+}
+
 /// A byte of a word that the sequence stores, in both byte orders, for unknown
 /// registers that can also be the same.
 #[test]

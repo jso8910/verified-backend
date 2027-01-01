@@ -363,6 +363,20 @@ pub fn leaves_unknown() -> Target {
     target
 }
 
+/// The plain ISA with `leave`, which leaves this register unknown if its field `imm` is
+/// [`RARE`], and otherwise copies `%ra` to it. The form has these last 4 bits.
+pub fn rare_unknown(last: &str, register: Expr) -> Target {
+    let is_known = not_expr(equal(immediate_field("imm"), constant(RARE, 20)));
+    let effect = Effect::write_register_known_if(bool_const(true), is_known, register, field("ra"));
+    let mut toys = plain();
+    let fields = format!("1000 %ra:4 imm:20 {last}");
+    toys.push(toy("leave", &fields, vec![effect]));
+    target("plain", toys, vec![])
+}
+
+/// One of 2^20 numbers, so random tests hardly ever have it.
+pub const RARE: u128 = 0x54321;
+
 /// A 32-bit big-endian ISA with two delay slots after most transfers.
 pub fn slots2() -> Target {
     let calculate = |name: &str, opcode: &str, value: Expr| {

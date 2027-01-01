@@ -495,6 +495,41 @@ fn instructions_can_leave_values_unknown() {
     assert!(seen.left_unknown > 1000, "{seen:?}");
 }
 
+/// Deriving the model accepts an operand that can name the PC. Then a sequence must refuse
+/// the operands for which the address is unknown, or could be.
+#[test]
+fn a_jump_to_an_unknown_address_is_refused() {
+    let Target { machine, abi } = rare_unknown("%rd:4", register_field("rd"));
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let semantics = Semantics::new(&model);
+    let form = form_index(&model, "LEAVE");
+    let can_be_pc = [
+        (constant(PC.into(), 4), true),
+        (semantics.unknown(0, 4), true),
+        (constant(5, 4), false),
+    ];
+    let can_be_unknown = [
+        (constant(RARE, 20), true),
+        (semantics.unknown(1, 20), true),
+        (constant(1, 20), false),
+    ];
+    for (rd, is_pc) in &can_be_pc {
+        for (imm, is_unknown) in &can_be_unknown {
+            let operands = model.syntax.forms[form].operands.iter();
+            let operands = operands.map(|operand| match &*operand.operand.name {
+                "rd" => rd.clone(),
+                "ra" => constant(3, 4),
+                _ => imm.clone(),
+            });
+            let operands: Vec<_> = operands.collect();
+            let result = semantics.sequence().push(form, &operands);
+            let refused = "LEAVE: it can jump to an address that nobody knows";
+            let expected = (*is_pc && *is_unknown).then(|| refused.to_string());
+            assert_eq!(result.err(), expected, "{rd:?} {imm:?}");
+        }
+    }
+}
+
 /// `stack16` with one more instruction, which has 20 bits for its fields.
 fn with_extra(name: &str, fields: &str, last: &str, effects: Vec<Effect>) -> Target {
     let mut target = stack16();

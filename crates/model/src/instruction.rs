@@ -3,7 +3,8 @@ use std::slice;
 
 use isa_spec::{
     instruction_semantics::{
-        Effect, Expr, add, bool_const, constant, equal, extract, not_expr, read_memory, select, sub,
+        Effect, Expr, RegisterValue, add, bool_const, constant, equal, extract, not_expr,
+        read_memory, select, sub,
     },
     isa_specification::ArchitecturalRegister,
     syntax::OperandKind,
@@ -186,11 +187,14 @@ fn check_windows(form: &Form) -> Result<(), String> {
     };
     let (mut from, mut to) = (vec![], vec![]);
     for (_, register, value) in form.register_writes() {
+        // A copy that happens only in some cases also counts, with a guard or because the
+        // value is unknown in the others.
+        let (RegisterValue::Known(value) | RegisterValue::KnownIf { value, .. }) = value;
         // Flags have one bit.
-        if let Some(Expr::ReadRegister {
+        if let Expr::ReadRegister {
             register: source,
             width: 32,
-        }) = value.known()
+        } = value
             && source.as_ref() != register
             && in_abi(source)
             && in_abi(register)
