@@ -6,7 +6,26 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-The next question is Q609.
+The next question is Q610.
+
+**Q609: does a value between two rules count as overwritten?** Two of your decisions contradict each other in one case. By [Q520](decisions.md#choosing-by-the-cost-of-whole-expressions), separate rules win over one large rule with the same instructions if the cycles are equal. By [Q591](decisions.md#rules-that-change-less), fewer overwritten operands win. An example is `(a + b) + (c + d)` on an ISA whose `add` replaces its first operand, such as our test ISA `toyshort`:
+
+| | Cycles | Overwritten operands | Additional registers |
+|---|---|---|---|
+| Three separate rules | 3 | 3 | 0 |
+| One large rule with the same three instructions | 3 | 2 | 1 |
+
+The separate rules also overwrite the value between two rules, which nobody else needs. So the large rule now wins, although it saves nothing and may need one register more. Both ways are proved.
+
+- a) Yes. The code stays as it is, and the sentence of Q520 is corrected: separate rules win only if both overwrite equally many operands.
+- b) No, like its register in Q520. This fits the reasons of both decisions best. But both searches, in the compiler and in Rust, then need another lower bound. This is new strict code, and the search on Lanai and ARM waits for it.
+- c) Yes, and in a large rule such values count too. Then both ways are equal here, and Q520 holds again.
+
+**Recommended:** a, like the reviewer. On Lanai and ARM, this concerns almost only conditional instructions, and on RV32IM and OpenRISC no rule of stage 4 overwrites an operand. If a measurement later shows a loss on another ISA, b can still be built.
+
+**Source:** the strict review of Q591 (#170) measured the example with a test. How often this happens in programs is not measured.
+
+**Waits:** the merge of Q591, and with it the new search on Lanai and ARM.
 
 **Q599 to Q603: how are Haiku 5.5, Sonnet 5.6 and Opus 5.6 compared in the optimization harness?** You approved [a proposal](decisions.md#runs-of-the-optimization-harness) for this on RV32IM. The recommended plan is nine runs, three for each model, all from the 650 rules of stage 4. It would cost about 110 dollars at API prices, which is about 4% of the week until 3 January, 18:00. The limits allow at most 220 dollars, or 8.4% of the week. Reading the logs costs more on top: perhaps half a percent to one percent of the week for each run, which is a guess. **No run starts without your own message in the coordinator's chat.**
 

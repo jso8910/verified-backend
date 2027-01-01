@@ -171,11 +171,12 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
+- [Q609](questions.md): does a value between two rules count as overwritten? **The merge of Q591 (#170) waits for it,** and so does the new search.
 - [Q599 to Q603](questions.md): how are three models compared in the optimization harness? Only these runs wait for it, and each needs an order of the designer.
 - [Q604 to Q606](questions.md): three gaps when another optimization finds a rule contradicted. Nothing waits for them.
 - [Q607 and Q608](questions.md): the origin of the rules of the new search on Lanai and ARM, and which old rules they replace. Their use waits for it.
 
-Q402 to Q532, Q534 to Q577 and Q579 to Q598 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q609.
+Q402 to Q532, Q534 to Q577 and Q579 to Q598 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q610.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
