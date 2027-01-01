@@ -12,7 +12,7 @@ use search::Versions;
 
 use crate::{
     log::{Contradiction, Earlier, Event, Line, StackPointer, Verdict, word},
-    proved::{Marked, NotProved, contradiction, nameless, rules_after},
+    proved::{Logged, Marked, NotProved, contradiction, nameless, rules_after},
     tools::{Call, CheckArguments},
 };
 
@@ -121,7 +121,20 @@ fn read_rule(model: &TargetModel, text: &str) -> Option<Rule> {
 impl Answers {
     /// All answers in a log.
     pub fn read(model: &TargetModel, lines: &[Line]) -> Self {
-        let mut answers = Self::default();
+        Self::default().read_another(model, lines)
+    }
+
+    /// The same for another log. What these answers know about the texts of rules saves time,
+    /// because most logs of a run have the same rules. A text that was no rule is read again,
+    /// because that can be a lack of time.
+    pub fn read_another(&self, model: &TargetModel, lines: &[Line]) -> Self {
+        let rules = self.rules.iter().filter(|(_, rule)| rule.is_some());
+        let mut answers = Self {
+            rules: rules
+                .map(|(text, rule)| (text.clone(), rule.clone()))
+                .collect(),
+            ..Self::default()
+        };
         for (index, line) in lines.iter().enumerate() {
             let texts = LazyCell::new(|| texts_in_old_log(model, lines, index));
             answers.add_with(model, line.number, &line.event, |name| {
@@ -135,17 +148,29 @@ impl Answers {
     /// optimization compares its own answers with them too, because it need not start with
     /// these rules, and they are still used (Q317).
     pub fn of_run(model: &TargetModel, run: &str, lines: &[Line]) -> Result<Self, String> {
-        let rules = rules_after(model, lines)?.into_iter().map(|rule| {
-            let read = read_rule(model, &rule.text);
+        let rules = rules_after(model, lines)?;
+        Self::read(model, lines).about(model, run, &rules)
+    }
+
+    /// Only the answers about these rules, which the run has at its end, see [`Self::of_run`].
+    pub fn about(self, model: &TargetModel, run: &str, rules: &[Logged]) -> Result<Self, String> {
+        let mut answers = self;
+        let rules = rules.iter().map(|rule| {
+            let known = answers.rule(&rule.text).cloned();
+            let read = known.or_else(|| read_rule(model, &rule.text));
             read.ok_or_else(|| format!("cannot read this rule of the run {run}: {}", rule.text))
         });
         let rules = rules.collect::<Result<Vec<_>, _>>()?;
-        let mut answers = Self::read(model, lines);
         answers.all.retain(|answer| rules.contains(&answer.rule));
         for answer in &mut answers.all {
             answer.run = Some(run.into());
         }
         Ok(answers)
+    }
+
+    /// The [`nameless`] rule in this text, if an answer had the same text.
+    pub fn rule(&self, text: &str) -> Option<&Rule> {
+        self.rules.get(text)?.as_ref()
     }
 
     /// New answers are compared with these too.
