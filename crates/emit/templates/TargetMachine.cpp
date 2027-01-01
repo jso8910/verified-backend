@@ -253,7 +253,8 @@ public:
   }
 
   /// LLVM's GlobalMerge: variables that are used together get one address, and the
-  /// instructions add the distances.
+  /// instructions add the distances. It merges when LLVM initializes the passes, which is
+  /// before all passes here run, wherever it is added.
   bool addPreISel() override {
     if (getOptLevel() != CodeGenOptLevel::None && @ID@::processor::CommonOffset > 0)
       addPass(createGlobalMergePass(TM, @ID@::processor::CommonOffset,
