@@ -18,6 +18,6 @@ The next question is Q594.
 - b) 1 and 2 count, and 3 does not, because the decision speaks of operands.
 - c) Only operands count that LLVM itself may have to copy, so none of the three.
 
-**Recommended:** a. The reason for Q591 is that a copy costs a cycle, and the cycles of a rule do not include these copies (the writer read this in `Rule::cost_with`, and the coordinator read only its beginning). With b or c, a rule that always copies can look better than one that only sometimes does. A search found 2 and 3 in no rule file outside the protected folders (3: searched by the writer). How many rules have 1 is not counted yet.
+**Recommended:** a. The reason for Q591 is that a copy costs a cycle, and the cycles of a rule do not include these copies (the writer read this in `Rule::cost_with`, and the coordinator read only its beginning). With b or c, a rule that always copies can look better than one that only sometimes does. The writer counted: none of the 4,917 rules of stage 4 has one of the three cases. Of the hand-written rules, only `select_product` on ARM has one (the first). So the answer mostly matters for later rules.
 
 **Waits:** the merge of the new order, and with it the new search on Lanai and ARM, from about the afternoon of 1 January. The writer builds a until then, and another answer is a small change.
