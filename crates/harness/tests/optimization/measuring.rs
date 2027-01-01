@@ -30,8 +30,16 @@ pub struct Test {
 impl Test {
     /// Without areas, so that every rule is in scope.
     pub fn new(name: &str) -> Self {
+        Self::at(small_base(&format!("measuring-{name}")))
+    }
+
+    /// The same with all rules, for a test of starting or continuing.
+    pub fn with_all_rules(name: &str) -> Self {
+        Self::at(base(&format!("measuring-{name}")))
+    }
+
+    fn at(folder: PathBuf) -> Self {
         let model = model("toymin");
-        let folder = base(&format!("measuring-{name}"));
         let (stand_in, measuring) = measured::measuring(model, &folder);
         let options = Options {
             has_areas: false,

@@ -8,8 +8,8 @@ use harness::{
 use serde_json::{Value, json};
 
 use super::{
-    NAME, OR_SAME, RUN, XOR_XOR, area, areas, base,
-    base::try_resume_with,
+    NAME, OR_SAME, RUN, XOR_XOR, area, areas,
+    base::{small_base, try_resume_with},
     call,
     leading::{LEADING, begin, end, place, two_agents, wanted},
     lines, log, model, news, note, options, resume, settings, show, submit, with_agents, work,
@@ -50,7 +50,7 @@ const SIX: [&str; 6] = ["x1", "x2", "x3", "x4", "x5", "x6"];
 
 #[test]
 fn rules_with_one_operation_are_one_question() {
-    let run = with_agents(model("toymin"), &base("one-question"));
+    let run = with_agents(model("toymin"), &small_base("one-question"));
     note(&run, "a", "idea", "text");
     // More rules than there can be questions.
     let rules = format!("{}\n\n{OR_SAME}", xors(&SIX));
@@ -95,7 +95,7 @@ fn rules_with_one_operation_are_one_question() {
 /// The limit stays, and a rule for an open question is allowed at the limit.
 #[test]
 fn only_questions_count_for_the_limit() {
-    let run = with_agents(model("toymin"), &base("question-limit"));
+    let run = with_agents(model("toymin"), &small_base("question-limit"));
     let submit = |note: &str, rules: &str| {
         let arguments = json!({ "note": note, "rules": rules });
         let answer = call(&run, "a", "submit_change", arguments).unwrap();
@@ -117,7 +117,7 @@ fn only_questions_count_for_the_limit() {
 /// The first rule of a question can stop needing an answer while others still do.
 #[test]
 fn a_question_goes_on_without_its_first_rule() {
-    let run = with_agents(model("toymin"), &base("first-gone"));
+    let run = with_agents(model("toymin"), &small_base("first-gone"));
     note(&run, "a", "idea", "text");
     let first = format!("{}\n\n{OR_SAME}", xors(&["x1"]));
     submit(&run, "a", &first, json!([])).unwrap();
@@ -148,7 +148,7 @@ fn a_question_comes_once_in_the_news() {
         }),
     ];
     for (name, change) in change {
-        let run = with_agents(model("toymin"), &base(name));
+        let run = with_agents(model("toymin"), &small_base(name));
         note(&run, "a", "idea", "text");
         submit(&run, "a", &first, json!([])).unwrap();
         submit(&run, "a", &xors(&["x2"]), json!([])).unwrap();
@@ -161,7 +161,7 @@ fn a_question_comes_once_in_the_news() {
 #[test]
 fn rules_join_only_until_the_question_is_too_long() {
     let model = model("toymin");
-    let folder = base("joined-too-long");
+    let folder = small_base("joined-too-long");
     drop(with_agents(model, &folder));
     let settings = Settings {
         shown_characters: 500,
@@ -261,7 +261,7 @@ fn an_answer_holds_for_one_area() {
 #[test]
 fn a_question_stays_one_after_a_restart() {
     let model = model("toymin");
-    let folder = base("question-restart");
+    let folder = small_base("question-restart");
     let run = with_agents(model, &folder);
     note(&run, "a", "idea", "text");
     submit(&run, "a", &xors(&["x1", "x2"]), json!([])).unwrap();
@@ -292,7 +292,7 @@ fn a_question_stays_one_after_a_restart() {
 #[test]
 fn an_old_log_goes_on() {
     let model = model("toymin");
-    let folder = base("old-questions");
+    let folder = small_base("old-questions");
     let run = with_agents(model, &folder);
     note(&run, "a", "idea", "text");
     let rules = format!("{}\n\n{OR_SAME}", xors(&["x1", "x2"]));
