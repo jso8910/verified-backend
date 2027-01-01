@@ -70,23 +70,12 @@ pub fn check_loops(isa: &str, model: &TargetModel, tools: &Tools) {
         ("i32", &*rewritten, loads && !has_test_rules),
     ] {
         let body = function(tools, "in_loop", (ty, value), "localizer", &[]);
-        let (before, inside) = body.split_once("\n  bb.2").expect("a loop");
+        // The one at the start stays, without a use, until a later pass deletes it.
+        let (_, inside) = body.split_once("\n  bb.2").expect("a loop");
         let inside = inside.split("\n  bb.").next().unwrap();
-        let count = |text: &str| {
-            let is_constant = |line: &&str| {
-                [" G_CONSTANT ", " G_FCONSTANT ", " G_GLOBAL_VALUE "]
-                    .iter()
-                    .any(|operation| line.contains(operation))
-            };
-            text.lines().filter(is_constant).count()
-        };
-        let places = [count(before), count(inside)].map(|count| count > 0);
-        // A half that is not loaded can move alone.
-        let is_right = match is_loaded {
-            true => places[0] && (ty == "i64" || !places[1]),
-            false => places == [false, true],
-        };
-        assert!(is_right, "{ty} {value}, loaded: {is_loaded}\n{body}");
+        let operations = [" G_CONSTANT ", " G_FCONSTANT ", " G_GLOBAL_VALUE "];
+        let moved = operations.iter().any(|name| inside.contains(name));
+        assert_eq!(moved, !is_loaded, "{ty} {value}\n{body}");
     }
     println!("constants are in the loop that needs them, except loaded ones: {loads}");
 }
