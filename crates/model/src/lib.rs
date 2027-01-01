@@ -155,8 +155,9 @@ impl InstructionModel {
         let mut chosen = self.reads_no_flag.iter();
         let reads_no_flag = chosen.any(|(operand, known)| value(*operand) == Some(*known));
         let implicit = self.implicit.iter().map(|&(register, mut access)| {
-            // A write that may keep the old value needs it, also if nothing reads it.
-            access.read &= !(reads_no_flag && is_flag(register));
+            // A write that may not happen keeps the old value, so it reads it.
+            let keeps_value = access.write == Write::Sometimes;
+            access.read &= !reads_no_flag || !is_flag(register) || keeps_value;
             (register, access)
         });
         implicit.filter(|(_, a)| *a != Access::default()).collect()

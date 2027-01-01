@@ -946,7 +946,7 @@ mod tests {
         assert_eq!(names(&machine), ["sub", "and", "or", "xor"]);
     }
 
-    /// A flag that may keep its old value is needed, whatever reads it.
+    /// A flag that may keep its old value counts as read, whatever the operator is.
     #[test]
     fn a_write_that_may_not_happen_needs_the_old_flag() {
         let (machine, abi) = (isa_lanai::machine(), isa_lanai::abi::abi());
@@ -964,6 +964,6 @@ mod tests {
         let [(_, access)] = facts.implicit_with(chosen)[..] else {
             panic!("the flag is still there");
         };
-        assert!(!access.read && access.needs_old_value());
+        assert!(access.read && access.needs_old_value());
     }
 }

@@ -103,15 +103,10 @@ fn conditions_that_never_change_need_no_setter() {
     }
 }
 
-/// The check is switched off here: the model says that no name of an operand reads a flag.
-/// The random tester and the prover each still refuse every rule that depends on a flag that
-/// nothing has set, because it can have any value for them. So a mistake in
-/// `reads_no_flag` alone accepts no wrong rule.
-#[test]
-fn without_the_check_the_prover_refuses_an_unknown_flag() {
-    let (machine, abi) = lanai();
-    let model = TargetModel::derive(&machine, &abi).unwrap();
-    let mut wrong = TargetModel::derive(&machine, &abi).unwrap();
+/// Lanai's model with a mistake: no name of an operand reads a flag. So the check does not
+/// refuse a rule that needs a setter.
+fn without_readers((machine, abi): &Toy) -> TargetModel<'_> {
+    let mut wrong = TargetModel::derive(machine, abi).unwrap();
     for (form, facts) in wrong.syntax.forms.iter().zip(&mut wrong.instructions) {
         if let Some((operand, _)) = facts.reads_no_flag.first().copied() {
             let OperandKind::Names(names) = &form.operands[operand].operand.kind else {
@@ -121,6 +116,16 @@ fn without_the_check_the_prover_refuses_an_unknown_flag() {
             facts.reads_no_flag = all.collect();
         }
     }
+    wrong
+}
+
+/// The random tester and the prover each still refuse every rule that depends on a flag that
+/// nothing has set, because it can have any value for them.
+#[test]
+fn without_the_check_the_prover_refuses_an_unknown_flag() {
+    let toy = lanai();
+    let model = TargetModel::derive(&toy.0, &toy.1).unwrap();
+    let wrong = without_readers(&toy);
     let loads = ["\"addc\"", "\"subb\""].map(|operator| {
         let operation = if operator.contains("add") {
             "add"
@@ -144,16 +149,41 @@ fn without_the_check_the_prover_refuses_an_unknown_flag() {
     }
 }
 
+/// If an instruction of the rule sets the flag, the prover relies on the list. With the wrong
+/// one, nothing keeps the two instructions together, and the prover does not notice it. So a
+/// mistake in `reads_no_flag` is noticed only by the random tester, which also runs the
+/// instructions in other orders.
+#[test]
+fn without_the_check_the_tester_refuses_a_flag_that_is_not_kept() {
+    let toy = lanai();
+    let wrong = without_readers(&toy);
+    let read = from_sum("\"addc\"");
+    for text in [
+        load("(add (add $a $b) 1)", &[SET, &read]),
+        load("(add $a $b)", &[CLEAR, &read]),
+        "select eq\n (eq $a $b)\n SUBS_R rs1=$a rs2=$b rd=r0\n SCC rd=$dst cond=\"eq\"".into(),
+    ] {
+        passes(lanai(), &text);
+        let set = RuleSet::parse(&wrong, &text).unwrap();
+        let rule = &set.rules[0];
+        assert!(!rule.is_pseudo(&wrong), "{text}");
+        let tested = test_within(&wrong, rule, About::Rule, RUNS, Duration::MAX);
+        let Err(Failure::Example(example)) = tested else {
+            panic!("{text}: {tested:?}");
+        };
+        let example = format!("{example:?}");
+        assert!(example.contains("in the order 2 1"), "{text}: {example}");
+    }
+}
+
 /// Flags that an operator needs are never marked as dead, and only uses that it does not need
 /// are marked as undefined.
 #[test]
 fn marks_for_the_compiler_follow_the_operator() {
     let (machine, abi) = lanai();
     let model = TargetModel::derive(&machine, &abi).unwrap();
-    let marks = |operator: &str| {
-        let setter = "ADDS_R rs1=$a rs2=$b rd=$t";
-        let text = load("(add $a $b)", &[setter, &from_sum(operator)]);
-        let set = RuleSet::parse(&model, &text).unwrap();
+    let marks_of = |text: &str| {
+        let set = RuleSet::parse(&model, text).unwrap();
         let rule = &set.rules[0];
         let names = |registers: &[_]| {
             let names = registers.iter().map(|register| {
@@ -167,6 +197,10 @@ fn marks_for_the_compiler_follow_the_operator() {
         let never_read: Vec<_> = never_read.map(|registers| names(&registers)).collect();
         (names(&unread[0]), never_read, rule.is_pseudo(&model))
     };
+    let marks = |operator: &str| {
+        let setter = "ADDS_R rs1=$a rs2=$b rd=$t";
+        marks_of(&load("(add $a $b)", &[setter, &from_sum(operator)]))
+    };
     for operator in ["\"addc\"", "\"subb\""] {
         let (unread, never_read, is_pseudo) = marks(operator);
         assert!(!unread.split(' ').any(|name| name == "sr_c"), "{unread}");
@@ -178,4 +212,18 @@ fn marks_for_the_compiler_follow_the_operator() {
     assert_eq!(unread.split(' ').count(), 4, "{unread}");
     assert_eq!(never_read, ["", "sr_c"]);
     assert!(!is_pseudo);
+    // An instruction in between that does not read the flag changes nothing for the setter.
+    let text = load(
+        "(add (add (load32 (add $a $b)) $b) 1)",
+        &[
+            SET,
+            "LD_RRM rs1=$a op=\"add\" rs2=$b rd=$t",
+            "LD_RRM rs1=$t op=\"addc\" rs2=$b rd=$dst",
+        ],
+    );
+    passes(lanai(), &text);
+    let (unread, never_read, is_pseudo) = marks_of(&text);
+    assert!(!unread.split(' ').any(|name| name == "sr_c"), "{unread}");
+    assert_eq!(never_read, ["", "sr_c", ""]);
+    assert!(is_pseudo, "the flag is passed on");
 }
