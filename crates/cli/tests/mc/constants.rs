@@ -192,7 +192,7 @@ pub fn check_programs(isa: &str, model: &TargetModel, tools: &Tools) {
     });
     let programs: Vec<_> = programs.collect();
     println!("{} variants", programs.len());
-    let levels = ["-O2", "-Os"];
+    let levels = ["-O1", "-O2", "-Os"];
     run_programs(
         (isa, model, tools),
         "repeated-constants",
