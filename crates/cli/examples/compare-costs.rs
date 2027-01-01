@@ -33,7 +33,8 @@ mod expressions;
 mod hand_written;
 
 const NOTE: &str = "UNPROVED: nothing has proved these rules. Use them only in tests.";
-const NUMBER: u16 = 0xbeef;
+/// The ELF machine number of the first target. The others have the next ones.
+const NUMBER: u16 = 0xbe00;
 /// Compilers that run at the same time.
 const THREADS: usize = 6;
 
@@ -192,7 +193,8 @@ struct Built {
 /// The target for these rules. The costs change only the table of the rules.
 fn target(rules: &Rules, targets: &Path) -> Result<Built> {
     let (isa, costs, text) = rules;
-    let (_, mut machine, abi) = cli::find_public(isa)?;
+    let (index, mut machine, abi) = cli::find_public(isa)?;
+    let number = NUMBER + u16::try_from(index)?;
     let as_built = TargetModel::derive(&machine, &abi).map_err(Error::msg)?;
     let directory = targets.join(&as_built.names.id);
     let new = |model: &TargetModel| {
@@ -202,7 +204,7 @@ fn target(rules: &Rules, targets: &Path) -> Result<Built> {
             // Nothing runs, so the answer of the prover does not matter.
             rule.moves_sp = Some(StackPointer::Unknown);
         }
-        Target::new(model, NUMBER, &rules, NOTE, &directory).map_err(Error::msg)
+        Target::new(model, number, &rules, NOTE, &directory).map_err(Error::msg)
     };
     let built = new(&as_built)?;
     expressions::set_costs(&mut machine, costs);
