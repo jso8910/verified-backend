@@ -118,8 +118,9 @@ pub struct Settings {
     /// How long the calculations about all rules together can take in one check of a submission
     /// (Q579). Only an optimization has this limit. A run that continues can have another one.
     pub check_limit: Duration,
-    /// How long one change may start new checks whether a rule that seems to be never used is
-    /// needed (Q590). The last check can end later. Only the selection has these checks.
+    /// How long after its first check one answer may start more checks whether a rule that seems
+    /// to be never used is needed (Q590). The last check can end later. Only the selection has
+    /// these checks.
     pub needed_limit: Duration,
 }
 
@@ -264,6 +265,8 @@ pub(crate) enum Step {
     Prepared,
     /// All programs have run, and the result is not in the log yet.
     Measured,
+    /// A check whether a rule is needed that seems to be never used.
+    Needed,
 }
 
 /// Everything here follows from the lines of the log.

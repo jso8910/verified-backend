@@ -322,6 +322,9 @@ pub struct Conversation {
 const INTERRUPTED: i32 = 130;
 const INTERRUPTED_RUN: &str = "stopped by Ctrl-C. Use --continue to resume the run";
 
+/// The last sentence of a reason to stop that is not for good. It is wrong after a contradiction.
+pub(crate) const CONTINUE: &str = ". Use --continue to resume the run";
+
 /// Lets agents work on a run. All of them have ended when `act` returns, but their calls can
 /// still run until the server ends. `folder` is the one of the run.
 pub fn with_agents<R: Record, T>(
@@ -464,7 +467,8 @@ fn with_other_reason(contradiction: String, ended: Result<Result<(), Stop>, Stri
         Ok(Err(stop)) => stop.reason(),
         Err(reason) => reason,
     };
-    match contradiction.contains(&other) {
+    let other = other.strip_suffix(CONTINUE).unwrap_or(&other);
+    match contradiction.contains(other) {
         true => contradiction,
         false => format!("{contradiction}. Also, the work stopped for another reason: {other}"),
     }
@@ -1047,6 +1051,10 @@ mod tests {
             (Ok(Err(Stop::Everyone("it is full".into()))), &and_full),
             (Ok(Err(Stop::TooLittleLeft("it is full".into()))), &and_full),
             (Err("it is full".to_owned()), &and_full),
+            (
+                Ok(Err(Stop::Everyone(format!("it is full{CONTINUE}")))),
+                &and_full,
+            ),
         ] {
             with_job("contradiction_after_an_end", |job| {
                 let _ = fs::remove_dir_all(job.logs);

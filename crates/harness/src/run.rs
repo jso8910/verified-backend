@@ -373,6 +373,8 @@ impl<'m> Run<'m> {
         // work list and the proved rules must have the same marks.
         let mut marked: Option<Vec<Marked>> = None;
         let mut proved: Option<Vec<ProvedRule>> = None;
+        // The time of one answer, also if another change makes it start again.
+        let mut first_needed_check: Option<Instant> = None;
         loop {
             let (rules, before, own, needed) = {
                 let state = self.locked()?;
@@ -639,13 +641,16 @@ impl<'m> Run<'m> {
             let all = all.expect("these rules have a work list");
             // What `remove_rule` would say.
             let is_needed = |warning: &RuleWarning| {
+                self.reach(Step::Needed);
                 let name = slice::from_ref(&warning.rule.name);
                 is_refused(&self.try_rules(&after, all.clone(), name, vec![], number_after))
             };
             // One check can take seconds, so each warning is checked only when it is new, and
             // without a check, it is shown. `remove_rule` asks again in any case.
-            let start = Instant::now();
-            let has_time = || start.elapsed() < self.settings.needed_limit;
+            let mut has_time = || {
+                let start = first_needed_check.get_or_insert_with(Instant::now);
+                start.elapsed() < self.settings.needed_limit
+            };
             let (needed_after, mut warnings): (Vec<_>, Vec<_>) =
                 warnings
                     .into_iter()
@@ -1019,7 +1024,13 @@ impl Submission {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::{
+        fs,
+        path::PathBuf,
+        sync::atomic::{AtomicBool, Ordering},
+        thread,
+        time::Duration,
+    };
 
     use rules::test::About;
     use serde_json::json;
@@ -1496,6 +1507,94 @@ mod tests {
             call("a").unwrap();
             let unknown = json!({ "entry": "unknown" });
             run.call_json("a", "work_list", &unknown).unwrap_err();
+        }
+    }
+
+    /// An entry needs `plain`, and `general` hides it.
+    const PLAIN: &str = "select plain\n  (load32 $a)\n  LW rd=$dst imm=0 ra=$a";
+    const GENERAL: &str = "select general\n  (load32 (add $a #c))\n  LW rd=$dst imm=c ra=$a";
+    const OTHERS: &str = "select add\n  (add $a $b)\n  ADD rd=$dst ra=$a rb=$b\n\
+                          select constant\n  (value #c)\n  LUI rd=$high imm=zext(c >> 16, 16)\n  \
+                          ORI rd=$dst ra=$high imm=c & 0xffff";
+
+    fn start_with(name: &str, needed_limit: Duration) -> (PathBuf, Run<'static>) {
+        let folder = folder(name);
+        let mut settings = Settings::new(LIMIT);
+        settings.needed_limit = needed_limit;
+        let run = Run::start(model("toymin"), &folder, RUN, settings).unwrap();
+        let list = run.work_list().unwrap();
+        let all: Vec<_> = list.entries.iter().map(|e| e.name.clone()).collect();
+        run.assign("a", &all).unwrap();
+        (folder, run)
+    }
+
+    /// The names of the rules with a warning.
+    fn warned(run: &Run, rules: &[&str]) -> Vec<String> {
+        let rules = json!({ "rules": rules.join("\n") });
+        match run.call_json("a", "submit_rule", &rules).unwrap() {
+            Answer::Change(Changed {
+                is_done: true,
+                warnings,
+                ..
+            }) => warnings.into_iter().map(|one| one.rule.name).collect(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Q590: another change makes the answer start again, but its time goes on.
+    #[test]
+    fn the_time_for_checks_of_warnings_is_for_an_answer() {
+        let limit = Duration::from_millis(200);
+        let (folder, run) = start_with("needed-again", limit);
+        assert_eq!(warned(&run, &[PLAIN, OTHERS]), [""; 0]);
+        at(&run, Step::Proved, move |run| {
+            thread::sleep(limit);
+            submit(run, "sub", "SUB").unwrap();
+        });
+        assert_eq!(warned(&run, &[GENERAL]), ["plain"]);
+        // The first round found that an entry needs the rule, but its change did not happen.
+        drop(run);
+        let (_, lines) = Log::open(&folder.join(RUN)).unwrap();
+        let mut needed = lines.iter().map(|line| &line.event);
+        assert!(!needed.any(|event| matches!(event, Event::NeededRules { .. })));
+    }
+
+    /// The check must use the rules after the change.
+    #[test]
+    fn a_new_rule_that_an_entry_needs_gets_no_warning() {
+        let (_, run) = start_with("needed-new", Duration::MAX);
+        assert_eq!(warned(&run, &[PLAIN, OTHERS, GENERAL]), [""; 0]);
+    }
+
+    /// Only the warning that a rule is never used is wrong if an entry needs the rule.
+    #[test]
+    fn only_warnings_that_a_rule_is_never_used_are_checked() {
+        let rule = |text: &str| RuleWarning {
+            rule: RuleId {
+                name: "a".into(),
+                number: 1,
+            },
+            text: text.into(),
+        };
+        assert!(is_never_used(&rule(
+            "it is never used: `b` is used instead"
+        )));
+        assert!(!is_never_used(&rule("the tool follows 20 rewrites")));
+    }
+
+    /// Without time, no check may start. Otherwise the limit saves nothing.
+    #[test]
+    fn without_time_no_check_of_a_warning_starts() {
+        for (limit, checks) in [(Duration::ZERO, false), (Duration::MAX, true)] {
+            let (_, run) = start_with("needed-none", limit);
+            warned(&run, &[PLAIN, OTHERS]);
+            let has_checked = Arc::new(AtomicBool::new(false));
+            let seen = Arc::clone(&has_checked);
+            at(&run, Step::Needed, move |_| {
+                seen.store(true, Ordering::Relaxed)
+            });
+            assert_eq!(warned(&run, &[GENERAL]).is_empty(), checks);
+            assert_eq!(has_checked.load(Ordering::Relaxed), checks);
         }
     }
 

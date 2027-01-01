@@ -18,8 +18,8 @@ use server::{
 };
 
 use crate::{
-    BeforeLimit, Budget, Interrupts, Kind, Left, Limits, NotAdded, Place, Record, Round, Settings,
-    Stop, Swarm, Weights, Work, open_again,
+    BeforeLimit, Budget, CONTINUE, Interrupts, Kind, Left, Limits, NotAdded, Place, Record, Round,
+    Settings, Stop, Swarm, Weights, Work, open_again,
     progress::Progress,
     spent,
     swarm::{StopOnPanic, TICK},
@@ -243,7 +243,7 @@ impl<'a, 'm> Team<'_, 'a, 'm> {
                     if given_up >= MOST_GIVEN_UP {
                         self.swarm.stop(Stop::Everyone(format!(
                             "{given_up} checks took too long and still go on, and only the end \
-                             of this program ends them. Use --continue to resume the run"
+                             of this program ends them{CONTINUE}"
                         )));
                     }
                     if self.swarm.check().is_err() {
