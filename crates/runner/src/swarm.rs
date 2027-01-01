@@ -13,7 +13,7 @@ use std::{
 };
 
 use harness::{
-    Optimization, Run,
+    Contradictions, Optimization, Run,
     log::{RunnerEvent, now},
 };
 use server::{Prompt, Role, Server};
@@ -58,8 +58,13 @@ pub trait Record: Sync {
     /// Why the run has stopped, if a compiled program gave a wrong result.
     fn wrong_program(&self) -> Option<String>;
 
+    /// Those since this was opened, also the ones that are found later.
+    fn contradictions(&self) -> Contradictions;
+
     /// See `Shared::contradiction` in the crate `harness`.
-    fn contradiction(&self) -> Option<String>;
+    fn contradiction(&self) -> Option<String> {
+        self.contradictions().text()
+    }
 }
 
 impl Record for Run<'_> {
@@ -75,8 +80,8 @@ impl Record for Run<'_> {
         self.wrong_program()
     }
 
-    fn contradiction(&self) -> Option<String> {
-        self.contradiction()
+    fn contradictions(&self) -> Contradictions {
+        self.contradictions()
     }
 }
 
@@ -93,8 +98,8 @@ impl Record for Optimization<'_> {
         self.wrong_program()
     }
 
-    fn contradiction(&self) -> Option<String> {
-        self.contradiction()
+    fn contradictions(&self) -> Contradictions {
+        self.contradictions()
     }
 }
 

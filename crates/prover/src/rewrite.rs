@@ -108,3 +108,39 @@ fn always(accesses: &[Access]) -> Vec<Guarded> {
     });
     guarded.collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use rules::{Action, RuleSet};
+
+    use super::*;
+
+    /// The prover refuses it by itself, even if the rule check misses it.
+    #[test]
+    fn a_branch_does_not_become_a_value() {
+        let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let text = "rewrite branch\n (branch (eq $a $b) @l)\n (branch (eq $b $a) @l)\n\n\
+                    rewrite sum\n (add $a $b)\n (add $b $a)";
+        let rules = RuleSet::parse(&model, text).unwrap().rules;
+        for (action, is_right) in [(&rules[0].action, true), (&rules[1].action, false)] {
+            let rule = Rule {
+                action: action.clone(),
+                ..rules[0].clone()
+            };
+            assert_eq!(rules::check(&model, &rule).is_ok(), is_right);
+            let Action::Rewrite(replacement) = action else {
+                panic!("{action:?}");
+            };
+            let budget = Budget::new(None, Duration::from_secs(60));
+            match prove(&model, &rule, replacement, &Help::default(), &budget) {
+                Ok(()) => assert!(is_right, "the prover must refuse a value"),
+                Err(failure) => assert!(
+                    !is_right && matches!(failure, Failure::Wrong(_)),
+                    "{}",
+                    failure.text()
+                ),
+            }
+        }
+    }
+}

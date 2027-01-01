@@ -21,6 +21,8 @@ const COVERED: [&str; 6] = [
 ];
 /// The test that sends Ctrl-C during the search.
 pub const INTERRUPTED: &str = "search_interrupted";
+/// The same with a contradiction that is known already.
+pub const CONTRADICTED: &str = "search_contradicted";
 
 /// A run that chooses its entries itself. The search has found this.
 fn with_search(name: &str, found: &Found) -> Test {
@@ -243,6 +245,47 @@ fn named_entries_that_the_search_covers_go_to_nobody() {
     assert!(test.agents().is_empty());
 }
 
+/// Only the start of the run says which entries these are, until the first round has them.
+#[test]
+fn a_run_keeps_its_named_entries_before_the_first_round() {
+    let mut test = with_search("search_same_names", &some());
+    test.entries = ["`or`", "`bswap`"].map(str::to_owned).into();
+    test.start().unwrap();
+    test.cut_before_first_round();
+    let same = mem::take(&mut test.entries);
+    let added = [&same[..], &["`shl`".into()]].concat();
+    for other in [vec![], vec!["`shl`".into()], vec![same[0].clone()], added] {
+        test.entries = other;
+        let error = test.resume().unwrap_err();
+        let started = "started with --entries `bswap`, `or`, and cannot continue with";
+        assert!(error.contains(started), "{error}");
+        assert!(!test.log().contains(r#""round":{"#));
+    }
+    test.entries = same;
+    test.resume().unwrap();
+    assert_eq!(round(&test, 0).0, set(&["`or`", "`bswap`"]));
+
+    // The opposite: names that the run did not start with.
+    let mut test = with_search("search_no_names", &some());
+    test.start().unwrap();
+    test.cut_before_first_round();
+    test.entries = vec!["`or`".into()];
+    let error = test.resume().unwrap_err();
+    assert!(error.contains("started with no --entries"), "{error}");
+}
+
+/// It has finished without a round, so nobody has to name them to see the report again.
+#[test]
+fn a_finished_run_without_a_round_shows_its_report_without_names() {
+    let mut test = with_search("search_named_finished", &some());
+    test.entries = vec!["`add`".into()];
+    let outcome = test.start().unwrap();
+    assert!(!test.log().contains(r#""round":{"#));
+    test.entries.clear();
+    assert_eq!(test.resume().unwrap(), outcome);
+    assert!(test.agents().is_empty());
+}
+
 /// The search can take long, so whoever starts the run hears about a wrong name before it.
 #[test]
 fn an_unknown_entry_is_refused_before_the_search() {
@@ -353,6 +396,18 @@ fn ctrl_c_during_the_search_starts_no_agent() {
     test.entries = Test::at(INTERRUPTED, 1).entries;
     test.settings.open.group_size = 10;
     test.resume().unwrap();
+}
+
+/// One proof has found the contradiction, and the runner waits for a slow one.
+#[test]
+fn a_second_ctrl_c_during_a_proof_does_not_hide_a_contradiction() {
+    let wrong = "select or\n  (or $a $b)\n  ADD rd=$dst ra=$a rb=$b\n";
+    let mut search = found(model("toymin"), "");
+    // In this order: after a contradiction, only the proofs of earlier rules still start.
+    search.larger = vec![larger("slow", SLOW), larger("wrong", wrong)];
+    let test = with_search(CONTRADICTED, &search);
+    check_contradiction_at_second_ctrl_c(&test, CONTRADICTED, || true);
+    assert!(test.agents().is_empty());
 }
 
 /// The rules of the search and of agents, in one run with a used budget.

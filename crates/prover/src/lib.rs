@@ -613,7 +613,7 @@ pub fn mark_all(model: &TargetModel, set: &mut RuleSet, limit: Duration) -> Resu
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
+    use std::{cell::Cell, collections::BTreeSet};
 
     use isa_abi::Abi;
     use isa_spec::{
@@ -931,7 +931,14 @@ mod tests {
         // This reaches only the lowest addresses.
         let wrong = "select symbol\n (value @s)\n SLI imm=@s rd=$dst";
         let (answer, _) = with_open(&model, wrong, (0, 0));
-        assert!(matches!(answer, Ok(Answer::Wrong(_))), "{answer:?}");
+        let Ok(Answer::Wrong(example)) = answer else {
+            panic!("{answer:?}");
+        };
+        let (_, address) = example.split_once("for example 0x").expect(&example);
+        let digits = address.split(|c: char| !c.is_ascii_hexdigit()).next();
+        let address = u32::from_str_radix(digits.unwrap(), 16).unwrap();
+        // It has 21 bits for the address.
+        assert!(address >= 1 << 21, "{example}");
         for (text, open) in [(right, 1), (right, 2), (wrong, 1)] {
             let (answer, _) = with_open(&model, text, (open, open));
             let Ok(Answer::Unknown(reason)) = answer else {
@@ -939,6 +946,58 @@ mod tests {
             };
             let place = "whether the linker accepts every address of `@s` in instruction";
             assert!(reason.reason.contains(place), "{}", reason.reason);
+        }
+    }
+
+    /// An open requirement is named with its instruction, and the first one is 1.
+    #[test]
+    fn an_open_requirement_names_its_instruction() {
+        let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let text =
+            "select load\n (load32 (add $a $b))\n ADD rd=$t ra=$a rb=$b\n LW rd=$dst imm=0 ra=$t";
+        let (answer, questions) = with_open(&model, text, (0, 0));
+        assert_eq!(answer, Ok(Answer::Proved));
+        let mut named = BTreeSet::new();
+        for open in 1..questions {
+            if let (Ok(Answer::Unknown(open)), _) = with_open(&model, text, (open, usize::MAX))
+                && let Some((_, place)) = open.reason.split_once("(requirement ")
+            {
+                named.insert(place.to_owned());
+            }
+        }
+        // Only the load needs an aligned address.
+        assert_eq!(named, ["Aligned of instruction 2)".to_owned()].into());
+    }
+
+    /// Steps in between and the question whether the cases cover everything get half of the
+    /// time, and the answer says so.
+    #[test]
+    fn open_steps_had_half_of_the_time() {
+        let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let text = "rewrite sum\n (add $a $b)\n (add $b $a)";
+        let set = RuleSet::parse(&model, text).unwrap();
+        for (steps, expected) in [
+            ("then (add $b $a)", "step"),
+            ("case (eq $a 0)\n  case else", "cover everything"),
+        ] {
+            let proof = format!("proof sum\n  {steps}");
+            let proof = rules::steps::proofs(&model, &proof).unwrap().remove(0);
+            let help = Help {
+                steps: &proof.steps,
+                cases: &proof.cases,
+                ..Help::default()
+            };
+            ASKED.set(0);
+            OPEN.set((1, usize::MAX));
+            let budget = Budget::only(some_answers, LIMIT);
+            let answer = solve_within(&model, &set.rules[0], About::Rule, &help, &budget);
+            let Ok(Answer::Unknown(open)) = answer else {
+                panic!("{steps}: {answer:?}");
+            };
+            assert!(open.reason.contains(expected), "{}", open.reason);
+            assert!(open.reason.contains("30s"), "{}", open.reason);
         }
     }
 
