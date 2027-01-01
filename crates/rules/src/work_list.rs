@@ -1897,7 +1897,8 @@ mod tests {
 
         // The solver keeps the answers for all rules, so only the later questions fail.
         let mut compiler = Compiler::new(&model, &rules).unwrap();
-        let review = Review::new(&compiler, &[], &vec![true; rules.rules.len()]);
+        let is_used = vec![true; rules.rules.len()];
+        let review = Review::new(&compiler, &[], &is_used);
         for wanted in Wants::all(&compiler).unwrap() {
             review.state(&wanted, &mut Unknown::default());
         }
@@ -1975,7 +1976,8 @@ mod tests {
         assert_eq!(list.errors().count(), 0);
 
         let mut compiler = Compiler::new(&model, &rules).unwrap();
-        let review = Review::new(&compiler, &[], &vec![true; rules.rules.len()]);
+        let is_used = vec![true; rules.rules.len()];
+        let review = Review::new(&compiler, &[], &is_used);
         review.warnings().unwrap();
         compiler.set_question_limit(Duration::ZERO);
         let list = WorkList::of(&compiler, &[]).unwrap();
