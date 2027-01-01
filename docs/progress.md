@@ -170,12 +170,13 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
 - [Q579 and Q580](questions.md): slow checks, as in the second run on ARM. The correction waits for Q580. The run on Lanai has started without the answer to Q579, so without a limit for a whole check. Q578 is withdrawn: the run ended without a correction.
+- [Q582 to Q587](questions.md): which share of the cycles each rule and each pattern takes. Two later pieces wait, and one function of the first (Q587).
 - [Q581](questions.md): cycles in the answers of `compile`, in both harnesses or only in one. That part of the work waits, and runs whose results count need it.
 - [Q571](questions.md): one half sentence in an explanation for agents. Nothing waits for it.
 - [Q572](questions.md): a contradiction about the rule that replaces a refused one. Nothing waits for it.
 - [Q573 to Q577](questions.md): how an optimization writes its final rules. The building of this part waits for them, and no run does.
 
-Q402 to Q532 and Q534 to Q570 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q582.
+Q402 to Q532 and Q534 to Q570 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q588.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
