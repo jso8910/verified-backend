@@ -22,7 +22,7 @@ The next question is Q623.
 
 **Recommended:** b. It is better in both numbers, and it is what the approved numbers were measured with. It is a small change.
 
-**Source:** the author's measurements with the rules of stage 4. I have read in both versions of the code that they differ in this way. That this is the only reason for the different numbers is not shown yet: a run on ARM that changes only this is on the server.
+**Source:** the author's measurements with the rules of stage 4. I have read in both versions of the code that they differ in this way. A measurement on ARM that changes only this gives exactly the numbers of b, so it is the whole difference.
 
 **Waits:** the strict review and the merge of this change. Everything else about it goes on, and the nine runs do not wait.
 
