@@ -3,14 +3,13 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, Write},
     os::unix::fs::OpenOptionsExt,
-    path::Path,
+    path::{Path, PathBuf},
 };
 
-use anyhow::{Context, Result, ensure};
-use cli::{
-    benchmark::Pair,
-    secret::{HIDDEN, VISIBLE, hash_line, hexadecimal, pairs_of, sha256},
-};
+use anyhow::{Context, Result, anyhow, ensure};
+use cli::benchmark::read;
+pub use cli::benchmark::{Pair, pairs};
+use sha2::{Digest, Sha256};
 
 const SEED_BYTES: usize = 32;
 /// The seed, and then 128 bits that only make it impossible to guess what was hashed.
@@ -21,6 +20,22 @@ const WARNING: &str = "\
 # verified-backend must not read it before the last run. If you see this by accident,
 # stop here and report it. See \"Test programs\" in docs/decisions.md.
 ";
+
+/// What stands before the names of each half, one in each line.
+const HIDDEN: &str = "Hidden:\n";
+const VISIBLE: &str = "\n\nVisible:\n";
+
+/// Only its hash is public.
+pub const HASH: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../tests/hidden-half.sha256"
+);
+
+/// The secret file. Nobody reads it, except the example `visible-half`, once.
+pub fn secret_path() -> Result<PathBuf> {
+    let home = std::env::home_dir().context("no home directory")?;
+    Ok(home.join(".local/share/verified-backend-hidden-half/hidden-half.txt"))
+}
 
 /// The hidden groups and the visible ones. Each pair has a bit of the seed.
 pub fn split<'a>(pairs: &[Pair<'a>], seed: &[u8]) -> [Vec<&'a str>; 2] {
@@ -36,7 +51,8 @@ pub fn split<'a>(pairs: &[Pair<'a>], seed: &[u8]) -> [Vec<&'a str>; 2] {
 /// Writes the choice to the file `secret`, and only the hash of this file to `hash`.
 /// Refuses if one of them exists, so that nobody can try until they like the result.
 pub fn once(list: &str, secret: &Path, hash: &Path, random: &[u8; RANDOM_BYTES]) -> Result<()> {
-    let pairs = pairs_of(list)?;
+    let groups = read(list).map_err(|error| anyhow!(error))?;
+    let pairs = pairs(&groups).map_err(|error| anyhow!(error))?;
     ensure!(pairs.len() <= SEED_BYTES * 8, "the seed is too short");
     for path in [secret, hash] {
         // Also true for a link that leads nowhere.
@@ -68,10 +84,31 @@ pub fn once(list: &str, secret: &Path, hash: &Path, random: &[u8; RANDOM_BYTES])
     Ok(())
 }
 
+/// The hidden groups and the visible ones in the text that [`once`] wrote.
+pub fn halves(text: &str) -> Option<[Vec<&str>; 2]> {
+    let (_, names) = text.split_once(&format!("\n\n{HIDDEN}"))?;
+    let (hidden, visible) = names.split_once(VISIBLE)?;
+    Some([hidden, visible].map(|names| names.lines().collect()))
+}
+
+/// The public file about a secret file with this text, in the format of `sha256sum --check`.
+pub fn hash_line(text: &str, secret: &Path) -> Result<String> {
+    let name = secret.file_name().context("no name")?.display();
+    Ok(format!("{}  {name}\n", sha256(text)))
+}
+
 /// A new file that nobody can open without `chmod`, so also not by accident. It has no
 /// permissions from the first moment, because the script can be stopped while it writes.
 /// Only the file that this returns can be written.
 pub fn create_locked(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true).mode(0).open(path)
+}
+
+pub fn sha256(text: &str) -> String {
+    hexadecimal(&Sha256::digest(text))
+}
+
+fn hexadecimal(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }

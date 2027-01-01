@@ -9,17 +9,14 @@ use std::{
     process::{Command, exit},
 };
 
-use cli::{
-    benchmark::{pairs, read, visible},
-    secret::{hash_line, sha256},
-};
+use cli::benchmark::{read, visible};
 
 #[path = "../examples/hidden-half/choose.rs"]
 #[allow(dead_code, reason = "the tests never use the real paths")]
 mod choose;
 #[path = "../examples/visible-half/write.rs"]
 mod write;
-use choose::{RANDOM_BYTES, create_locked, once, split};
+use choose::{RANDOM_BYTES, create_locked, hash_line, once, pairs, sha256, split};
 use write::{Files, open_once};
 
 /// Four integer groups and one that is left over, three with floating point, two that
@@ -449,24 +446,24 @@ fn nothing_is_replaced() {
     assert!(has_no_permissions(&files.secret));
 }
 
-/// `vb hidden-half` has the same condition for the rules as `vb generate`. It fails before it
-/// builds or opens anything. The unit tests of the command are in `src/hidden/tests.rs`.
+/// `vb hidden-half` has the same condition for the rules as `vb generate`, and fails before it
+/// builds anything. The other tests of this command are in `src/hidden/tests.rs`.
 #[test]
 fn rules_without_a_proof_are_not_measured() {
-    let (secret, hash) = files("unproved");
+    let (_, hash) = files("unproved");
     let folder = hash.parent().unwrap();
-    fs::create_dir(secret.parent().unwrap()).unwrap();
-    fs::write(&secret, "").unwrap();
-    fs::set_permissions(&secret, Permissions::from_mode(0o000)).unwrap();
-    fs::write(&hash, "").unwrap();
-    fs::write(folder.join("benchmark.txt"), INVENTED).unwrap();
-    fs::write(folder.join("visible-half.txt"), "i1\ni3\nf1\nlong f\ni5\n").unwrap();
-    fs::write(folder.join("openings.txt"), "").unwrap();
-    let rules = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/unproved-rules");
+    let write = |name: &str, text: &str| fs::write(folder.join(name), text).unwrap();
+    write("benchmark.txt", INVENTED);
+    write("visible-half.txt", "i1\ni3\nf1\nlong f\ni5\n");
+    write("measurements.txt", "");
+    let original = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/unproved-rules");
+    // Without the file with the proofs.
+    let name = "rv32im.rules";
+    fs::copy(Path::new(original).join(name), folder.join(name)).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_vb"))
         .args(["hidden-half", "rv32im", "--test-folder"])
         .arg(folder)
-        .args([format!("start={rules}"), format!("one={rules}")])
+        .args(["start", "one"].map(|set| format!("{set}={}", folder.display())))
         .output()
         .unwrap();
     let errors = String::from_utf8(output.stderr).unwrap();
@@ -475,6 +472,8 @@ fn rules_without_a_proof_are_not_measured() {
         errors.contains("nothing has proved these rules"),
         "{errors}"
     );
-    assert!(has_no_permissions(&secret));
-    assert_eq!(fs::read_to_string(folder.join("openings.txt")).unwrap(), "");
+    assert_eq!(
+        fs::read_to_string(folder.join("measurements.txt")).unwrap(),
+        ""
+    );
 }

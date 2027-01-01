@@ -183,6 +183,16 @@ pub fn pairs<'a>(groups: &[Group<'a>]) -> Result<Vec<Pair<'a>>, String> {
 /// **No error has a name or a line of the file,** only numbers (Q451). The missing groups are the
 /// hidden ones, and nobody knows what a wrong file has.
 pub fn visible<'a>(list: &'a str, names: &str) -> Result<Vec<Group<'a>>, String> {
+    half(list, names, true)
+}
+
+/// The same for **the hidden groups:** the other one of each pair. Only `vb hidden-half` may call
+/// this. Nobody may see the result, or anything about a single group or program in it.
+pub fn hidden<'a>(list: &'a str, names: &str) -> Result<Vec<Group<'a>>, String> {
+    half(list, names, false)
+}
+
+fn half<'a>(list: &'a str, names: &str, is_visible: bool) -> Result<Vec<Group<'a>>, String> {
     let mut groups = read(list)?;
     let pairs = pairs(&groups)?;
     let lines = (1..).zip(names.lines().map(str::trim_end));
@@ -210,25 +220,15 @@ pub fn visible<'a>(list: &'a str, names: &str) -> Result<Vec<Group<'a>>, String>
             ));
         }
     }
-    groups.retain(|group| chosen.contains(group.name));
-    Ok(measurable(groups))
-}
-
-/// **All groups, visible and hidden,** with their programs that can be measured. Only for
-/// `vb hidden-half`, which measures all so that nothing can show which ones are hidden.
-pub fn all(list: &str) -> Result<Vec<Group<'_>>, String> {
-    Ok(measurable(read(list)?))
-}
-
-/// Without the programs that are not measured, and the groups that have no others.
-fn measurable(mut groups: Vec<Group>) -> Vec<Group> {
     groups.retain_mut(|group| {
         group
             .programs
             .retain(|program| why_not_measured(program).is_none());
-        !group.programs.is_empty()
+        let is_counted = pairs.iter().flatten().any(|name| *name == group.name);
+        let is_chosen = is_counted && chosen.contains(group.name) == is_visible;
+        is_chosen && !group.programs.is_empty()
     });
-    groups
+    Ok(groups)
 }
 
 /// The programs of the groups in `names` that [`visible`] leaves out, with the reason. This is
@@ -263,20 +263,22 @@ fn only_the_visible_groups_are_measured() {
         integer: c\n  Embench c 10000 200000001 15000\n\
         floating point: d\n  Embench d 10000 200000001 15000\n\
         integer: tiny\n  Embench tiny 1 2 1\n";
-    let found = |names: &str| {
-        let groups = visible(list, names)?;
+    let found_by = |half: fn(&'static str, &str) -> _, names: &str| {
+        let groups: Vec<Group> = half(list, names)?;
         let names = groups.iter().map(|group| {
             let programs = group.programs.iter().map(|program| program.name);
             (group.name, programs.collect::<Vec<_>>())
         });
         Ok::<_, String>(names.collect::<Vec<_>>())
     };
+    let found = |names: &str| found_by(visible, names);
+    let other = |names: &str| found_by(hidden, names);
+    assert_eq!(other("d\na\n"), Ok(vec![("b, too", vec!["b"])]));
+    assert_eq!(other("b, too\nd\n"), Ok(vec![("a", vec!["a"])]));
+    assert_eq!(other("a\n"), found("a\n"));
+    assert!(other("a\n").is_err());
     assert_eq!(found("# x\n\nd\na\n"), Ok(vec![("a", vec!["a"])]));
     assert_eq!(found("b, too\nc\n"), Ok(vec![("b, too", vec!["b"])]));
-    let everything = all(list).unwrap();
-    let names: Vec<_> = everything.iter().map(|group| group.name).collect();
-    assert_eq!(names, ["a", "b, too"]);
-    assert_eq!(everything[0].programs.len(), 1);
     let long = |name| format!("Embench {name}: too long for the simulator on one of the ISAs");
     let short = "Embench short: too few instructions on one of the ISAs".to_owned();
     let left_out = |names: &str| not_measured(list, names);

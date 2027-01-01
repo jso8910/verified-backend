@@ -34,9 +34,10 @@
 //! tests. `--only-required` leaves out rules that programs can do without, to test the
 //! work list. `--for-trials` writes a compiler that loads its rules, to try others without
 //! building LLVM again.
-//! `vb hidden-half <isa> [--test-folder <directory>] <start>=<directory> <name>=<directory>...`
+//! `vb hidden-half <isa> <once | --test-folder <directory>> <start>=<directory> <name>=<directory>...`
 //! compares the rules of runs with those of the start on the hidden half of the benchmark, and
-//! prints only means. **Only the designer starts it.** docs/testing.md explains it.
+//! prints only means. **Nobody starts it with `once` without the designer's order.**
+//! docs/testing.md explains it.
 //! `vb trial-rules <directory> <build> <library> --rules <directory> <isa>` writes the
 //! library with the rules for such a compiler: `<directory>` has its target, and `<build>`
 //! is where LLVM was built with it. Fails if LLVM must be built again first.
@@ -93,7 +94,7 @@ const USAGE: &str = "usage: vb list\n       \
     vb trial-rules <directory> <build> <library> --rules <directory> [--allow-hand-written] \
     [--allow-unproved] [--only-required] <isa>\n       \
     vb compare-compilers <isa> <name>=<directory with rules>...\n       \
-    vb hidden-half <isa> [--test-folder <directory>] <name>=<directory with rules>...\n\
+    vb hidden-half <isa> <once | --test-folder <directory>> <name>=<directory with rules>...\n\
     all of them, and the next one, also with --question-seconds <limit>";
 
 pub fn main() -> std::process::ExitCode {

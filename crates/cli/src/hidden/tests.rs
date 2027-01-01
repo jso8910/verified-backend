@@ -2,12 +2,12 @@
 //! runs in another process, because it starts itself again, and because tests kill it.
 use std::{
     env,
-    os::unix::fs::{PermissionsExt, symlink},
     process::{self, Child, Stdio},
-    time::Instant,
+    thread,
+    time::{Duration, Instant},
 };
 
-use cli::{secret::hash_line, unseen::PUBLIC};
+use cli::unseen::PUBLIC;
 
 use super::*;
 
@@ -48,7 +48,7 @@ struct Group {
     kind: &'static str,
     name: String,
     programs: Vec<&'static str>,
-    /// The number of its first program in the list.
+    /// The number of its first program, if it is hidden. Only hidden programs are in the list.
     first: usize,
     is_hidden: bool,
 }
@@ -105,7 +105,9 @@ impl Place {
                     first,
                     is_hidden: number == *hidden,
                 });
-                first += count;
+                if number == *hidden {
+                    first += count;
+                }
             }
         }
         let place = Self { folder, groups };
@@ -118,8 +120,7 @@ impl Place {
         });
         place.write("benchmark.txt", list.collect::<String>());
         place.write("visible-half.txt", names(&place.groups, false));
-        place.write("openings.txt", "# Invented openings\n");
-        place.write_secret(&place.groups);
+        place.write("measurements.txt", "# Invented measurements\n");
         place
     }
 
@@ -131,14 +132,15 @@ impl Place {
 
     /// The sources, of which nothing is read, and what the linker of the stand-in makes.
     fn write_programs(&self) {
-        // The list of programs that cannot work names `md5sum`. No group here has it.
-        let all = self.groups.iter().flat_map(|group| &group.programs);
-        for name in all.chain([&"md5sum"]) {
+        // The visible ones are not there, so asking for one is an error. The list of programs that
+        // cannot work names `md5sum`, which no group here has.
+        let hidden = self.groups.iter().filter(|group| group.is_hidden);
+        let hidden = hidden.flat_map(|group| &group.programs);
+        for name in hidden.clone().chain([&"md5sum"]) {
             self.write(&format!("embench/src/{name}/{name}.c"), "");
         }
-        let count = self.groups.iter().map(|group| group.programs.len()).sum();
         for (set, name) in ["start", "one", "two", "three"].into_iter().enumerate() {
-            for index in 0..count {
+            for index in 0..hidden.clone().count() {
                 for (number, level) in ["O2", "Os"].into_iter().enumerate() {
                     let [cycles, bytes] = numbers(set, index, number);
                     let program = measured::program(cycles - 3, bytes / 4 - cycles, 0);
@@ -160,36 +162,9 @@ impl Place {
         fs::create_dir(self.folder.join("tmp")).unwrap();
     }
 
-    /// As the example `hidden-half` writes it, with the public hash.
-    fn write_secret(&self, groups: &[Group]) {
-        let [hidden, visible] = [true, false].map(|half| names(groups, half));
-        let text = format!(
-            "Invented\n\n{}{}{}{visible}",
-            secret::HIDDEN,
-            hidden.trim_end(),
-            secret::VISIBLE
-        );
-        self.write("secret/half.txt", &text);
-        self.write("half.sha256", hash_line(&text, &self.secret()).unwrap());
-        self.unlock(0);
-    }
-
-    fn secret(&self) -> PathBuf {
-        self.folder.join("secret/half.txt")
-    }
-
-    /// As the designer does it.
-    fn unlock(&self, mode: u32) {
-        fs::set_permissions(self.secret(), fs::Permissions::from_mode(mode)).unwrap();
-    }
-
-    fn is_locked(&self) -> bool {
-        permissions(&self.secret()).unwrap() == 0
-    }
-
-    fn openings(&self) -> String {
-        let text = fs::read_to_string(self.folder.join("openings.txt")).unwrap();
-        let text = text.strip_prefix("# Invented openings\n");
+    fn log(&self) -> String {
+        let text = fs::read_to_string(self.folder.join("measurements.txt")).unwrap();
+        let text = text.strip_prefix("# Invented measurements\n");
         text.expect("nothing removes a line").into()
     }
 
@@ -213,16 +188,14 @@ impl Place {
         Running { place: self, child }
     }
 
-    /// Everything until the command waits for the file.
-    fn ready(&self, sets: &str) -> String {
-        let sets = sets.split(' ').map(|name| {
-            format!("{name}: builds the compiler\n{name}: compiles and runs all programs\n")
-        });
-        let sets: String = sets.collect();
-        format!(
-            "{sets}All programs are measured. To open the hidden half once, type:\nchmod 400 {}\n",
-            self.secret().display()
-        )
+    /// What the command writes while it works.
+    fn progress(&self, sets: &str) -> String {
+        let tries = sets
+            .split(' ')
+            .map(|n| format!("{n}: builds the compiler and tries it\n"));
+        let runs = sets.split(' ');
+        let runs = runs.map(|name| format!("{name}: compiles and runs the hidden programs\n"));
+        tries.chain(runs).collect()
     }
 
     /// The rows of a set of rules, calculated here.
@@ -266,6 +239,9 @@ impl Place {
         for group in &self.groups {
             words.extend(group.name.split(' ').map(str::to_owned));
             words.extend(group.programs.iter().map(|name| name.to_string()));
+            if !group.is_hidden {
+                continue;
+            }
             let programs = group.first..group.first + group.programs.len();
             for (set, level) in (0..4).flat_map(|set| [(set, 0), (set, 1)]) {
                 let all = programs
@@ -275,7 +251,7 @@ impl Place {
             }
         }
         let mut folders = vec![self.folder.join("files")];
-        let mut files = ["openings.txt", "stdout", "stderr"]
+        let mut files = ["measurements.txt", "stdout", "stderr"]
             .map(|n| self.folder.join(n))
             .to_vec();
         while let Some(folder) = folders.pop() {
@@ -325,19 +301,12 @@ impl Running<'_> {
         }
     }
 
-    fn until_ready(&mut self) {
-        self.until("ready", |running| {
-            running.text("stderr").contains("\nchmod 400 ")
-        });
-        assert!(self.place.is_locked());
-    }
-
     fn kill(&mut self) {
         self.child.kill().unwrap();
         self.child.wait().unwrap();
     }
 
-    /// Whether it succeeded, what it printed, and its errors.
+    /// Whether it succeeded, what it printed, and its errors. Nothing of the programs is left.
     fn end(mut self) -> (bool, String, String) {
         let start = Instant::now();
         let status = loop {
@@ -350,20 +319,10 @@ impl Running<'_> {
             }
             thread::sleep(Duration::from_millis(20));
         };
+        self.place.has_no_traces();
         let out = self.text("stdout");
         let (_, out) = out.split_once(BEGINS).unwrap_or_else(|| panic!("{out}"));
         (status.success(), out.into(), self.text("stderr"))
-    }
-
-    /// Opens the file, and gives the same as [`Self::end`].
-    fn open_and_end(mut self) -> (bool, String, String) {
-        self.until_ready();
-        self.place.unlock(0o400);
-        let place = self.place;
-        let ended = self.end();
-        assert!(place.is_locked());
-        place.has_no_traces();
-        ended
     }
 }
 
@@ -395,7 +354,12 @@ fn command_in_another_process() {
     let read = |source: &RuleSource| {
         assert!(!source.allowed.unproved && !source.allowed.hand_written);
         let text = fs::read_to_string(source.file(model))?;
-        RuleSet::parse(model, &text).map_err(|error| anyhow!("{error}"))
+        let mut set = RuleSet::parse(model, &text).map_err(|error| anyhow!("{error}"))?;
+        for rule in &mut set.rules {
+            // The stand-in does not use it.
+            rule.moves_sp = Some(rules::stack_pointer::StackPointer::MustNot);
+        }
+        Ok(set)
     };
     let compiler = |_: &Path| {
         let place = folder.join("stand-in");
@@ -404,7 +368,26 @@ fn command_in_another_process() {
         }
         Ok(StandIn::new(model, &place).compiler)
     };
-    let result = options.measure(&PUBLIC, model, (read, compiler), (&files, COMMIT));
+    let small = |_: &Path| {
+        let program = programs::measure::Program {
+            name: "small".into(),
+            files: vec![folder.join("small.c")],
+            clang: vec![],
+            linker: vec![],
+            expected: Ok(vec![]),
+            options: sim::Options::steps(100_000),
+        };
+        Ok(List {
+            groups: vec![],
+            others: vec![program],
+        })
+    };
+    let parts = Parts {
+        read,
+        compiler,
+        small,
+    };
+    let result = options.measure(&PUBLIC, model, parts, (&files, COMMIT));
     print!("{BEGINS}");
     // As `main`.
     match &result {
@@ -415,7 +398,7 @@ fn command_in_another_process() {
     process::exit(result.is_err().into());
 }
 
-fn title(rows: &[String]) -> String {
+fn table(rows: &[String]) -> String {
     format!(
         "Geometric means over the hidden groups, divided by start (below 1 is better):\n\n\
          {HEADER}\n{}",
@@ -428,29 +411,21 @@ fn error(errors: &str) -> &str {
     let (_, error) = errors
         .split_once("Error: ")
         .unwrap_or_else(|| panic!("{errors}"));
-    error
-        .split("\n\nStack backtrace")
-        .next()
-        .unwrap()
-        .trim_end()
+    let error = error.split("\n\nStack backtrace").next();
+    error.unwrap().trim_end()
 }
 
 #[test]
 fn prints_only_means_over_the_hidden_groups() {
     let place = Place::new("means");
-    let mut running = place.start("start one two");
-    running.until_ready();
-    // From outside, nothing of it can be seen.
-    place.has_no_traces();
-    assert_eq!(place.openings(), "");
     let sets = "start one two";
-    let (succeeded, out, errors) = running.open_and_end();
-    assert_eq!((succeeded, errors), (true, place.ready(sets)));
+    let (succeeded, out, errors) = place.start(sets).end();
+    assert_eq!((succeeded, errors), (true, place.progress(sets)));
     let rows = [place.rows("one", 1), place.rows("two", 2)].concat();
-    assert_eq!(out, title(&rows));
+    assert_eq!(out, table(&rows));
 
-    let openings = place.openings();
-    let (time, rest) = openings.split_once(' ').unwrap();
+    let log = place.log();
+    let (time, rest) = log.split_once(' ').unwrap();
     let digits = time.replace(|c: char| c.is_ascii_digit(), "0");
     assert_eq!(digits, "0000-00-00T00:00:00Z");
     let hashes = sets.split(' ').map(|name| {
@@ -464,162 +439,114 @@ fn prints_only_means_over_the_hidden_groups() {
 #[test]
 fn a_run_with_a_failed_program_gets_no_means() {
     let place = Place::new("failures");
-    // One in the hidden half and one in the visible half.
-    place.write("stand-in/with/add_in_two-0-O2", measured::program(20, 5, 1));
+    let wrong = measured::program(20, 5, 1);
+    place.write("stand-in/with/add_in_two-3-O2", wrong);
     place.write("stand-in/with/add_in_three-2-Os", measured::endless());
-    let (succeeded, out, errors) = place.start("start one two three").open_and_end();
-    assert_eq!(
-        (succeeded, errors),
-        (true, place.ready("start one two three"))
-    );
-    let failed = |name| format!("{name}: {FAILED}.\n");
-    let expected = title(&place.rows("one", 1));
+    let sets = "start one two three";
+    let (succeeded, out, errors) = place.start(sets).end();
+    assert_eq!((succeeded, errors), (true, place.progress(sets)));
+    let failed = |name| format!("{name}: {FAILED}, so it has no means.\n");
+    let expected = table(&place.rows("one", 1));
     assert_eq!(
         out,
         format!("{expected}\n{}{}", failed("two"), failed("three"))
     );
 }
 
+/// The compiler of the stand-in fails for all sets of rules, so for the start too. It writes the
+/// name of a program, as Clang does.
 #[test]
-fn what_fails_before_the_opening_opens_nothing() {
-    let place = Place::new("before");
-    let run = |sets: &str, expected: &str| {
-        let (succeeded, out, errors) = place.start(sets).end();
-        assert_eq!((succeeded, &*out, error(&errors)), (false, "", expected));
-        assert!(place.is_locked());
-        assert_eq!(place.openings(), "");
-        place.has_no_traces();
-    };
-    let remove = |name: &str| fs::remove_file(place.folder.join(name)).unwrap();
-    // Of a hidden and of a visible program.
-    for index in [0, 2] {
-        let name = format!("stand-in/internal-error-{index}-O2");
+fn without_the_start_there_are_no_means() {
+    let place = Place::new("no-start");
+    for (number, what) in ["internal-error", "killed"].into_iter().enumerate() {
+        let name = format!("stand-in/{what}-3-O2");
         place.write(&name, "quokka: an invented error");
-        run("start one", &format!("start: {FAILED}. Nothing was opened"));
-        remove(&name);
-        let name = format!("stand-in/killed-{index}-Os");
-        place.write(&name, "");
-        let stopped = "a time limit or something else stopped a program, which says nothing about \
-                       the rules. Nothing was opened, so this can start again";
-        run("start one", &format!("start\n\nCaused by:\n    {stopped}"));
-        remove(&name);
+        let (succeeded, out, errors) = place.start("start one").end();
+        let expected = format!("start: {FAILED}, so no run can have means");
+        assert_eq!((succeeded, &*out, error(&errors)), (false, "", &*expected));
+        assert_eq!(place.log().lines().count(), number + 1);
+        fs::remove_file(place.folder.join(name)).unwrap();
     }
-    place.write("stand-in/with/add_in_one-1-O2", measured::program(20, 5, 1));
-    run(
-        "start one",
-        &format!("every run: {FAILED}. Nothing was opened"),
-    );
 }
 
 #[test]
-fn a_killed_command_leaves_the_file_closed() {
+fn what_fails_before_the_hidden_programs_is_not_in_the_log() {
+    let place = Place::new("before");
+    let run = || {
+        let (succeeded, out, errors) = place.start("start one").end();
+        assert_eq!((succeeded, &*out), (false, ""));
+        assert_eq!(place.log(), "");
+        error(&errors).to_owned()
+    };
+    // The small program is the first one of its list. Its errors are public.
+    place.write("stand-in/with/add_in_one-0-O2", measured::program(20, 5, 1));
+    let small = run();
+    assert!(small.starts_with("- one: small "), "{small}");
+
+    // One visible group is missing, and the error does not say which.
+    let visible = names(&place.groups, false);
+    let (_, rest) = visible.split_once('\n').unwrap();
+    place.write("visible-half.txt", rest);
+    let expected = "one group of each pair is visible, but this is not so for 1 of 6 pairs";
+    assert!(run().ends_with(expected));
+}
+
+#[test]
+fn a_killed_command_leaves_nothing() {
     let place = Place::new("killed");
     place.write("stand-in/hold-measured", "");
     let mut running = place.start("start one");
     let measuring = place.folder.join("stand-in/measuring");
     running.until("measuring", |_| measuring.exists());
+    // Also while it runs, nobody else sees its files.
+    place.has_no_traces();
     running.kill();
     drop(running);
     fs::remove_file(place.folder.join("stand-in/hold-measured")).unwrap();
-    assert!(place.is_locked());
     place.has_no_traces();
-
-    let mut running = place.start("start one");
-    running.until_ready();
-    running.kill();
-    drop(running);
-    assert!(place.is_locked());
-    place.has_no_traces();
-    assert_eq!(place.openings(), "");
+    assert_eq!(place.log().lines().count(), 1);
 
     // Nothing is left that disturbs the next start.
-    let (succeeded, out, _) = place.start("start one").open_and_end();
-    assert_eq!((succeeded, out), (true, title(&place.rows("one", 1))));
-    assert_eq!(place.openings().lines().count(), 1);
-}
-
-#[test]
-fn only_a_closed_file_is_waited_for() {
-    let place = Place::new("closed");
-    let run = || {
-        let (succeeded, out, errors) = place.start("start one").end();
-        assert_eq!((succeeded, &*out), (false, ""));
-        assert_eq!(place.openings(), "");
-        assert!(!place.folder.join("files").exists());
-        error(&errors).to_owned()
-    };
-    // As if it was killed before it could close the file.
-    place.unlock(0o400);
-    let left_open = run();
-    assert!(
-        left_open.contains("has permissions, but should have none"),
-        "{left_open}"
-    );
-    place.unlock(0);
-    let secret = place.secret();
-    let other = place.folder.join("secret/other.txt");
-    fs::rename(&secret, &other).unwrap();
-    symlink(&other, &secret).unwrap();
-    assert!(run().ends_with("is not a file"));
-    fs::remove_file(&secret).unwrap();
-    assert!(run().contains("No such file"));
-}
-
-#[test]
-fn wrong_secret_files_give_fixed_errors() {
-    let place = Place::new("wrong");
-    let run = |expected: &str, openings: usize| {
-        let (succeeded, out, errors) = place.start("start one").open_and_end();
-        assert_eq!((succeeded, &*out, error(&errors)), (false, "", expected));
-        assert_eq!(place.openings().lines().count(), openings);
-    };
-    let hash = fs::read_to_string(place.folder.join("half.sha256")).unwrap();
-    let wrong = match hash.strip_prefix('0') {
-        Some(rest) => format!("1{rest}"),
-        None => format!("0{}", &hash[1..]),
-    };
-    place.write("half.sha256", wrong);
-    run("the secret file does not have the public hash", 1);
-    place.write("half.sha256", hash);
-
-    // The other half is a possible one too, and the hash is right.
-    let visible = names(&place.groups, true);
-    place.write("visible-half.txt", visible);
-    run("the visible half is not the one of the public list", 2);
+    let (succeeded, out, _) = place.start("start one").end();
+    assert_eq!((succeeded, out), (true, table(&place.rows("one", 1))));
+    assert_eq!(place.log().lines().count(), 2);
 }
 
 #[test]
 fn too_few_groups_have_no_mean() {
     let place = Place::with_pairs("few-of-a-kind", 3, 2);
-    let (succeeded, out, _) = place.start("start one").open_and_end();
+    let (succeeded, out, _) = place.start("start one").end();
     let few = "\nInteger and floating-point groups have no rows, because there are too few of one \
                kind.\n";
     let [all, ..] = place.rows("one", 1);
-    assert_eq!((succeeded, out), (true, title(&[all]) + few));
+    assert_eq!((succeeded, out), (true, table(&[all]) + few));
 
     let place = Place::with_pairs("few", 1, 1);
-    let (succeeded, out, errors) = place.start("start one").open_and_end();
+    let (succeeded, out, errors) = place.start("start one").end();
     let expected = "there are too few hidden groups for a mean";
     assert_eq!((succeeded, &*out, error(&errors)), (false, "", expected));
 }
 
 #[test]
-fn needs_two_sets_of_rules() {
+fn needs_once_and_two_sets_of_rules() {
     let parse = Options::parse;
     let options = parse(&[TEST_FOLDER, "x", "start=a", "one=b"]).unwrap();
     assert_eq!(options.test_folder, Some("x".into()));
     let sets = [("start", "a"), ("one", "b")];
     let sets = sets.map(|(name, folder)| (name.into(), folder.into()));
     assert_eq!(options.sets, sets);
-    assert_eq!(parse(&["start=a", "one=b"]).unwrap().test_folder, None);
+    let options = parse(&[ONCE, "start=a", "one=b"]).unwrap();
+    assert_eq!((options.test_folder, options.sets), (None, sets.into()));
     for wrong in [
         &[][..],
-        &["start=a"],
-        &["start=a", "start=b"],
-        &["start=a", "b"],
-        &["start=a", "one two=b"],
-        &["start=a", "one|two=b"],
-        &["start=a", "one=b", TEST_FOLDER, "x"],
+        &["start=a", "one=b"],
+        &[ONCE],
+        &[ONCE, "start=a"],
+        &[ONCE, "start=a", "start=b"],
+        &[ONCE, "start=a", "b"],
+        &[ONCE, "start=a", "one two=b"],
+        &[ONCE, "start=a", "one|two=b"],
+        &[ONCE, TEST_FOLDER, "x", "start=a", "one=b"],
         &[TEST_FOLDER, "start=a", "one=b"],
     ] {
         assert!(parse(wrong).is_err(), "{wrong:?}");

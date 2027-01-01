@@ -26,8 +26,8 @@ pub enum Named {
 ///
 /// A name that nothing has is an error. **There is on purpose no way to get all programs:** a
 /// caller that does not know which ones are visible must not measure any, because half of
-/// the benchmark is hidden. Only `vb hidden-half` names all of them, and it shows nothing about
-/// a single one.
+/// the benchmark is hidden. Only `vb hidden-half` names the hidden ones, and it shows nothing
+/// about a single one.
 pub fn named(names: &[(&str, &str)], target: &Target, tools: &Tools) -> Result<Vec<Named>, String> {
     let mut known: Vec<Known> = vec![];
     for (suite, _) in names {

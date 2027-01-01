@@ -15,7 +15,6 @@ use cli::{
     generate::read_rules,
     mature::Mature,
     rule_files::RuleSource,
-    secret::sha256,
     unseen::Scope,
 };
 use harness::{Compiler, Trials, built_with};
@@ -30,6 +29,7 @@ use programs::{
     },
 };
 use proofs::UNPROVED;
+use sha2::{Digest, Sha256};
 
 use super::{
     optimization::{ROOT, VISIBLE, programs_of, same_llvm, visible_programs},
@@ -164,6 +164,12 @@ pub fn versions(arguments: &[&str]) -> Result<Vec<(String, PathBuf)>, String> {
     Ok(versions)
 }
 
+/// As `sha256sum` gives it.
+pub fn sha256(text: &str) -> String {
+    let hash = Sha256::digest(text);
+    hash.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 /// Makes a folder for one comparison at a time, and gives its full path and the lock, which
 /// ends with the file. Deletes the folders in it with these names.
 pub fn take_folder(folder: &Path, old: &[&str]) -> Result<(PathBuf, File)> {
@@ -236,7 +242,6 @@ pub fn check_library(name: &str, failed: &[(String, String)]) -> Result<()> {
 /// Which rules a version has, and which of them have no valid proof. `note` is what
 /// [`read_rules`] says about them.
 fn about_rules(name: &str, file: &Path, text: &str, note: &str) -> String {
-    // As `sha256sum` gives it.
     let hash = sha256(text);
     let mut about = format!("- {name}: {}, SHA-256 {hash}\n", file.display());
     for line in note.lines().filter(|line| line.starts_with(UNPROVED)) {
@@ -257,7 +262,7 @@ fn commit() -> String {
 }
 
 /// Each program that failed, with the reason in one line.
-fn failures(name: &str, measured: &Measured) -> Vec<String> {
+pub fn failures(name: &str, measured: &Measured) -> Vec<String> {
     let failures = measured.failures().map(|(_, _, failure)| {
         // A compiler can first say which files include the one with the error.
         let mut lines = failure.text.lines();

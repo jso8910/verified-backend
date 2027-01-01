@@ -1,3 +1,0 @@
-# Each time that `vb hidden-half` opened the secret file with the hidden half of the benchmark:
-# the time in UTC, the commit of vb, the ISA, and the SHA-256 of each rule file. The command
-# writes the line, and somebody commits it. docs/testing.md explains it.
