@@ -13,7 +13,9 @@ namespace llvm {
 namespace @ID@ {
 /// For a trial: whether the hidden option has this letter. `r`: LLVM may calculate a
 /// constant again. `c`: some are as cheap as a copy. `f`: addresses in the frame are too.
-/// `l`: LLVM's Localizer runs.
+/// `l`: LLVM's Localizer runs. `k`: it leaves constants that need a load where they are.
+/// `p`: constants of several instructions are one pseudo-instruction until registers are
+/// chosen. `g`: Localizer repeats a symbol for at most two uses.
 bool calculatesAgain(char Way);
 
 /// The most bytes that a jump to any place takes, through a register. The code

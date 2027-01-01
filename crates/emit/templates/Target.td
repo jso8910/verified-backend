@@ -62,6 +62,11 @@ let Defs = [@STACK_POINTER@], Uses = [@STACK_POINTER@], hasSideEffects = true in
 let isReMaterializable = true in
   def P_FRAME_ADDR
     : VBPseudo<0, (outs @REG_BANK_CLASS@:$result), (ins i32imm:$index, i32imm:$offset)>;
+// For a trial: a constant or symbol whose rule has several instructions, which need no
+// other register than the result's.
+let isReMaterializable = true in
+  def P_CONSTANT
+    : VBPseudo<0, (outs @REG_BANK_CLASS@:$result), (ins i32imm:$rule, i32imm:$value)>;
 let mayLoad = true in
   foreach Access = ["8U", "8S", "16U", "16S", "32"] in
     def P_FRAME_LOAD#Access

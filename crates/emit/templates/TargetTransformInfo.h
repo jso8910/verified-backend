@@ -40,6 +40,11 @@ public:
     return TypeSize::getFixed(@ID@::processor::RegisterBits);
   }
 
+  /// For a trial: with 2, Localizer repeats the address of a symbol for at most two uses.
+  unsigned getGISelRematGlobalCost() const override {
+    return @ID@::calculatesAgain('g') ? 2 : BaseT::getGISelRematGlobalCost();
+  }
+
   /// Chooses the loop with the fewest instructions, and only then the one with the
   /// fewest registers. RISC-V's backend has the same order.
   bool isLSRCostLess(const TargetTransformInfo::LSRCost &A,

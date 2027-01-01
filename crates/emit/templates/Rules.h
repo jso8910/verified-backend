@@ -357,6 +357,9 @@ public:
   /// does not say which rule it is.
   static bool reaches(unsigned Opcode, int64_t Distance);
 
+  /// Whether the best rule for this constant or symbol loads it from a word near the code.
+  bool isLoaded(Node N);
+
   /// The size of a rule's pseudo-instruction, or 0 for something else.
   static unsigned bytes(const MachineInstr &MI);
 

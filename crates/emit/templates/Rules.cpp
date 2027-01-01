@@ -1,5 +1,6 @@
 #include "Rules.h"
 #include "ABI.h"
+#include "InstrInfo.h"
 #include "MCTargetDesc/Forms.h"
 #include "MCTargetDesc/InternalError.h"
 #include "RegisterInfo.h"
@@ -667,6 +668,63 @@ bool RuleSelector::isCheapConstant(unsigned Opcode) {
     return Found;
   }();
   return Cheap.contains(Opcode);
+}
+
+static bool loadsWord(const RuleStep &Step) {
+  return any_of(Step.Operands, [](const StepOperand &S) {
+    return S.Kind == StepOperand::PoolNumber ||
+           S.Kind == StepOperand::PoolSymbol;
+  });
+}
+
+bool RuleSelector::isLoaded(Node N) {
+  for (uint16_t Index : RulesByOperation[unsigned(RuleOp::Value)]) {
+    const Rule &R = Rules[Index];
+    if (!R.IsRewrite &&
+        firstMatch(R, rootOf(N), [](Match &) { return std::optional(true); }))
+      return any_of(R.Steps, loadsWord);
+  }
+  return false;
+}
+
+/// For a trial: whether the instructions of a rule can stay one P_CONSTANT until
+/// registers are chosen. Each calculates a value only from the one before and from what
+/// never changes, so the result's register has room for all of them.
+static bool canBeOneConstant(const Rule &R, const TargetInstrInfo &TII) {
+  if (R.IsRewrite || R.PseudoOpcode || R.Into || R.Steps.size() < 2 ||
+      R.Pattern[0].Op != RuleOp::Value || R.NumPatternRegisters ||
+      R.NumConstants + R.NumSymbols != 1 || R.NumLabels || !R.Changes.empty())
+    return false;
+  unsigned Before = NoSlot;
+  for (const RuleStep &Step : R.Steps) {
+    const Form &F = forms()[Step.Form];
+    const MCInstrDesc &Desc = TII.get(F.Opcode);
+    if (!Desc.isRematerializable())
+      return false;
+    unsigned After = NoSlot;
+    for (auto [Operand, S] : zip_equal(F.Operands, Step.Operands)) {
+      if (S.Kind != StepOperand::Register)
+        continue;
+      if (S.Input.Index != NoSlot && !S.Input.IsFixed && S.Input.Index != Before)
+        return false;
+      if (S.Output.Index != NoSlot) {
+        if (S.Output.IsFixed || After != NoSlot)
+          return false;
+        After = S.Output.Index;
+      }
+      // LLVM may choose any register of the class of P_CONSTANT.
+      for (int I : {int(Operand.Result), int(Operand.Input)})
+        if (I >= 0 && !(I == Operand.Input && S.Input.IsFixed) &&
+            !TII.getRegClass(Desc, I)->hasSubClassEq(&GPRRegClass))
+          return false;
+    }
+    if (After == NoSlot)
+      return false;
+    Before = After;
+  }
+  // The same register for all must not break what the proof assumes.
+  SmallVector<Register, 8> Slots(R.NumSlots, Register::index2VirtReg(0));
+  return Before == R.ResultSlot && keepsApart(R, Slots);
 }
 
 const TestConditions &llvm::@ID@::testConditions() { return Conditions; }
@@ -2278,14 +2336,25 @@ bool RuleSelector::fillSlots(const Rule &R, const Match &M,
 
 void RuleSelector::emit(const Rule &R, const Match &M,
                         ArrayRef<Register> Slots) {
+  const TargetInstrInfo &TII =
+      *MBB.getParent()->getSubtarget().getInstrInfo();
+  if (calculatesAgain('p') && MBB.getParent()->getRegInfo().isSSA() &&
+      canBeOneConstant(R, TII)) {
+    SmallVector<MachineOperand, 8> Operands = {
+        MachineOperand::CreateReg(Slots[R.ResultSlot], /*isDef=*/true),
+        MachineOperand::CreateImm(&R - Rules.begin()),
+        R.NumSymbols ? *M.Symbols[0]->Target
+                     : MachineOperand::CreateImm(M.Constants[0])};
+    insert(TII.get(P_CONSTANT), Operands, {}, {});
+    return;
+  }
   if (!R.PseudoOpcode) {
     for (const RuleStep &Step : R.Steps)
       emitStep(Step, Slots, M);
     return;
   }
 
-  const MCInstrDesc &Desc =
-      MBB.getParent()->getSubtarget().getInstrInfo()->get(R.PseudoOpcode);
+  const MCInstrDesc &Desc = TII.get(R.PseudoOpcode);
   SmallVector<MachineOperand, 8> Operands(Desc.getNumOperands(),
                                           MachineOperand::CreateImm(0));
   for (auto [Operand, Reg] : zip_equal(R.PseudoOperands, Slots))
@@ -2346,12 +2415,8 @@ void RuleSelector::emitStep(const RuleStep &Step, ArrayRef<Register> Slots,
   // loads besides what the pattern loads. An instruction that can load such a word
   // has no other access, so it gets no memory operand: then LLVM assumes that it
   // may access anything.
-  bool LoadsWord = any_of(Step.Operands, [](const StepOperand &S) {
-    return S.Kind == StepOperand::PoolNumber ||
-           S.Kind == StepOperand::PoolSymbol;
-  });
   insert(Desc, Operands,
-         LoadsWord ? ArrayRef<MachineMemOperand *>() : ArrayRef(M.Memory),
+         loadsWord(Step) ? ArrayRef<MachineMemOperand *>() : ArrayRef(M.Memory),
          Step.Unread);
 }
 
@@ -2424,7 +2489,9 @@ static const Rule *ruleOf(unsigned Opcode, ArrayRef<MachineOperand> Operands) {
   if (Number == Operands.end() || uint64_t(Number->getImm()) >= Rules.size())
     return nullptr;
   const Rule &R = Rules[Number->getImm()];
-  return R.PseudoOpcode && R.PseudoOpcode == Opcode ? &R : nullptr;
+  return Opcode == P_CONSTANT || (R.PseudoOpcode && R.PseudoOpcode == Opcode)
+             ? &R
+             : nullptr;
 }
 
 static const Rule *ruleOf(const MachineInstr &MI) {
@@ -2434,7 +2501,12 @@ static const Rule *ruleOf(const MachineInstr &MI) {
 
 unsigned RuleSelector::bytes(const MachineInstr &MI) {
   const Rule *R = ruleOf(MI);
-  return R ? R->PseudoBytes : 0;
+  if (!R || MI.getOpcode() != P_CONSTANT)
+    return R ? R->PseudoBytes : 0;
+  unsigned Bytes = 0;
+  for (const RuleStep &Step : R->Steps)
+    Bytes += forms()[Step.Form].Size;
+  return Bytes;
 }
 
 void RuleSelector::markUnread(MachineInstr &Branch) {
@@ -2535,6 +2607,8 @@ bool RuleSelector::expand(MachineInstr &MI) {
     return false;
   RuleSelector Selector(*MI.getParent(), MI, MI.getDebugLoc());
   SmallVector<Register, 8> Slots;
+  if (MI.getOpcode() == P_CONSTANT)
+    Slots.assign(R->NumSlots, MI.getOperand(0).getReg());
   for (uint8_t Operand : R->PseudoOperands)
     Slots.push_back(MI.getOperand(Operand).getReg());
   Match M(*R);

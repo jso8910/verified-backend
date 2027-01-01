@@ -58,6 +58,10 @@ public:
            !RuleSelector::covers(RuleOp::Mulhu);
   }
 
+  /// For a trial: LLVM's Localizer asks this.
+  bool shouldLocalize(const MachineInstr &MI,
+                      const TargetTransformInfo *TTI) const override;
+
   /// Replaces P_SELECT, which needs new blocks, so the selector cannot do it.
   MachineBasicBlock *
   EmitInstrWithCustomInserter(MachineInstr &MI,

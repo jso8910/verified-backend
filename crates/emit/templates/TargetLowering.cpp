@@ -1,4 +1,5 @@
 #include "TargetLowering.h"
+#include "InstrInfo.h"
 #include "MCTargetDesc/InternalError.h"
 #include "Rules.h"
 #include "llvm/CodeGen/MachineBasicBlock.h"
@@ -10,6 +11,28 @@
 
 using namespace llvm;
 using namespace llvm::@ID@;
+
+bool @ID@TargetLowering::shouldLocalize(const MachineInstr &MI,
+                                        const TargetTransformInfo *TTI) const {
+  if (calculatesAgain('k')) {
+    // The selector only reads.
+    RuleSelector Selector(*const_cast<MachineBasicBlock *>(MI.getParent()),
+                          const_cast<MachineInstr &>(MI), MI.getDebugLoc());
+    if (MI.getOpcode() == TargetOpcode::G_GLOBAL_VALUE &&
+        Selector.isLoaded(Selector.target(MI.getOperand(1))))
+      return false;
+    if (MI.getOpcode() == TargetOpcode::G_CONSTANT) {
+      // A wide one becomes several words.
+      const APInt &Number = MI.getOperand(1).getCImm()->getValue();
+      for (unsigned Bit = 0; Bit < Number.getBitWidth(); Bit += 32) {
+        APInt Word = Number.ashr(Bit).sextOrTrunc(32);
+        if (Selector.isLoaded(Selector.constant(Word.getSExtValue())))
+          return false;
+      }
+    }
+  }
+  return TargetLowering::shouldLocalize(MI, TTI);
+}
 
 bool @ID@TargetLowering::isLegalAddressingMode(const DataLayout &DL,
                                                const AddrMode &AM, Type *Ty,
