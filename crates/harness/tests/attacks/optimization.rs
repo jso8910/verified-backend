@@ -1220,6 +1220,7 @@ fn a_hidden_program_is_a_name_like_any_other() {
                 "operation": "+",
                 "operands": ["register"],
                 "changes": ["ra"],
+                "after": "ADD",
             }),
         ),
         ("a", "check", json!({ "rules": ADD_SUB })),
@@ -1266,6 +1267,7 @@ fn a_hidden_program_is_a_name_like_any_other() {
                 "operation": "+",
                 "operands": ["register"],
                 "changes": ["ra"],
+                "after": "ADD",
             }),
         ),
         (

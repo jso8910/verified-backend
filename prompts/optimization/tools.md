@@ -1,4 +1,4 @@
-What an agent of the optimization harness gets to know about its tools and their arguments. `crates/harness/src/tools/optimization.rs` takes the text below each heading. This text and the headings are not sent. The tools that both harnesses have are described in `crates/harness/src/tools.rs`.
+What an agent of the optimization harness gets to know about its tools and their arguments. `crates/harness/src/tools/optimization.rs` takes the text below each heading. This text and the headings are not sent. The tools that both harnesses have are described in `crates/harness/src/tools.rs`, and `find_instructions` in `prompts/shared/find-instructions.md`.
 
 ### work_list
 

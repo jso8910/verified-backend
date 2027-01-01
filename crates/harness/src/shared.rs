@@ -94,8 +94,9 @@ pub struct Settings {
     /// How long the earlier submissions can be that `work_list` shows for an entry, and
     /// the new versions of rules that a refusal shows.
     pub shown_characters: usize,
-    /// How long the list of accepted rules can be that `list_rules` shows. With thousands of
-    /// rules, a longer one fills half of a conversation with Haiku. The number is a guess.
+    /// How long the rules can be that one answer of `list_rules` shows, and the instructions of
+    /// one of `find_instructions`. On ARM, longer ones filled the conversations of agents. The
+    /// number is a guess.
     pub listed_characters: usize,
     /// How long the list of rules can be that an agent gets because the ones before it have
     /// only checked them (Q500), as it is shown. The number is a guess.
@@ -129,7 +130,7 @@ impl Settings {
             full_matches: 20,
             call_bytes: 128 << 10,
             shown_characters: 100_000,
-            listed_characters: 30_000,
+            listed_characters: 10_000,
             checked_characters: 10_000,
             submission_bytes: 64 << 10,
             submission_rules: 50,
@@ -1016,7 +1017,12 @@ impl<'m, H: Harness<'m>> Shared<'m, H> {
         wanted: &FindInstructionsArguments,
         instructions: &[Instruction],
     ) -> Result<Answer, String> {
-        let most = self.settings.full_matches;
+        let Settings {
+            full_matches,
+            listed_characters,
+            ..
+        } = self.settings;
+        let most = (full_matches, listed_characters);
         let found = self.catalog.find(wanted, instructions, most)?;
         Ok(Answer::Instructions(found))
     }
@@ -1508,6 +1514,26 @@ pub(crate) fn fitting_by<T>(
         is_in
     });
     fits.map(|(one, _)| one).collect()
+}
+
+/// The first part of a list whose next part an agent can ask for. It has at least one, if there
+/// is one: one that is too long fills a whole answer, because nobody would ever see it otherwise.
+pub(crate) fn first_part<T: Serialize>(all: impl Iterator<Item = T>, most: usize) -> Vec<T> {
+    // With 0, everything would fit.
+    let most = most.max(1);
+    fitting_by(all, most, &mut 0, |one| shown_length(one).min(most))
+}
+
+/// How many of a list an agent has seen, if it goes on `after` the one with this name. An error
+/// has the name, if the list does not have it.
+pub(crate) fn seen<'a>(
+    after: Option<&'a str>,
+    mut names: impl Iterator<Item = &'a str>,
+) -> Result<usize, &'a str> {
+    after.map_or(Ok(0), |after| {
+        let last = names.position(|name| name == after);
+        last.map(|last| last + 1).ok_or(after)
+    })
 }
 
 /// How many characters an agent gets for this.

@@ -1,5 +1,5 @@
 //! Finds instructions, and shows what they do.
-use std::{collections::BTreeSet, sync::OnceLock};
+use std::{collections::BTreeSet, fmt::Display, sync::OnceLock};
 
 use isa_spec::syntax::OperandKind;
 use model::{
@@ -13,6 +13,8 @@ use rules::{
 
 use crate::{
     costs::Costs,
+    shared::{first_part, seen, shown_length},
+    texts::{fill_known, find_instructions as text},
     tools::{FindInstructionsArguments, FoundInstructions, InstructionDetails, OperandType},
 };
 
@@ -48,13 +50,15 @@ impl<'m> Catalog<'m> {
         })
     }
 
-    /// The instructions that fit, the first `most` of them with everything about them.
-    /// `notes` are the ones of the work list.
+    /// The instructions that fit, the first ones with everything about them: at most `count`,
+    /// and with at most this many characters, but at least one. The names of all count first,
+    /// because nobody can ask for an instruction without its name. `notes` are the ones of the
+    /// work list.
     pub fn find(
         &self,
         wanted: &FindInstructionsArguments,
         notes: &[Instruction],
-        most: usize,
+        (count, characters): (usize, usize),
     ) -> Result<FoundInstructions, String> {
         let meanings = self.meanings();
         let operation = wanted.operation.as_deref();
@@ -116,7 +120,21 @@ impl<'m> Catalog<'m> {
             let is_unusable = notes.any(|note| note.name == *name && !note.is_usable);
             (name.to_uppercase() != part, is_unusable)
         });
-        let others = found.split_off(most.min(found.len()));
+        let fits_any = !found.is_empty();
+        let names = found.iter().map(|form| &**self.name(*form));
+        let seen = seen(wanted.after.as_deref(), names)
+            .map_err(|name| fill_known(text("no instruction to go on"), &[("name", &name)]))?;
+        found.drain(..seen);
+        let mut others: Vec<_> = found.iter().map(|form| self.name(*form).clone()).collect();
+        let left = characters.saturating_sub(shown_length(&others));
+        let instructions = first_part(found.into_iter().take(count).map(details), left);
+        others.drain(..instructions.len());
+        let last = instructions.last().filter(|_| !others.is_empty());
+        let note = last.map(|last| {
+            let values: [(&str, &dyn Display); 2] =
+                [("count", &others.len()), ("name", &last.name)];
+            fill_known(text("more instructions"), &values)
+        });
         let other_words = operation.zip(words.as_ref());
         let other_words = other_words.filter(|(name, words)| !words.contains(name));
         Ok(FoundInstructions {
@@ -128,15 +146,13 @@ impl<'m> Catalog<'m> {
                     words.join(" or ")
                 )
             }),
-            notation: match found.is_empty() {
-                true => NOTHING,
-                false => NOTATION,
+            notation: match fits_any {
+                true => NOTATION,
+                false => NOTHING,
             },
-            instructions: found.into_iter().map(details).collect(),
-            others: others
-                .into_iter()
-                .map(|other| self.name(other).clone())
-                .collect(),
+            instructions,
+            others,
+            note,
         })
     }
 

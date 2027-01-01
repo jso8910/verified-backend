@@ -1979,6 +1979,7 @@ Two limits against long and many questions to the orchestrator (Q421 and Q425, 3
   - **A question that alone is longer than that is refused,** and the answer says so. The agent can split its submission (chosen by Claude, 31 December 2026).
   - **`list_rules` gets an argument for the next part of the list, and its note names it** (Q561, option b, 31 December 2026, passed on by vb-advisor). The argument is `after`, with the name of the last rule that was shown (name and texts chosen by Claude, same day): a new version of a rule keeps the place of the old one, so numbers would not work. An answer always has at least one rule, even one that is too long alone. Its note recommends a narrower pattern first. Built (#150).
   - **`list_rules` shows at most 30,000 characters,** and its note then first asks for a `pattern`, and says how to see the next ones (chosen by Claude, 31 December 2026, recommended by the reviewer too). With 100,000, the list filled the conversations of eight agents in [the first real run](harnesses.md#the-first-real-run-rv32im).
+  - **`find_instructions` has the same limit, and it is 10,000 characters for both now.** All names count first and are never cut, `after` shows the next meanings, and its new texts are in `prompts/shared/find-instructions.md` (chosen by Claude, 31 December 2026).
   - At the limit of open questions, a question is refused with the sentence of Q468 if no orchestrator works any more (chosen by Claude, 31 December 2026).
 
 ## Test programs

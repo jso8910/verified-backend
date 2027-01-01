@@ -1,9 +1,10 @@
-//! The texts for LLMs of the optimization harness. They are in `prompts/optimization/`, each
-//! below a heading.
+//! Texts for LLMs that are each below a heading: those of the optimization harness in
+//! `prompts/optimization/`, and those of `find_instructions`, which both harnesses have.
 use std::fmt::Display;
 
 const TOOLS: &str = include_str!("../../../prompts/optimization/tools.md");
 const ANSWERS: &str = include_str!("../../../prompts/optimization/answers.md");
+const FIND_INSTRUCTIONS: &str = include_str!("../../../prompts/shared/find-instructions.md");
 
 /// The description of a tool or of an argument.
 pub fn tool(name: &str) -> &'static str {
@@ -14,9 +15,19 @@ pub fn answer(name: &str) -> &'static str {
     below(ANSWERS, name)
 }
 
-/// The same with a value for each name.
+/// The description, arguments and answers of `find_instructions`.
+pub fn find_instructions(name: &str) -> &'static str {
+    below(FIND_INSTRUCTIONS, name)
+}
+
+/// An answer with a value for each name.
 pub fn fill(name: &str, values: &[(&str, &dyn Display)]) -> String {
-    fill_in(answer(name), values).unwrap_or_else(|error| panic!("`{name}`: {error}"))
+    fill_known(answer(name), values)
+}
+
+/// The same for a text of ours, where a name without a value is a mistake in the tool.
+pub fn fill_known(template: &str, values: &[(&str, &dyn Display)]) -> String {
+    fill_in(template, values).unwrap_or_else(|error| panic!("`{template}`: {error}"))
 }
 
 fn below(file: &'static str, name: &str) -> &'static str {
