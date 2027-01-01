@@ -6,11 +6,7 @@
 //! - The runner puts no results of programs in it.
 //! - A text from the log that names an unseen ISA, or any program of the benchmark, is
 //!   withheld. Nobody may know which programs are hidden, so all count.
-use std::{
-    env,
-    io::{self, ErrorKind},
-    path::Path,
-};
+use std::{env, path::Path};
 
 use anyhow::{Error, Result, bail};
 use harness::{
@@ -22,6 +18,7 @@ use runner::breakdown::{self, Options, Origins};
 
 use crate::{
     benchmark::names_program,
+    rule_files::read_if_there,
     unseen::{Scope, is_protected, names_unseen, require_public_text},
     with_model,
 };
@@ -117,18 +114,7 @@ fn problem(is_contradicted: bool, origins: &Origins) -> Option<String> {
              result does not count as final until they are"
                 .into(),
         ),
-        Origins::NothingWritten | Origins::Same => None,
-    }
-}
-
-/// `None` if there is no such file.
-fn read_if_there(scope: &Scope, file: &Path) -> Result<Option<String>> {
-    match scope.read(file) {
-        Ok(text) => Ok(Some(text)),
-        Err(error) => match error.downcast_ref::<io::Error>().map(io::Error::kind) {
-            Some(ErrorKind::NotFound) => Ok(None),
-            _ => Err(error),
-        },
+        Origins::NothingWritten | Origins::Optimization | Origins::Same => None,
     }
 }
 

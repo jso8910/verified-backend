@@ -423,6 +423,7 @@ fn with_files(folder: &Path, rules: &Path) -> (String, String) {
 }
 
 const DOES_NOT_COUNT: &str = "the result of this run does not count: its files do not match";
+const COMPARED: &str = "The origins were compared with the log.";
 const NOT_CHECKED: &str = "**The origins of its rules were not checked,**";
 
 /// Q220. `swarm/breakdown.rs` of the runner has the kinds of differences.
@@ -446,6 +447,7 @@ fn a_run_whose_files_do_not_match_its_log_does_not_count() {
         let (text, error) = with_files(&folder, &rules);
         assert!(!error.contains("Error"), "{error}");
         assert!(!text.contains("does not count"), "{text}");
+        assert!(text.contains(COMPARED), "{text}");
 
         let path = rules.join("toymin/run/toymin.proofs");
         let written = fs::read_to_string(&path).unwrap();
@@ -455,6 +457,7 @@ fn a_run_whose_files_do_not_match_its_log_does_not_count() {
         let (text, error) = with_files(&folder, &rules);
         assert!(error.contains(DOES_NOT_COUNT), "{error}");
         assert!(text.contains("**The result of this run does not count,**"));
+        assert!(!text.contains(COMPARED), "{text}");
         assert_eq!(text.contains("says `hand-written`"), is_shown, "{text}");
         assert_eq!(text.contains("- (withheld)"), !is_shown, "{text}");
         assert_eq!(format!("{text}{error}").contains(rule), is_shown);
@@ -462,12 +465,17 @@ fn a_run_whose_files_do_not_match_its_log_does_not_count() {
         assert!(text.contains("\n## "), "{text}");
 
         // Q567: also without one of the files.
-        fs::remove_file(&path).unwrap();
-        let (text, error) = with_files(&folder, &rules);
-        assert!(error.contains("does not count as final"), "{error}");
-        assert!(text.contains(NOT_CHECKED) && text.contains("is not there"));
-        assert!(text.contains("does not count as final"), "{text}");
-        assert!(text.contains("\n## "), "{text}");
+        fs::write(&path, written).unwrap();
+        for missing in [path.with_extension("rules"), path] {
+            let whole = fs::read_to_string(&missing).unwrap();
+            fs::remove_file(&missing).unwrap();
+            let (text, error) = with_files(&folder, &rules);
+            assert!(error.contains("does not count as final"), "{error}");
+            assert!(text.contains(NOT_CHECKED) && text.contains("is not there"));
+            assert!(text.contains("does not count as final"), "{text}");
+            assert!(text.contains("\n## "), "{text}");
+            fs::write(&missing, whole).unwrap();
+        }
     }
 }
 
@@ -480,4 +488,34 @@ fn a_run_that_has_written_no_files_says_so() {
     assert!(text.contains(NOT_CHECKED), "{text}");
     assert!(text.contains("has written no files yet"), "{text}");
     assert!(text.contains("does not count as final"), "{text}");
+}
+
+/// Q567: it cannot be compared yet, and the breakdown says so at the top.
+#[test]
+fn an_optimization_says_that_its_origins_were_not_checked() {
+    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("breakdown-optimization");
+    let _ = fs::remove_dir_all(&folder);
+    fs::create_dir_all(folder.join("run")).unwrap();
+    let start = json!({
+        "isa": "toymin", "run": "first", "proof_seconds": 60.0, "question_seconds": 60.0,
+        "prover": search::Versions::current(), "versions": {}, "has_areas": true, "rules": [], "not_checked": [],
+        "proofs": [], "stack_pointer": [],
+    });
+    let events = [json!({ "optimizes": start }), json!("finished")];
+    let lines = events.iter().enumerate().map(|(number, event)| {
+        format!(
+            "{}\n",
+            json!({ "number": number, "milliseconds": 0, "event": event })
+        )
+    });
+    let lines: Vec<_> = lines.collect();
+    for length in 1..=lines.len() {
+        fs::write(folder.join("run/log.jsonl"), lines[..length].concat()).unwrap();
+        let (text, error) = with_files(&folder, &folder.join("rules"));
+        assert!(!error.contains("Error"), "{error}");
+        assert!(text.contains(NOT_CHECKED), "{text}");
+        assert!(text.contains("an optimization writes no rule files yet"));
+        assert!(text.contains("does not count as final"), "{text}");
+        assert!(!text.contains(COMPARED), "{text}");
+    }
 }

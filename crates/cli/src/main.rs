@@ -26,7 +26,8 @@
 //! only the search, without an LLM. It ends the run, and prints and saves its report. If the
 //! search finds very many rules for larger patterns, the run waits until `--larger-rules`
 //! says what to do with them.
-//! `vb breakdown <run> [--hand-written <file>]` prints what a run did, from its log.
+//! `vb breakdown <run> [--hand-written <file>] [--rules <folder>]` prints what a run did, from
+//! its log. Fails if the files of the run in this folder, or in `rules`, do not match the log.
 //! `vb generate <directory> [--rules <directory>] <isa>...` writes LLVM targets. Only
 //! with rules can they compile programs. Each rule must have a valid proof beside the
 //! rule file, and come from a run. `--allow-hand-written` and `--allow-unproved` are for

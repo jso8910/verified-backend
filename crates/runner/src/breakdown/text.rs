@@ -144,7 +144,7 @@ impl<'a> Text<'a> {
         if let Origins::Mismatch(found) = self.options.origins {
             self.say(
                 "**The result of this run does not count,** because its files do not match \
-                     its log:\n",
+                 its log:\n",
             );
             for what in found {
                 // It has names of rules.
@@ -161,6 +161,9 @@ impl<'a> Text<'a> {
                 "**The origins of its rules were not checked,** because {why}. The result of this \
                  run does not count as final until they are.\n"
             ));
+        }
+        if *self.options.origins == Origins::Same {
+            self.say("The origins were compared with the log.\n");
         }
         for (line, program) in &self.run.wrong_measured {
             self.say(&format!(

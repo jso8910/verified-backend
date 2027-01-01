@@ -1015,6 +1015,19 @@ fn the_files_of_a_run_must_have_the_origins_of_its_log() {
         &["the file with the proofs cannot be read"],
     );
 
+    // The entry is about another rule with this name.
+    let line = proofs
+        .lines()
+        .find(|line| line.starts_with("add "))
+        .unwrap();
+    let hash = line.split(' ').nth(1).unwrap();
+    let other = proofs.replace(hash, &"0".repeat(64));
+    mismatch(
+        &rules,
+        &other,
+        &["does not have exactly these rules: `add`"],
+    );
+
     // An incomplete line at the end changes nothing.
     let cut = format!("{log}{{\"number\":");
     assert_eq!(compare(&cut, RUN, &rules, &proofs), Origins::Same);
@@ -1060,7 +1073,7 @@ fn a_run_that_was_killed_is_compared_with_the_log_up_to_its_files() {
     let run = harness::Run::start(model, &test.folder, RUN, test.harness.clone()).unwrap();
     run.assign("a", &["`add`".into(), "`sub`".into()]).unwrap();
     let submit = |name: &str, instruction: &str| {
-        let rule = format!("select {name}\n  ({name} $a $b)\n  {instruction} rd=$dst ra=$a rb=$b");
+        let rule = binary_rule(name, instruction);
         run.call_json("a", "submit_rule", &json!({ "rules": rule }))
             .unwrap();
     };
@@ -1078,4 +1091,60 @@ fn a_run_that_was_killed_is_compared_with_the_log_up_to_its_files() {
     assert_eq!(compare(&proofs), Origins::Same);
     let wrong = proofs.replace(" llm:", " search:");
     assert!(matches!(compare(&wrong), Origins::Mismatch(_)));
+}
+
+#[test]
+fn a_run_is_compared_with_its_last_files_and_also_without_a_line_about_them() {
+    let test = Test::new("breakdown_origins_twice", 1);
+    let model = model("toymin");
+    let run = harness::Run::start(model, &test.folder, RUN, test.harness.clone()).unwrap();
+    run.assign("a", &["`add`", "`sub`", "`and`"].map(String::from))
+        .unwrap();
+    let submit = |name: &str, instruction: &str| {
+        let rule = binary_rule(name, instruction);
+        run.call_json("a", "submit_rule", &json!({ "rules": rule }))
+            .unwrap();
+    };
+    let all = test.folder.join("rules");
+    let files = harness::files_of(&all, "toymin", RUN);
+    let read = || {
+        ["rules", "proofs"].map(|end| {
+            let file = files.join(format!("toymin.{end}"));
+            fs::read_to_string(file).unwrap()
+        })
+    };
+    let compare = |log: &str, files: Option<&[String; 2]>| {
+        let lines = parse(log.as_bytes()).unwrap();
+        let files = files.map(|[rules, proofs]| (&**rules, &**proofs));
+        origins(model, RUN, &lines, files).unwrap()
+    };
+    let is_mismatch = |found| assert!(matches!(found, Origins::Mismatch(_)), "{found:?}");
+    submit("add", "ADD");
+    run.write_unfinished(&all, &versions(model)).unwrap();
+    let first = read();
+    submit("sub", "SUB");
+    run.write_unfinished(&all, &versions(model)).unwrap();
+    let second = read();
+    submit("and", "AND");
+    assert_eq!(compare(&test.log(), Some(&second)), Origins::Same);
+    is_mismatch(compare(&test.log(), Some(&first)));
+    run.finish(&all, &versions(model)).unwrap();
+    let last = read();
+    assert_eq!(compare(&test.log(), Some(&last)), Origins::Same);
+    is_mismatch(compare(&test.log(), Some(&second)));
+
+    // Older finished runs have no line about their files.
+    let old = edited(&test.log(), |line| {
+        if line["event"].get("writing").is_some() {
+            line["event"] = json!("ending");
+        }
+    });
+    assert!(!old.contains("\"writing\""));
+    assert_eq!(compare(&old, None), Origins::NoFiles);
+    assert_eq!(compare(&old, Some(&last)), Origins::Same);
+    is_mismatch(compare(&old, Some(&second)));
+}
+
+fn binary_rule(name: &str, instruction: &str) -> String {
+    format!("select {name}\n  ({name} $a $b)\n  {instruction} rd=$dst ra=$a rb=$b")
 }

@@ -44,7 +44,6 @@ pub struct Options<'a> {
 /// Whether the files of a run say the same as its log about where its rules come from.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Origins {
-    /// Also for an optimization, which writes no such files yet.
     Same,
     /// The differences. The result of the run does not count (Q220).
     Mismatch(Vec<String>),
@@ -52,6 +51,8 @@ pub enum Origins {
     NoFiles,
     /// The run has not finished and has written no files, so there is nothing to compare.
     NothingWritten,
+    /// An optimization writes no rule files yet, so there is nothing to compare.
+    Optimization,
 }
 
 impl Origins {
@@ -63,6 +64,7 @@ impl Origins {
             Self::NoFiles => {
                 Some("the rule file of the run or its file with the proofs is not there")
             }
+            Self::Optimization => Some("an optimization writes no rule files yet"),
             Self::NothingWritten => Some("the run has not finished and has written no files yet"),
         }
     }
@@ -80,7 +82,7 @@ pub fn origins(
 ) -> Result<Origins, String> {
     let events = || lines.iter().map(|line| &line.event);
     if matches!(events().next(), Some(Event::Optimizes(_))) {
-        return Ok(Origins::Same);
+        return Ok(Origins::Optimization);
     }
     // A run that is stopped writes its files too. What it changed later is not in them.
     let is_writing = |line: &Line| matches!(line.event, Event::Writing { .. });
