@@ -6,7 +6,7 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-The next question is Q572.
+The next question is Q573.
 
 **Q571: may one half sentence that the designer has not seen stay in an explanation for agents?** Nothing waits for this any more: both ordered runs use it, because [what Claude may do while the designer cannot be reached](decisions.md#small-details-that-the-coordinator-may-settle) (Q550 a, points 2 and 3) covers it. The designer decides afterwards. If they decide otherwise, the results of the runs say so.
 
@@ -16,3 +16,10 @@ The next question is Q572.
 - The prompts themselves are word for word the approved ones.
 - a) (recommended) It stays.
 - b) Another wording, or only for ISAs that need it. The results of the runs then say which text the agents had.
+
+**Q572: what happens to the finished run if the prover contradicts itself about the new rule that replaces a refused one?** Nothing waits for this. It is about the start that [searches again for one rule](decisions.md#starting-and-continuing-an-optimization) (Q569), found in its review.
+
+- It can happen in two cases: today's prover refutes the new rule right after the search has proved it (read in the code, not tried), or the log of the run has an old "wrong" about exactly this rule (tried by the reviewer). On Lanai, neither is expected: the log of `stage4-lanai` does not have this rule, and the start on a copy worked.
+- a) (recommended) As it is now: the log of the run gets the contradiction, and nobody can start from this run any more. This is the strictest option, and nothing is hidden. But the run never had this rule.
+- b) The start only stops with an error, and the run stays usable. Then the contradiction is stored nowhere.
+- c) The log of the new optimization gets it, and the run stays usable. This needs a log of an optimization that never started, which does not exist yet.
