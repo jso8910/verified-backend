@@ -168,7 +168,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-- [Q578 and Q579](questions.md): **the second run on ARM waits for Q578,** and the run on Lanai for both. One check in the run on ARM has calculated since 2:03 on 1 January.
+- [Q578 to Q580](questions.md): **the second run on ARM waits for Q578 and Q580,** and the run on Lanai for all three. One check in the run on ARM has calculated since 2:03 on 1 January.
 - [Q571](questions.md): one half sentence in an explanation for agents. Nothing waits for it.
 - [Q572](questions.md): a contradiction about the rule that replaces a refused one. Nothing waits for it.
 - [Q573 to Q577](questions.md): how an optimization writes its final rules. The building of this part waits for them, and no run does.

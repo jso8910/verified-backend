@@ -6,7 +6,7 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-The next question is Q580.
+The next question is Q581.
 
 **Q578: may the second run on ARM continue after a correction in `crates/rules`? The run waits for this, since 1 January 2027, 2:03, and so does the run on Lanai.** One check has calculated since then, and everything else in the run waits for it.
 
@@ -23,6 +23,14 @@ The next question is Q580.
 - a) (recommended) Yes, 10 minutes, as a setting. Then the submission is refused, and its agent hears that the check took too long and that fewer rules, or fewer different conditions on constants, can help. Nothing is accepted without a complete check. The 10 minutes are a guess: the longest wait for an answer in this run was 9 minutes, except for this case. On a busy computer, a right submission could be refused.
 - b) A limit for the number of questions to the solver. It does not depend on how busy the computer is, but nobody knows a good number yet.
 - c) No limit, only the faster calculation.
+
+**Q580: may the work list skip a question to the solver whose answer already follows from an earlier one?** The correction for the run on ARM (Q578) waits for this before it is merged.
+
+- The cause of the slow check, measured by its author for the entry "`add` at any distance from `sp`" without the 16 rules: 81 of 89 seconds are in the solver, for 152 questions. 141 of them ask about a condition that is already decided for the same constants. They come again because the list asks with more conditions the second time, so the whole question is another one, and [the kept answers](decisions.md#the-search-inside-a-run) (Q268) do not help.
+- The correction remembers what is decided for a group of constants. If the group gets smaller, that still holds. By logic, the answer is the one that the solver would give.
+- The one difference: today, such a repeated question can run out of time, and then the list has no answer and the rules are refused. That would not happen any more. So in rare cases, rules are accepted that are refused today, although nothing about them is unknown.
+- a) (recommended) Yes. A test asks the solver anyway and compares, for the hand-written rules of all public ISAs and for random rules. The review is strict.
+- b) No. Then the check stays slow, and only a limit (Q579) protects a run.
 
 **Q571: may one half sentence that the designer has not seen stay in an explanation for agents?** Nothing waits for this any more: both ordered runs use it, because [what Claude may do while the designer cannot be reached](decisions.md#small-details-that-the-coordinator-may-settle) (Q550 a, points 2 and 3) covers it. The designer decides afterwards. If they decide otherwise, the results of the runs say so.
 
