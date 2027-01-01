@@ -1691,8 +1691,10 @@ mod tests {
         let name = array.split([' ', '[']).nth(2).unwrap();
         let steps = text.lines().find(|line| line.contains("RuleStep "));
         let steps = steps.unwrap();
-        assert!(steps.contains(&format!("{name}}}, {{")), "{steps}");
-        assert!(steps.ends_with(", {}}};"), "{steps}");
+        // Each ends with the flags that it writes and nobody reads, and those that it never
+        // reads although LLVM's description says so.
+        assert!(steps.contains(&format!(", {name}, {{}}}}, {{")), "{steps}");
+        assert!(steps.ends_with(", {}, {}}};"), "{steps}");
     }
 
     /// `Rules.cpp` gets these facts also for rules without a pseudo-instruction.

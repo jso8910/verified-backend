@@ -6,11 +6,11 @@ mod common;
 use std::time::Duration;
 
 use common::{LIMIT, RUNS, Toy, fails, passes};
+use isa_spec::syntax::OperandKind;
 use model::TargetModel;
 use prover::{Answer, Method, solve_with};
 use rules::{
-    Action, Operand, RuleSet,
-    number::Number,
+    RuleSet,
     test::{About, Failure, test_within},
 };
 
@@ -81,49 +81,65 @@ fn an_operator_from_the_pattern_is_not_fixed() {
     }
 }
 
-/// Changes the operator of a rule that the check accepts.
-fn with_operator(model: &TargetModel, text: &str, old: i64, new: i64) -> rules::Rule {
-    let mut set = RuleSet::parse(model, text).unwrap();
-    let Action::Select(steps) = &mut set.rules[0].action else {
-        panic!("it has instructions");
-    };
-    let step = steps.last_mut().unwrap();
-    let mut operands = step.operands.iter_mut();
-    let operator = operands.find(|operand| **operand == Operand::Number(Number::Literal(old)));
-    *operator.expect("the operator") = Operand::Number(Number::Literal(new));
-    set.rules.remove(0)
+/// `t` is always true and `f` never, so neither needs a flag. All other conditions do.
+const CONDITIONS: [&str; 14] = [
+    "ugt", "ule", "ult", "uge", "ne", "eq", "vc", "vs", "pl", "mi", "ge", "lt", "gt", "le",
+];
+
+fn add_if(condition: &str) -> String {
+    format!(
+        "select add\n (add $a $b)\n ADD_R_COND rs1=$a rs2=$b rd=$a -> $dst cond=\"{condition}\""
+    )
 }
 
-/// The random tester and the prover each refuse a load that adds a flag of unknown value, even
-/// if the check of rules is switched off and the model says that nothing reads the flag. So a
-/// mistake in that answer alone accepts no wrong rule.
+#[test]
+fn conditions_that_never_change_need_no_setter() {
+    passes(lanai(), &add_if("t"));
+    fails(lanai(), &add_if("f"), "wrong");
+    for condition in CONDITIONS {
+        fails(lanai(), &add_if(condition), "by itself");
+    }
+}
+
+/// The check is switched off here: the model says that no name of an operand reads a flag.
+/// The random tester and the prover each still refuse every rule that depends on a flag that
+/// nothing has set, because it can have any value for them. So a mistake in
+/// `reads_no_flag` alone accepts no wrong rule.
 #[test]
 fn without_the_check_the_prover_refuses_an_unknown_flag() {
     let (machine, abi) = lanai();
     let model = TargetModel::derive(&machine, &abi).unwrap();
     let mut wrong = TargetModel::derive(&machine, &abi).unwrap();
-    for facts in &mut wrong.instructions {
-        let known = facts.reads_no_flag.clone();
-        if let Some((operand, _)) = known.first() {
-            facts.reads_no_flag = (0..8).map(|value| (*operand, value)).collect();
+    for (form, facts) in wrong.syntax.forms.iter().zip(&mut wrong.instructions) {
+        if let Some((operand, _)) = facts.reads_no_flag.first().copied() {
+            let OperandKind::Names(names) = &form.operands[operand].operand.kind else {
+                panic!("only operands with names count");
+            };
+            let all = names.iter().map(|(value, _)| (operand, i64::from(*value)));
+            facts.reads_no_flag = all.collect();
         }
     }
-    let text = load("(add $a $b)", &[&from_sum("\"add\"")]);
-    for model in [&model, &wrong] {
-        // `addc` and `subb` in the table of isa-lanai.
-        for operator in [1, 3] {
-            let rule = with_operator(model, &text, 0, operator);
-            let tested = test_within(model, &rule, About::Rule, RUNS, Duration::MAX);
-            assert!(matches!(tested, Err(Failure::Example(_))), "{tested:?}");
-            let answer = solve_with(model, &rule, About::Rule, Some(Method::Bits), LIMIT);
-            let answer = answer.unwrap().0;
-            assert!(matches!(answer, Answer::Wrong(_)), "{operator}: {answer:?}");
-        }
+    let loads = ["\"addc\"", "\"subb\""].map(|operator| {
+        let operation = if operator.contains("add") {
+            "add"
+        } else {
+            "sub"
+        };
+        load(&format!("({operation} $a $b)"), &[&from_sum(operator)])
+    });
+    for text in loads.into_iter().chain(CONDITIONS.map(add_if)) {
+        assert!(RuleSet::parse(&model, &text).is_err(), "{text}");
+        let set = RuleSet::parse(&wrong, &text).unwrap();
+        let rule = &set.rules[0];
+        let tested = test_within(&wrong, rule, About::Rule, RUNS, Duration::MAX);
+        assert!(
+            matches!(tested, Err(Failure::Example(_))),
+            "{text}: {tested:?}"
+        );
+        let answer = solve_with(&wrong, rule, About::Rule, Some(Method::Bits), LIMIT);
+        let answer = answer.unwrap().0;
+        assert!(matches!(answer, Answer::Wrong(_)), "{text}: {answer:?}");
     }
-    // The wrong model makes the check accept it.
-    let text = load("(add $a $b)", &[&from_sum("\"addc\"")]);
-    assert!(RuleSet::parse(&model, &text).is_err());
-    assert!(RuleSet::parse(&wrong, &text).is_ok());
 }
 
 /// Flags that an operator needs are never marked as dead, and only uses that it does not need
