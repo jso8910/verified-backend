@@ -2000,6 +2000,28 @@ mod tests {
         compare_facts(&model, &rules);
     }
 
+    /// Rust has no value for such a shift, and the expression for the solver some value. Both must
+    /// say that the condition does not hold.
+    #[test]
+    fn shifts_by_too_much_are_no_difference() {
+        let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let conditions = [
+            "(1 << c) != 4",
+            "(c >> (c & 0x7f)) == 0",
+            "(1 << (c >> 2)) < 0",
+        ];
+        let text = conditions.iter().enumerate().map(|(index, condition)| {
+            format!(
+                "select value{index}\n  (value #c)\n  if {condition}\n  LUI rd=$dst imm=c & 0xfff\n"
+            )
+        });
+        let text = text.collect::<Vec<_>>().join("\n");
+        let mut rules = RuleSet::parse(&model, &text).unwrap();
+        rules.rules.extend(hand_written_rules(&model).rules);
+        compare_facts(&model, &rules);
+    }
+
     /// A condition on these constants. They are from a short list, so the conditions of several
     /// rules overlap, follow from each other or exclude each other.
     fn random_condition(rng: &mut StdRng, constants: &[&str]) -> String {
