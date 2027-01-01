@@ -1,6 +1,7 @@
 #include "TargetMachine.h"
 #include "ABI.h"
 #include "MachineFunctionInfo.h"
+#include "Processor.h"
 #include "Rules.h"
 #include "TargetInfo/TargetInfo.h"
 #include "TargetTransformInfo.h"
@@ -241,6 +242,16 @@ public:
   void addIRPasses() override {
     addPass(createAtomicExpandLegacyPass());
     TargetPassConfig::addIRPasses();
+  }
+
+  /// LLVM's GlobalMerge: variables that are used together get one address, and the
+  /// instructions add the distances.
+  bool addPreISel() override {
+    if (getOptLevel() != CodeGenOptLevel::None && @ID@::processor::CommonOffset > 0)
+      addPass(createGlobalMergePass(TM, @ID@::processor::CommonOffset,
+                                    /*OnlyOptimizeForSize=*/false,
+                                    /*MergeExternalByDefault=*/true));
+    return false;
   }
 
   std::unique_ptr<CSEConfigBase> getCSEConfig() const override {

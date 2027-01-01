@@ -40,6 +40,8 @@ constexpr ArrayRef<Numbers> AddedNumbers = @ADDED@;
 /// What one instruction can compare a register with for a branch on equality.
 constexpr ArrayRef<Numbers> ComparedNumbers = @COMPARED@;
 constexpr unsigned AllocatableRegisters = @REGISTERS@;
+/// From a register, one access or addition reaches everything in so many bytes after it.
+constexpr unsigned CommonOffset = @COMMON_OFFSET@;
 
 inline bool contains(ArrayRef<Numbers> All, int64_t Value) {
   return any_of(All, [&](const Numbers &N) {
