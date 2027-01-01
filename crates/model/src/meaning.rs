@@ -10,7 +10,7 @@ use std::{
 
 use isa_spec::{
     evaluator::evaluate,
-    instruction_semantics::{Effect, Expr, constant},
+    instruction_semantics::{Effect, Expr, RegisterValue, constant},
     isa_specification::ArchitecturalRegister,
     semantic_matching::{BitWord, MachineState, bit_mask},
     syntax::{NEGATIVE_ZERO, OperandKind, ResolvedOperand},
@@ -18,7 +18,7 @@ use isa_spec::{
 
 use crate::{
     TargetModel,
-    context::{Context, constant_value, negate, number, visit},
+    context::{Context, constant_value, is_bool, negate, number, visit},
     form::{Resolved, is_allowed, resolve},
     pool_address,
 };
@@ -36,7 +36,7 @@ A shift by 64 or more gives 0, or -1 for `>>` of a negative number. `select(c, a
 whatever its value is. A write to a register that never changes does nothing. On the right, `pc` is the address of the \
 instruction. On the left, it is the one of the next instruction. \
 An effect that begins with `if c:` happens only if `c` is not 0. Otherwise, its register keeps \
-its value, or nothing is stored. \
+its value, or nothing is stored, unless the effect says what happens otherwise. \
 Some operands have names, such as `eq (0)`: a rule writes `eq`, and the effects use 0. \
 `\"by N\" for N = 1..3 (4*N)` stands for `\"by 1\" (4)`, `\"by 2\" (8)` and `\"by 3\" (12)`. \
 Instead of a number, some operands can be an address, which the linker fills in: `@s` is the \
@@ -66,10 +66,33 @@ pub struct Action {
     /// It happens only if none of these is 0.
     pub conditions: Vec<Node>,
     pub target: Target,
-    /// The lowest bits are right: as many as the target has.
-    pub value: Node,
+    pub value: Value,
     /// The width of `value`.
     width: u16,
+}
+
+/// What the target holds afterwards. A type of its own, so that nobody takes a value that
+/// can be unknown for a known one. Only the lowest bits of a node are right: as many as the
+/// target has.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Value {
+    Known(Node),
+    /// `value` if `condition` is not 0, and otherwise something that nobody knows.
+    KnownIf {
+        condition: Node,
+        value: Node,
+    },
+    Unknown,
+}
+
+impl Value {
+    /// The value, if it is known in every case.
+    pub fn known(&self) -> Option<&Node> {
+        match self {
+            Self::Known(value) => Some(value),
+            Self::KnownIf { .. } | Self::Unknown => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -169,7 +192,7 @@ fn meaning_with(
         .map(|(name, node)| (name.clone(), node.to_string()));
     meaning.conditions = texts.collect();
     for (effect, action) in effects.iter().zip(actions) {
-        match action.map(|action| shows(action, &named)) {
+        match action.and_then(|action| shows(action, &named)) {
             Ok(Shows {
                 text,
                 operations,
@@ -433,20 +456,22 @@ struct Shows {
 }
 
 /// `named` has the conditions that a name of an operand stands for.
-fn shows(action: Action, named: &[(String, Node)]) -> Shows {
+fn shows(action: Action, named: &[(String, Node)]) -> Result<Shows, Missing> {
     let Action {
         conditions,
         target,
         value,
         width,
     } = action;
-    let conditions = conditions.iter().map(|part| {
-        match named.iter().find(|(_, condition)| condition == part) {
-            Some((name, _)) => name.clone(),
-            // `&&` binds tighter only than `||`.
-            None if matches!(part, Node::Binary("||", ..)) => format!("({part})"),
-            None => part.to_string(),
-        }
+    let name_of = |part: &Node| {
+        let named = named.iter().find(|(_, condition)| condition == part);
+        named.map(|(name, _)| name.clone())
+    };
+    let conditions = conditions.iter().map(|part| match name_of(part) {
+        Some(name) => name,
+        // `&&` binds tighter only than `||`.
+        None if matches!(part, Node::Binary("||", ..)) => format!("({part})"),
+        None => part.to_string(),
     });
     let mut condition = conditions.collect::<Vec<_>>().join(" && ");
     if !condition.is_empty() {
@@ -456,11 +481,33 @@ fn shows(action: Action, named: &[(String, Node)]) -> Shows {
     if target == Target::Register("pc".into()) {
         operations.insert("jump");
     } else {
-        value.operations(&mut operations);
+        match &value {
+            Value::Known(value) => value.operations(&mut operations),
+            Value::KnownIf { condition, value } => {
+                condition.operations(&mut operations);
+                value.operations(&mut operations);
+            }
+            Value::Unknown => {}
+        }
     }
     let is_flag = matches!(target, Target::Register(_)) && width == 1;
     let action = match target {
-        Target::Register(name) => format!("{name} = {value}"),
+        Target::Register(name) => match value {
+            Value::Known(value) => format!("{name} = {value}"),
+            Value::KnownIf {
+                condition: is_known,
+                value,
+            } => {
+                let is_known = name_of(&is_known).unwrap_or_else(|| is_known.to_string());
+                let text = format!("if {is_known}: {name} = {value}, otherwise {name} is unknown");
+                // So nobody mixes up the two conditions.
+                match condition.is_empty() {
+                    true => text,
+                    false => format!("({text})"),
+                }
+            }
+            Value::Unknown => format!("{name} is unknown"),
+        },
         Target::Memory { address, bits } => {
             let store = match bits {
                 8 => "store8",
@@ -468,15 +515,17 @@ fn shows(action: Action, named: &[(String, Node)]) -> Shows {
                 _ => "store32",
             };
             operations.insert(store);
+            let value = value.known().ok_or("it stores an unknown value")?;
             format!("{store}({address}, {value})")
         }
     };
-    Shows {
+    Ok(Shows {
         text: format!("{condition}{action}"),
         operations,
         is_flag,
-    }
+    })
 }
+
 struct Writer<'a> {
     model: &'a TargetModel<'a>,
     context: &'a Context<'a>,
@@ -568,12 +617,28 @@ impl Writer<'_> {
             }
         }
         let known = &known[..];
-        let (target, value) = match effect {
+        let (target, value, width) = match effect {
             Effect::WriteRegister {
                 register, value, ..
             } => {
-                let shown = self.show(value, known)?;
-                (Target::Register(self.register(register)?), shown)
+                let target = Target::Register(self.register(register)?);
+                let width = value.width().ok_or("a value without a width")?;
+                let value = match value {
+                    RegisterValue::Known(value) => Value::Known(self.show(value, known)?.node),
+                    RegisterValue::KnownIf { condition, .. } if is_bool(condition, false) => {
+                        Value::Unknown
+                    }
+                    RegisterValue::KnownIf { condition, value } => {
+                        // The value means something only then.
+                        let mut known = known.to_vec();
+                        split(condition, &mut known);
+                        Value::KnownIf {
+                            condition: self.show(condition, &[])?.as_unsigned()?,
+                            value: self.show(value, &known)?.node,
+                        }
+                    }
+                };
+                (target, value, width)
             }
             Effect::WriteMemory {
                 address,
@@ -584,14 +649,15 @@ impl Writer<'_> {
                 let address = self.show(address, known)?.node;
                 let shown = self.show(value, known)?;
                 let bits = access(*width)?;
-                (Target::Memory { address, bits }, shown)
+                let target = Target::Memory { address, bits };
+                (target, Value::Known(shown.node), shown.width)
             }
         };
         Ok(Action {
             conditions,
             target,
-            value: value.node,
-            width: value.width,
+            value,
+            width,
         })
     }
 
@@ -602,7 +668,15 @@ impl Writer<'_> {
         &self,
         actions: impl Iterator<Item = &'n Action>,
     ) -> Vec<(String, Node)> {
-        let all: Vec<_> = actions.flat_map(|action| &action.conditions).collect();
+        // Also those under which a value is known: they follow an `if` too.
+        let conditions = actions.flat_map(|action| {
+            let is_known = match &action.value {
+                Value::KnownIf { condition, .. } => Some(condition),
+                Value::Known(_) | Value::Unknown => None,
+            };
+            action.conditions.iter().chain(is_known)
+        });
+        let all: Vec<_> = conditions.collect();
         let mut named: Vec<(String, Node)> = vec![];
         for resolved in self.operands {
             let operand = &resolved.operand;

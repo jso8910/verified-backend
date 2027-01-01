@@ -11,7 +11,7 @@
 use std::collections::BTreeSet;
 
 use isa_spec::{
-    instruction_semantics::{Effect, Expr, OperandRef, RegisterRef},
+    instruction_semantics::{Effect, Expr, OperandRef, RegisterRef, RegisterValue},
     syntax::{OperandKind, ResolvedForm},
 };
 
@@ -126,24 +126,51 @@ impl<'a> Search<'a> {
     }
 
     fn effect(&mut self, effect: &Effect) {
-        let [guard, first, second] = parts(effect);
         let mut path = vec![];
-        conjuncts(guard, &mut path);
-        // The other parts of the guard can remove a load in one of them.
-        for index in 0..path.len() {
+        match effect {
+            Effect::WriteRegister {
+                guard,
+                register,
+                value,
+            } => {
+                self.condition(guard, &mut path);
+                self.expr(register, &mut path);
+                match value {
+                    RegisterValue::Known(value) => self.expr(value, &mut path),
+                    RegisterValue::KnownIf { condition, value } => {
+                        self.condition(condition, &mut path);
+                        self.expr(value, &mut path);
+                    }
+                }
+            }
+            Effect::WriteMemory {
+                guard,
+                address,
+                value,
+                width,
+            } => {
+                self.condition(guard, &mut path);
+                self.expr(address, &mut path);
+                self.expr(value, &mut path);
+                self.found.push(Occurrence {
+                    is_store: true,
+                    address: address.clone(),
+                    width: *width,
+                    path,
+                });
+            }
+        }
+    }
+
+    /// Adds the parts of a condition to the path. What follows counts only if it is true.
+    fn condition(&mut self, condition: &Expr, path: &mut Vec<Expr>) {
+        let start = path.len();
+        conjuncts(condition, path);
+        // The other parts can remove a load in one of them.
+        for index in start..path.len() {
             let mut others = path.clone();
             let part = others.remove(index);
             self.expr(&part, &mut others);
-        }
-        self.expr(first, &mut path);
-        self.expr(second, &mut path);
-        if let Effect::WriteMemory { address, width, .. } = effect {
-            self.found.push(Occurrence {
-                is_store: true,
-                address: address.clone(),
-                width: *width,
-                path,
-            });
         }
     }
 
@@ -186,20 +213,19 @@ impl<'a> Search<'a> {
     }
 }
 
-/// The guard comes first.
-fn parts(effect: &Effect) -> [&Expr; 3] {
+fn parts(effect: &Effect) -> Vec<&Expr> {
     match effect {
         Effect::WriteRegister {
             guard,
             register,
             value,
-        } => [guard, register, value],
+        } => [guard, register].into_iter().chain(value.parts()).collect(),
         Effect::WriteMemory {
             guard,
             address,
             value,
             ..
-        } => [guard, address, value],
+        } => vec![guard, address, value],
     }
 }
 
@@ -309,6 +335,8 @@ mod tests {
         let always = || bool_const(true);
         let set = |guard, value| Effect::write_register_if(guard, register_field("rd"), value);
         let set_x5 = |guard, value| Effect::write_register_if(guard, constant(5, 5), value);
+        let set_x5_if_known =
+            |known, value| Effect::write_register_known_if(always(), known, constant(5, 5), value);
         let store = |guard| Effect::WriteMemory {
             guard,
             address: x("rs1"),
@@ -357,6 +385,17 @@ mod tests {
             // A register's value also decides.
             (vec![set(and_expr(state(), writes_rd()), load())], true),
             (vec![set_x5(state(), load())], false),
+            // A load for a value that is then unknown.
+            (vec![set_x5_if_known(writes_rd(), load())], true),
+            (vec![set_x5_if_known(state(), load())], false),
+            // The condition of a value loads.
+            (
+                vec![set_x5_if_known(
+                    and_expr(writes_rd(), equal(load(), zero())),
+                    zero(),
+                )],
+                true,
+            ),
             // For other registers it is always made, here only sometimes.
             (
                 vec![set(writes_rd(), load()), set_x5(state(), load())],

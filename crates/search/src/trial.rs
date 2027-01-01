@@ -1,7 +1,7 @@
 //! Runs single instructions on a few inputs, and compares the results with those of
 //! many patterns at once. The random tester does the same for one rule, more
 //! carefully, but takes too long for millions of them.
-use std::collections::HashMap;
+use std::{cell::RefCell, collections::HashMap};
 
 use isa_spec::{
     evaluator::{
@@ -105,6 +105,9 @@ pub enum Expected {
 #[derive(Clone, Default)]
 pub struct World {
     registers: Vec<(ArchitecturalRegister, u32)>,
+    /// The selectors of those to which an instruction gives a value that the ISA does not
+    /// say. Whoever wants the value must look here first.
+    unknown: RefCell<Vec<BitWord>>,
 }
 
 impl World {
@@ -130,6 +133,11 @@ impl ReadState for World {
 
     fn register_width(&self, selector: BitWord) -> Result<u16, Fault> {
         Ok(self.find(selector)?.0.width.into())
+    }
+
+    fn unknown_value(&self, selector: BitWord) -> Result<BitWord, Fault> {
+        self.unknown.borrow_mut().push(selector);
+        self.read_register(selector)
     }
 
     fn read_byte(&self, address: u128) -> Result<u8, Fault> {
@@ -455,6 +463,10 @@ impl<'m> Trials<'m> {
             return Ok(Some(Outcome::Store(vec![])));
         };
         let selector = selector(result);
+        // No value to compare. The solver decides about such a rule.
+        if world.unknown.borrow().contains(&selector) {
+            return Err(());
+        }
         let mut written = writes.registers().iter();
         let value = match written.find(|(register, _)| *register == selector) {
             Some((_, value)) => value.value as u32,

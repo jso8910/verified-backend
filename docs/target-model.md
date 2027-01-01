@@ -98,6 +98,18 @@ Not described:
 - a sequence that overwrites its own instructions, since they are fixed when the sequence is made
 - instructions with [an effect that the ISA does not describe](rules.md#what-the-tool-works-out-itself), or with [accesses of other sizes](unsupported.md#in-sequences-of-instructions). These are errors.
 
+### Values that an instruction leaves unknown
+
+Nothing we have says clearly whether some of Lanai's instructions change the flags when their condition is false. So `isa-spec` describes the value as [known only under a condition](https://github.com/jso8910/isa-spec/blob/main/docs/evaluator.md#unknown-values) ([decision](decisions.md#an-unknown-value-and-a-load-that-is-thrown-away)). This is another case than an [undefined one](#sequences-of-instructions): everything else that the instruction does is known, so a rule can use it, but must be right for every value of the flag.
+
+- **In a sequence**, each execution gives the register a new value of its own, about which nothing is known. It is the same for everything that reads it afterwards. `Sequence::unknown_writes` lists these values, so that a counterexample can show and repeat them.
+- **The register counts as written**, whether the value is known or not, because the old one is gone. So LLVM hears that the instruction overwrites it.
+- **When effects are compared**, such a value is equal to nothing, not even to itself. So an instruction that can leave one never becomes an idiom because of it.
+- **The PC must not become unknown.** The model refuses the ISA, and a sequence refuses the instruction.
+- **The type `RegisterValue` keeps the two cases apart.** Code that does not handle the second one does not compile.
+
+`meaning.rs` writes `if COND: z = VALUE, otherwise z is unknown`. If the whole write has a condition too, this is in brackets: `if G: (if COND: z = VALUE, otherwise z is unknown)`.
+
 ### Accesses that a specification leaves out
 
 `isa-spec` describes a load as the value of a register write. Registers such as RISC-V's `x0`, or Lanai's `r1` with the value -1, never change. Then there is no write, and `LW rd=zero` then loads nothing in the specification. But RISC-V's manual says that it "must still raise any exceptions and cause any other side effects". A proof would not notice such a load. So `accesses.rs` refuses every access that a register's number switches off, in all sequences and in the check of rules ([decision](decisions.md#details-of-proofs)). An access that depends on a flag, or on the list of registers of ARM's `ldm`, is different. There the manual itself says that nothing is accessed.
@@ -127,6 +139,6 @@ Other things can also disappear for some operands. They are harmless, or still c
 | Test | What it checks |
 |---|---|
 | `cargo test -p model` | Compares every fact with runs of single instructions, on RV32IM, OpenRISC, Lanai, ARM and small test ISAs. The comparison shares no code with the derivation. Also tests opposite branches, and that unsupported ISAs are refused with the right error. |
-| `cargo test -p model --test sequences` | Runs random sequences of one to five instructions on all eight ISAs and two test ISAs, with random states, equal registers and overlapping addresses. The evaluator and the expressions must agree on every read, write and requirement, and on all registers and the memory around every store. Every form that a sequence can have is used. |
+| `cargo test -p model --test sequences` | Runs random sequences of one to five instructions on all eight ISAs and three test ISAs, with random states, equal registers and overlapping addresses. The evaluator and the expressions must agree on every read, write and requirement, and on all registers and the memory around every store. Every form that a sequence can have is used. Where the evaluator asks for an [unknown value](#values-that-an-instruction-leaves-unknown), the sequence must have one too, for the same register, and nowhere else. |
 | `cargo test -p model --test claims` | Proves claims about random sequences with unknown operands, on the same ISAs. A proved claim must hold in random runs of the instructions, and a run of every counterexample must refute the conclusion or break the requirement that the answer names. Other tests ask for wrong proofs on purpose: registers that must differ but can be the same, a jump over an instruction, assumptions about calculated values, divisions by 0, shifts that are too far, contradictions, too little time, and values of a sequence that is missing from the claim. |
 | `scripts/e2e.sh ISA model` | Compares the printed model with the expected one in `crates/cli/expected`. After an intended change, read the difference and add `--update`. |

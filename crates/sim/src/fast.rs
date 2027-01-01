@@ -18,8 +18,8 @@ use crate::{
 };
 
 /// Runs instructions of one program, or leaves them to isa-spec: every fault, every
-/// undefined case, every store to a device, and what cannot be translated. So all
-/// errors come from isa-spec.
+/// undefined case, every register that gets an unknown value, every store to a device,
+/// and what cannot be translated. So all errors and unknown values come from isa-spec.
 pub struct Fast<'a> {
     program: &'a Program<'a>,
     code: Vec<Code>,
@@ -135,8 +135,8 @@ impl<'a> Fast<'a> {
                     }
                     continue;
                 }
-                Op::Undefined if a == 0 => continue,
-                Op::Undefined => return None,
+                Op::Leave if a == 0 => continue,
+                Op::Leave => return None,
                 op => calculate(op, step.width, a, b, c),
             };
             state.values[step.to as usize] = result;

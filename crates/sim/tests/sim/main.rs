@@ -539,6 +539,43 @@ fn every_run_starts_the_same() {
     }
 }
 
+/// How often a condition holds in 64 rounds, right after an instruction of Lanai that sets
+/// the flags and whose own condition is false. Before it, `eq` and `uge` hold.
+fn rounds_that_hold(form: &str, condition: u32) -> u32 {
+    let (machine, abi) = (isa_lanai::machine(), isa_lanai::abi::abi());
+    // Its branches have absolute addresses, and each has a delay slot.
+    let text = format!(
+        "SLI 0 9, SLI 64 10, SUBS_R 0 0 0, {form} 0 1 0 6, SCC 11 {condition}, ADD_R 9 11 9, \
+         SUBS_RI_LO 10 1 10, BNE 4104, ADD_R 0 0 0, SLI {EXIT} 12, ST_RM_ZERO 9 12"
+    );
+    let items = instructions(&text);
+    let items = items.iter().map(|(name, arguments)| Inst(name, arguments));
+    let program = load(&Toy::new(machine), &abi, &items.collect::<Vec<_>>());
+    let options = Options::steps(1000);
+    let exit = program.run_with(options);
+    assert_eq!(program.run_both(options), exit);
+    assert_eq!(program.run_with(options), exit);
+    exit.unwrap().status
+}
+
+/// Only the flags that the instruction would write are unknown (Q562, 2a).
+#[test]
+fn logical_operations_of_lanai_keep_the_carry_flag() {
+    for form in ["ANDS_R_COND", "ORS_R_COND", "XORS_R_COND"] {
+        assert_eq!(rounds_that_hold(form, 5), 64, "{form}");
+    }
+}
+
+/// An unknown flag is not always the old one or always the new one, and it is the same in
+/// both versions of the simulator and in each run.
+#[test]
+fn unknown_flags_change_from_round_to_round() {
+    for (form, condition) in [("SUBS_R_COND", 7), ("SUBS_R_COND", 5), ("ANDS_R_COND", 7)] {
+        let count = rounds_that_hold(form, condition);
+        assert!((1..64).contains(&count), "{form} {condition}: {count}");
+    }
+}
+
 /// The same as above, for calls. The function returns the first word below its stack
 /// pointer plus r5, which nothing has set, and changes both.
 #[test]

@@ -476,10 +476,12 @@ pub mod tests {
             let [Effect::WriteRegister { value, .. }] = &mut add.effects[..] else {
                 panic!("it only writes its result");
             };
+            let result = value.known().expect("the result is known").clone();
             *value = match is_run {
-                true => read_register(value.clone(), 32),
+                true => read_register(result, 32),
                 false => derived_value("missing"),
-            };
+            }
+            .into();
             machine
         });
         for machine in &broken {

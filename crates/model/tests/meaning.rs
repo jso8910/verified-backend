@@ -7,7 +7,7 @@ mod common;
 #[path = "../../../tests/shown_names.rs"]
 mod shown_names;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use isa_abi::Abi;
 use isa_spec::{
@@ -183,6 +183,8 @@ impl<'a> Reader<'a> {
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Changes {
     registers: BTreeMap<u8, u32>,
+    /// Those that get a value that nobody knows.
+    unknown: BTreeSet<u8>,
     memory: BTreeMap<u32, u8>,
 }
 
@@ -248,13 +250,43 @@ impl Shown<'_> {
         let values_after_if = values_of(names_after_if);
         let mut changes = Changes::default();
         for effect in &meaning.effects {
-            let mut reader = Reader { rest: effect };
-            if reader.eats("if ") {
+            // `if A: (if B: z = V, otherwise z is unknown)` has two conditions. Without
+            // brackets, the last part belongs to the only one.
+            let mut guard = true;
+            let mut text = effect.clone();
+            if let Some((condition, inner)) = effect.split_once(": (if ") {
+                let condition = condition.strip_prefix("if ").expect(effect);
+                let mut reader = Reader { rest: condition };
+                guard = reader.binary(0, &values_after_if) != 0;
+                assert_eq!(reader.rest.trim(), "", "{effect}");
+                text = format!("if {}", inner.strip_suffix(')').expect(effect));
+            }
+            let (text, otherwise) = match text.split_once(", otherwise ") {
+                Some((text, otherwise)) => (text, Some(otherwise)),
+                None => (&*text, None),
+            };
+            let mut reader = Reader { rest: text };
+            let holds = !reader.eats("if ") || {
                 let holds = reader.binary(0, &values_after_if) != 0;
                 assert!(reader.eats(":"), "{effect}");
-                if !holds {
-                    continue;
+                holds
+            };
+            let is_unknown = |text: &str| {
+                let name = text.strip_suffix(" is unknown")?;
+                Some(self.register(name).unwrap_or_else(|| panic!("{name}?")))
+            };
+            if let Some(otherwise) = otherwise {
+                let register = is_unknown(otherwise).expect(effect);
+                if guard && !holds {
+                    changes.unknown.insert(register.identifier);
                 }
+            }
+            if !(guard && holds) {
+                continue;
+            }
+            if let Some(register) = is_unknown(reader.rest.trim()) {
+                changes.unknown.insert(register.identifier);
+                continue;
             }
             let word = reader.word();
             if let Some(bits) = word.strip_prefix("store") {
@@ -412,11 +444,16 @@ fn check(machine: &Machine, abi: &Abi) -> BTreeMap<String, Vec<String>> {
                     .iter()
                     .any(|(r, _)| r.identifier == number)
             };
+            let left = state.take_left().into_iter();
+            let left: BTreeSet<_> = left.map(|(register, _)| register.value as u8).collect();
             let registers = writes.registers().iter();
             let registers =
                 registers.map(|(number, value)| (number.value as u8, value.value as u32));
             let mut expected = Changes {
-                registers: registers.filter(|(number, _)| !constant(*number)).collect(),
+                registers: registers
+                    .filter(|(number, _)| !constant(*number) && !left.contains(number))
+                    .collect(),
+                unknown: left,
                 memory: writes
                     .memory()
                     .iter()
@@ -488,6 +525,37 @@ fn shows_what_real_instructions_do() {
     let is_known = |gap: &String| gap.starts_with("arm7tdmi LDM") && gap.ends_with(reason);
     assert!(missing.iter().all(is_known), "{missing:#?}");
     assert_eq!(missing.len(), 16);
+}
+
+/// `check` shows that these texts are right.
+#[test]
+fn shows_values_that_nobody_knows() {
+    let effects = |(machine, abi): (Machine, Abi), name: &str| {
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let meaning = meaning(&model, common::form_index(&model, name)).unwrap();
+        assert!(meaning.missing.is_empty(), "{:?}", meaning.missing);
+        meaning.effects
+    };
+    let toys::Target { machine, abi } = toys::leaves_unknown();
+    assert_eq!(
+        effects((machine, abi), "LEAVE"),
+        [
+            "if c: (if zext($ra, 32) < zext($rb, 32): z = $ra == 0, otherwise z is unknown)",
+            "c is unknown",
+            "if $ra == 0: r5 = $rb + 1, otherwise r5 is unknown",
+        ]
+    );
+    let lanai = || (isa_lanai::machine(), isa_lanai::abi::abi());
+    let and = effects(lanai(), "ANDS_R_COND");
+    let unknown = |flag: &str| {
+        let end = format!(", otherwise {flag} is unknown");
+        and.iter().any(|effect| effect.ends_with(&end))
+    };
+    assert_eq!(
+        ["sr_z", "sr_n", "sr_v", "sr_c"].map(unknown),
+        [true, true, true, false],
+        "{and:#?}"
+    );
 }
 
 /// A list of a few numbers or ranges, and not only that some are missing (Q415).
@@ -594,7 +662,7 @@ fn finds_the_operations() {
 #[test]
 fn shows_what_toy_instructions_do() {
     let mut targets = toy_isas::all();
-    let others = [toys::stack16(), toys::slots2()];
+    let others = [toys::stack16(), toys::slots2(), toys::leaves_unknown()];
     targets.extend(others.map(|target| (target.machine, target.abi)));
     let missing = check_all(targets);
     assert_eq!(missing, Vec::<String>::new());

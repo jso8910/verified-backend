@@ -164,6 +164,40 @@ fn stops_where_the_manual_defines_nothing() {
     compare(or1k(), cases);
 }
 
+/// LLVM's description of Lanai does not say what the flags are after a comparison whose
+/// condition is false.
+#[test]
+fn stops_where_a_value_is_unknown() {
+    let text = "SUBS_R_COND rs1=$a rs2=$b rd=$d -> $u cond=eq\nSCC rd=$dst cond=eq";
+    let given = |z| {
+        let flags = [("sr_z", z), ("sr_n", 0), ("sr_v", 0), ("sr_c", 0)];
+        [&[("$a", 5), ("$b", 5), ("$d", 1)][..], &flags].concat()
+    };
+    let cases: &[(Given, _)] = &[
+        (
+            (text, &given(1), &[]),
+            Ok(&[
+                "1 SUBS_R_COND: reads $a=0x5, $b=0x5, $d=0x1, sr_z=0x1, sr_n=0x0, sr_v=0x0, \
+                 sr_c=0x0, $u: unknown -> 0x0, sr_z: 0x1 -> 0x1, sr_n: 0x0 -> 0x0, sr_v: 0x0 -> \
+                 0x0, sr_c: 0x0 -> 0x1",
+                "2 SCC: reads sr_z=0x1, sr_n=0x0, sr_v=0x0, sr_c=0x1, $dst: unknown -> 0x1",
+            ][..]),
+        ),
+        (
+            (text, &given(0), &[]),
+            Ok(&[
+                "1 SUBS_R_COND: reads $a=0x5, $b=0x5, $d=0x1, sr_z=0x0, sr_n=0x0, sr_v=0x0, \
+                 sr_c=0x0, $u: unknown -> 0x1, sr_z: 0x0 -> unknown, sr_n: 0x0 -> unknown, \
+                 sr_v: 0x0 -> unknown, sr_c: 0x0 -> unknown",
+                "2 SCC: reads sr_z=unknown, sr_n=unknown, sr_v=unknown, sr_c=unknown, $dst: \
+                 unknown, STOPPED: an instruction before gave `sr_z` and `sr_n` and `sr_v` and \
+                 `sr_c` a value that the manual does not say",
+            ]),
+        ),
+    ];
+    compare((isa_lanai::machine(), isa_lanai::abi::abi()), cases);
+}
+
 #[test]
 fn chooses_registers_that_the_instruction_can_have() {
     let cases: &[(Given, _)] = &[

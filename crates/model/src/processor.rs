@@ -507,7 +507,10 @@ impl Search<'_> {
         for flag in flags {
             let writes = form.register_writes();
             let mut writes = writes.filter(|(_, register, _)| **register == number(*flag));
-            if let (Some((guard, _, value)), None) = (writes.next(), writes.next()) {
+            // A flag that can be unknown never says how two numbers compare.
+            if let (Some((guard, _, value)), None) = (writes.next(), writes.next())
+                && let Some(value) = value.known()
+            {
                 results.push((guard.clone(), value.clone()));
             }
         }
@@ -595,11 +598,13 @@ fn is_or_is_not(form: &Form, premises: &[Expr], a: &Expr, b: &Expr) -> Result<bo
         || form.implies(premises, &equal(a.clone(), not_expr(b.clone())))?)
 }
 
-/// The only 32-bit value that an instruction writes to a register, after its guard.
+/// The only 32-bit value that an instruction writes to a register, after its guard. None if it
+/// can be unknown.
 fn result(form: &Form) -> Option<(Expr, Expr)> {
     let writes = form.register_writes();
-    let mut writes = writes.filter(|(_, _, value)| value.expr_width() == Some(32));
+    let mut writes = writes.filter(|(_, _, value)| value.width() == Some(32));
     let (guard, _, value) = writes.next()?;
+    let value = value.known()?;
     writes
         .next()
         .is_none()

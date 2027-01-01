@@ -573,6 +573,18 @@ pub struct Case {
     pub addresses: BTreeMap<String, u32>,
     /// Bytes that the pattern uses and that are not here get random values.
     pub before: MachineState,
+    /// What registers get where the manual does not say it. Any that is not here is random.
+    pub unknown: Vec<UnknownValue>,
+}
+
+/// A value that an instruction gives a register, and that nobody knows before.
+#[derive(Clone, Debug)]
+pub struct UnknownValue {
+    /// The position of the instruction in the rule.
+    pub instruction: usize,
+    /// The selector of the register.
+    pub register: BitWord,
+    pub value: BitWord,
 }
 
 impl Case {
@@ -644,6 +656,7 @@ impl Case {
             constants,
             addresses,
             before,
+            unknown: vec![],
         }
     }
 
@@ -672,19 +685,8 @@ impl Case {
         if compiler.is_some() {
             self.registers = Chosen::ForEachOperand(vec![vec![]; count]);
         }
-        let run = Run {
-            model,
-            decoder,
-            rule,
-            compiler,
-            order: (0..count).collect(),
-            values: vec![],
-            case: self,
-            loaded: vec![],
-            stack_pointer: vec![],
-            rng: StdRng::seed_from_u64(rng.random()),
-        };
-        run.run()
+        let order = (0..count).collect();
+        Run::new(model, decoder, rule, compiler, order, self, rng.random()).run()
     }
 
     /// The value of a register before the rule.
@@ -742,9 +744,70 @@ struct Run<'r> {
     stack_pointer: Vec<u32>,
     /// For the contents of memory.
     rng: StdRng,
+    unknown: RefCell<UnknownValues>,
 }
 
-impl Run<'_> {
+/// Chooses the values that the manual does not say. Each time that an instruction asks, it
+/// gets a new one.
+#[derive(Clone)]
+struct UnknownValues {
+    /// Those that are chosen already.
+    used: Vec<UnknownValue>,
+    /// Those of the case, each for the first time that its instruction asks for its register,
+    /// and so on.
+    given: Vec<UnknownValue>,
+    seed: u64,
+}
+
+impl UnknownValues {
+    fn choose(&mut self, instruction: usize, register: BitWord, width: u16) -> BitWord {
+        let is_it = |v: &&UnknownValue| v.instruction == instruction && v.register == register;
+        let asked = self.used.iter().filter(is_it).count();
+        let given = self.given.iter().filter(is_it).nth(asked);
+        let value = given.map(|given| given.value);
+        let value = value.unwrap_or_else(|| {
+            let seed = self.seed.wrapping_add(self.used.len() as u64);
+            BitWord::new(StdRng::seed_from_u64(seed).random(), width)
+        });
+        self.used.push(UnknownValue {
+            instruction,
+            register,
+            value,
+        });
+        value
+    }
+}
+
+impl<'r> Run<'r> {
+    fn new(
+        model: &'r TargetModel<'r>,
+        decoder: &'r DecodeIndex<'r>,
+        rule: &'r Rule,
+        compiler: Option<&'r Compiler<'r>>,
+        order: Vec<usize>,
+        case: Case,
+        seed: u64,
+    ) -> Self {
+        Self {
+            model,
+            decoder,
+            rule,
+            compiler,
+            order,
+            values: vec![],
+            loaded: vec![],
+            stack_pointer: vec![],
+            rng: StdRng::seed_from_u64(seed),
+            unknown: RefCell::new(UnknownValues {
+                used: vec![],
+                given: case.unknown.clone(),
+                // Other numbers than those of memory.
+                seed: !seed,
+            }),
+            case,
+        }
+    }
+
     fn run(mut self) -> Result<Vec<u32>, Stop> {
         let rule = self.rule;
         if !self.rule.applies(self.model, &self.case.constants)? {
@@ -869,6 +932,14 @@ impl Run<'_> {
         for (address, value) in &self.loaded {
             inputs.push(format!("{value:#x} in memory at {address:#x}"));
         }
+        for unknown in &self.unknown.borrow().used {
+            inputs.push(format!(
+                "instruction {} gives {} the unknown value {:#x}",
+                unknown.instruction + 1,
+                self.named(unknown.register),
+                unknown.value.value
+            ));
+        }
         // A rule must be right in both ways, and can be wrong in only one.
         if !self.rule.steps().is_empty() {
             inputs.push(match case.registers {
@@ -932,6 +1003,13 @@ impl Run<'_> {
     fn name(&self, register: ArchitecturalRegister) -> &str {
         let role = self.model.abi.registers.get(register);
         role.map_or("the PC", |role| &role.name)
+    }
+
+    /// The name of the register with this selector.
+    fn named(&self, wanted: BitWord) -> &str {
+        let mut all = self.model.machine.isa.registers.iter();
+        let register = all.find(|register| selector(**register) == wanted);
+        register.map_or("a register without a name", |register| self.name(*register))
     }
 
     fn evaluate(&mut self, node: &Node, side: Side) -> Result<Known, Stop> {
@@ -1026,10 +1104,7 @@ impl Run<'_> {
                     .any(|r| self::selector(*r) == selector);
                 // Every step also writes the PC, which `target` is about.
                 if !known && selector != self::selector(pc) {
-                    let mut all = machine.isa.registers.iter();
-                    let changed = all.find(|r| self::selector(**r) == selector);
-                    let name = changed.map_or("a register without a name", |r| self.name(*r));
-                    problems.push(format!("it changed {name}"));
+                    problems.push(format!("it changed {}", self.named(selector)));
                 }
             }
             for (address, bytes, is_store) in ran.accesses {
@@ -1167,11 +1242,14 @@ impl Run<'_> {
             read_offset: machine.pc_read_offset,
             instruction_bytes: facts.size.into(),
         };
-        let undefined = convention.undefined(&prepared, state);
+        // Both get the same unknown values.
+        let same = self.unknown.clone();
+        let undefined = convention.undefined(&prepared, &Watched::new(state, index, &same));
         if let Some(reason) = undefined.map_err(NotRun::Failed)? {
             return Err(NotRun::Undefined(reason));
         }
-        let mut watched = Watched::new(state);
+        let chosen = self.unknown.borrow().used.len();
+        let mut watched = Watched::new(state, index, &self.unknown);
         let target = convention.step(&prepared, &mut watched);
         let target = target.map_err(NotRun::Failed)?;
         let Watched {
@@ -1193,11 +1271,22 @@ impl Run<'_> {
                 places.push((output.clone(), get(state, *register)));
             }
         }
-        for register in written {
-            places.push((Place::Fixed(register), get(state, register)));
+        for register in &written {
+            places.push((Place::Fixed(*register), get(state, *register)));
         }
+        let outputs = step.operands.iter().zip(&registers);
+        let outputs = outputs.filter_map(|(operand, register)| match operand {
+            Operand::Register { output, .. } => output.clone().zip(*register),
+            _ => None,
+        });
+        let outputs = outputs.chain(written.iter().map(|r| (Place::Fixed(*r), *r)));
+        let chosen = &self.unknown.borrow().used[chosen..];
+        let is_unknown = |register| chosen.iter().any(|u| u.register == selector(register));
+        let unknown = outputs.filter(|(_, register)| is_unknown(*register));
+        let unknown = unknown.map(|(place, _)| place).collect();
 
         Ok(Ran {
+            unknown,
             changed,
             may_change,
             accesses,
@@ -1453,6 +1542,8 @@ struct Ran {
     target: Option<u128>,
     /// The values that the stack pointer got, one after the other.
     stack_pointer: Vec<u32>,
+    /// Where it put a value that nobody knows.
+    unknown: Vec<Place>,
 }
 
 /// Why an instruction did not run.
@@ -1480,14 +1571,19 @@ struct Watched<'s, S> {
     state: &'s mut S,
     registers: Vec<BitWord>,
     accesses: RefCell<Vec<Seen>>,
+    /// The position of the instruction in the rule.
+    instruction: usize,
+    unknown: &'s RefCell<UnknownValues>,
 }
 
 impl<'s, S> Watched<'s, S> {
-    fn new(state: &'s mut S) -> Self {
+    fn new(state: &'s mut S, instruction: usize, unknown: &'s RefCell<UnknownValues>) -> Self {
         Self {
             state,
             registers: vec![],
             accesses: RefCell::default(),
+            instruction,
+            unknown,
         }
     }
 }
@@ -1499,6 +1595,12 @@ impl<S: State> ReadState for Watched<'_, S> {
 
     fn register_width(&self, selector: BitWord) -> Result<u16, Fault> {
         self.state.register_width(selector)
+    }
+
+    fn unknown_value(&self, selector: BitWord) -> Result<BitWord, Fault> {
+        let width = self.register_width(selector)?;
+        let mut unknown = self.unknown.borrow_mut();
+        Ok(unknown.choose(self.instruction, selector, width))
     }
 
     fn read_byte(&self, address: u128) -> Result<u8, Fault> {
