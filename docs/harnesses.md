@@ -1439,7 +1439,7 @@ The comparison with Clang has 34 programs in 21 groups. The benchmark is [only p
 
 - **No proved rule gave a wrong program:** not in the run, and not in GCC's complete tests with the final rules afterwards. All 5,677 programs that compile give the right result, in the simulator and in QEMU. One program that needs 128-bit floating point (`pr44942` at `-O0`) fails with another message than the one in our list. An older compiler with hand-written rules has the same message, so the list is out of date.
 - **Accepted:** 21 submissions with 271 new rules, of which one replaced an old rule. The most useful ones were `select` with a zero (0.9% fewer cycles) and rotations with bit fields (0.7%). The largest gain of one program was 27% fewer cycles, in SHA-256.
-- **Not accepted:** 5 submissions were refused and 7 had no gain. Division by a constant as a multiplication would be worth much, because a division costs 38 cycles, but the solver did not finish these proofs in 60 seconds.
+- **Not accepted:** 5 submissions were refused and 7 had no gain. The solver did not finish the proofs for division by a constant in 60 seconds. They would have helped little: LLVM already replaces such divisions with multiplications before our rules see them (checked afterwards with the compiler).
 - **Cost:** 6.6 million weighted tokens of 12 million, so about 66 cents, with 43 agents in 48 minutes.
 
 **What went wrong in the harness:**
@@ -1465,7 +1465,7 @@ The comparison with GCC has 32 programs in 21 groups. The same limits hold as fo
 - **Accepted:** 15 of 34 submissions, with 155 new rules. None replaced an old one. The most useful one adds the result of an unsigned comparison through the carry flag (0.4% fewer cycles). Several others change no benchmark program, and were accepted because each rule is cheaper than what it replaces.
 - **Not accepted:** the rest was refused, not proved or had no gain. The solver again did not finish the proofs for division by a constant, and for the upper half of a product, which this ISA has no instruction for. The third round brought nothing.
 - **Cost:** 5.4 million weighted tokens of 12 million, so about 54 cents, with 31 agents. Nine conversations became too long, and the next agent went on with a note each time. In all nine, answers about rules or submissions were the largest part.
-- **The final report was written,** by the second agent that tried. It suggests one owner for everything about division by constants, and more time for its proofs.
+- **The final report was written,** by the second agent that tried. It suggests one owner for everything about division by constants, and more time for its proofs. But LLVM already replaces unsigned ones, with 28 instructions for `x / 10` on this ISA, so a cheaper upper half of a product could help more. Signed ones stay divisions here, because there is no general rule for `mulhs`.
 
 **What went wrong in the harness:** no mistake that makes the next run useless. The orchestrator again asked for more agents than a round has (three times), and agents guessed names of sample programs (six times). The errors helped them. An area is opened without knowing whether programs use it, so some had no result: nobody sees yet how often a program uses a rule.
 
@@ -1489,7 +1489,7 @@ On 31 December 2026, 21:36 to 22:16, as [the designer ordered](progress.md#the-f
 2. **Small limits.** An area can use 400,000 tokens. But the orchestrator may choose less, and gave each area 150,000 or 200,000. On OpenRISC it always left the normal limit, and on RV32IM it chose 250,000 in the first round. 10 of the 12 areas ended at their limit.
 3. **Long waits.** Five of the eight submissions took 4 to 15 minutes until their answer. The condition for this run, less than 2 minutes, had been measured with a single agent, and here four worked at once. So the measurement did not show what the run needed. After more than 5 minutes, an agent's conversation is also no longer in the cache: 270,000 tokens were written to it again, compared with 84,000 on OpenRISC and 39,000 on RV32IM.
 
-[The designer decides](questions.md) what changes, and whether ARM gets another run (Q566).
+[ARM gets a second run](decisions.md#more-details-of-the-optimization-harness) after corrections, when the designer starts it.
 
 ## Experiment: areas or a message board
 
