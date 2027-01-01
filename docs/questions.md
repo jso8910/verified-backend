@@ -6,7 +6,7 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-The next question is Q562.
+The next question is Q563.
 
 **Q561: How do agents see all rules of a long group on ARM?** Only the ordered run on ARM waits for this, and it comes after OpenRISC. `list_rules` now shows at most 30,000 characters, and a narrower pattern shows the rest. But nothing is narrower than `(mul _ #_)`. On RV32IM, this group grew from 6,700 to 25,800 characters during the run. On ARM it starts with 16,300, so with the same growth it would reach about 35,000. Then no agent can see its newest rules, which are cut first (numbers and estimate by the reviewer).
 
@@ -16,7 +16,7 @@ The next question is Q562.
 
 Recommendation: b. It always works, and the other two only move the limit.
 
-The other two questions are about [the answers that the generator gives LLVM about the processor](decisions.md#what-llvm-asks-about-the-processor). **Only the merge of this part waits for them,** and the steps of LLVM that are built after it. The ordered runs do not wait.
+Q559 and Q560 are about [the answers that the generator gives LLVM about the processor](decisions.md#what-llvm-asks-about-the-processor). **Only the merge of this part waits for them,** and the steps of LLVM that are built after it. The ordered runs do not wait.
 
 With all answers and LLVM's pass LoopTermFold, compared with today (rules of stage 4, means over the groups of the visible half, measured by the writer on `469d98bb`, and the coordinator has compared the numbers with the files of results):
 
@@ -41,3 +41,18 @@ Recommendation: b now, and c later as its own strict piece. After c, b is not ne
 - b) Yes at `-O2`, and LLVM's own order at `-Os`, where size matters more. Not measured, and RV32IM would lose 1.0% of its cycles and 0.2% of its bytes at `-Os`.
 
 Recommendation: a.
+
+**Q562: Lanai's unknown flags (Q409) are more work than expected. Build them now, and which flags become unknown?** Nothing waits for this, except a run on Lanai whose results count. [Q409](decisions.md#an-unknown-value-and-a-load-that-is-thrown-away) calls it a small change in `isa-spec`. But it needs the effect "this register or flag gets an unknown value", which was decided on 29 December and does not exist yet. The writer estimates about 300 lines in `isa-spec` and 350 here, with tests. The same effect would also allow rules to use some other instructions again, such as ARM's `muls`.
+
+It concerns nine instructions, such as `and.f.eq`. None of the present rules for Lanai uses one of them, neither those of stage 4 nor the hand-written ones. So no proof should change.
+
+1. When?
+   - a) Now, in the task that is running. It can be merged only after the ordered runs.
+   - b) Later, as a task of its own before the next run on Lanai.
+2. Which flags are unknown after a false condition?
+   - a) Only those that the instruction would write. `and`, `or` and `xor` between registers never change the carry flag, so it stays known there. Both readings of LLVM's description agree on this.
+   - b) All four flags. This is stricter than both readings.
+
+`select` has a condition too and can set flags, but it always writes its result, and the flags come from this result. So the writer and the coordinator read Q409 as not being about `select`. Please say if you meant it too.
+
+Recommendation: 1a and 2a. The work is decided and needed anyway, and the writer has already read everything for it.
