@@ -108,6 +108,7 @@ checks! {
     tacle_bench: |t| suites::check_suite(Suite::TacleBench, t.isa, t.model, t.tools);
     gcc_torture: |t| suites::check_torture(t.isa, t.model, t.tools);
     rule_marks: |t| marks::check(t.isa, t.model, t.tools);
+    marks_of_kinds: |t| marks::check_kinds(t.isa, t.model, t.tools);
     marks_of_own_accesses: |t| marks::check_own_accesses(t.isa, t.model, t.tools);
     stack_frames: |t| frames::check(t.isa, t.model, t.tools);
     scavenger_slots: |t| frames::check_scavenger_slots(t.isa, t.model, t.tools);

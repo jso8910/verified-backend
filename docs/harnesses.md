@@ -882,9 +882,10 @@ These are separate facts, and an instruction can have several. Which of them bel
 
 **How to test.** `cargo test -p programs --test measure time::`, without LLVM. The marks are written into invented files, and the cycles are calculated by hand.
 
-With a generated compiler, `scripts/e2e.sh ISA mc` has two tests:
+With a generated compiler, `scripts/e2e.sh ISA mc` has three tests:
 
-- **`rule_marks`** compiles `tests/c` and the library at `-O2` and `-Os`, with and without marks. Both must be the same program. Each mark must be at an instruction that its rule has, also in delay slots, and all purposes that every ISA needs must occur. One program has jumps that are too far.
+- **`rule_marks`** compiles `tests/c` and the library at `-O2` and `-Os`, with and without marks. Both must be the same program. Each mark must be at an instruction that its rule has, also in delay slots, and all purposes that every ISA needs must occur.
+- **`marks_of_kinds`** compiles one small function each for copies, a `select`, a branch, a branch that LLVM turns around, and a jump that is too far. Each instruction must have a mark, except jumps, calls, returns and `nop`s. For the long jump, only the compiler checks this, because there can be words between the instructions.
 - **`marks_of_own_accesses`** compiles a function that stores to its own stack variable, spills values and saves registers. Only its own store may have no purpose.
 
 #### What needs care

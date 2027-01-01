@@ -123,15 +123,10 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
         library(tools, "marks-library-", &[]),
         library(tools, "marks-library-marked-", &["-mllvm", &mark]),
     ];
-    let far = format!("-{}-test-reach=256", model.names.triple);
     let mut cases = vec![];
     for file in programs().unwrap() {
         for level in LEVELS {
             cases.push((file.clone(), format!("{}{level}", stem(&file)), vec![level]));
-        }
-        if stem(&file) == "sha256" {
-            let options = vec!["-O2", "-mllvm", &far];
-            cases.push((file, "sha256-far".into(), options));
         }
     }
     let seen = in_parallel(&cases, |(file, name, options)| {
@@ -158,9 +153,6 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
         assert_eq!(with_rule + time.unmarked, time.cycles, "{name}");
         seen
     });
-    let far = cases.iter().position(|(_, name, _)| name == "sha256-far");
-    let far = &seen[far.unwrap()].purposes;
-    assert!(far.contains(&Purpose::LongJump), "{far:?}");
     let all: BTreeSet<_> = seen
         .iter()
         .flat_map(|seen| &seen.purposes)
@@ -175,10 +167,126 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
     ] {
         assert!(all.contains(&purpose), "no {purpose:?}: {all:?}");
     }
+    // Only this ISA has instructions that overwrite an operand.
+    assert_eq!(all.contains(&Purpose::TiedCopy), isa == "toyshort");
     let in_slots: usize = seen.iter().map(|seen| seen.in_slots).sum();
     println!("marks in delay slots: {in_slots}");
     let has_slots = model.instructions.iter().any(|form| form.delay_slots > 0);
     assert_eq!(in_slots > 0, has_slots);
+}
+
+/// The marks of a function, which must have one at every instruction that is not a jump, a call,
+/// a return or a `nop`. With `has_words`, there can be words between the instructions, and only
+/// the compiler itself checks this.
+fn marks_of(
+    names: &Names,
+    model: &TargetModel,
+    tools: &Tools,
+    name: &str,
+    ir: &str,
+    options: &[&str],
+    has_words: bool,
+) -> Vec<Mark> {
+    let file = tools.write(&format!("marks-{name}.ll"), ir);
+    let object = tools.path(&format!("marks-{name}.o"));
+    let output = ["-filetype=obj", "-o", object.to_str().unwrap()];
+    let mark = option(model);
+    let options = [&["-O2", &mark], options, &output[..]].concat();
+    tools.llc(&options, &file).succeeded();
+    let marks = marks(&fs::read(&object).unwrap()).unwrap();
+    names.check(model, &object, &marks);
+
+    let idioms = &model.idioms;
+    let steps = [
+        &idioms.nop,
+        &idioms.jump,
+        &idioms.jump_register,
+        &idioms.ret,
+    ];
+    let calls = idioms
+        .call
+        .iter()
+        .chain(idioms.call_register.iter().flatten());
+    let without: BTreeSet<_> = steps
+        .into_iter()
+        .chain(calls)
+        .map(|step| step.form)
+        .collect();
+    let text = ElfFile::read(&object).unwrap().text;
+    let mut address = 0;
+    while !has_words && address < text.len() {
+        let (found, size) = decode(model, &text[address..]).expect("an instruction");
+        assert!(
+            marks.contains_key(&(address as u32)) || without.contains(&found.form),
+            "{name}, {address:#x}: no mark"
+        );
+        address += size;
+    }
+    marks.into_values().collect()
+}
+
+/// One function for each kind of instruction that could lose its mark on the way.
+pub fn check_kinds(isa: &str, model: &TargetModel, tools: &Tools) {
+    let names = Names::new(isa, model);
+    let operation = |mark: &Mark| match names.0[&mark.rule].pattern {
+        Node::Operation(operation, _) => Some(operation),
+        _ => None,
+    };
+    let is_branch = |mark: &Mark| operation(mark) == Some(Operation::Branch);
+    let has = |purpose| move |mark: &Mark| mark.purposes.contains(&purpose);
+
+    let swapped = "declare i32 @g(i32, i32)
+        define i32 @f(i32 %a, i32 %b) {
+          %x = call i32 @g(i32 %b, i32 %a)
+          %y = add i32 %x, 1
+          ret i32 %y
+        }";
+    let found = marks_of(&names, model, tools, "copies", swapped, &[], false);
+    assert!(found.iter().any(has(Purpose::Copy)), "{found:?}");
+
+    // An ISA without an instruction for this has a branch.
+    let chosen = "define i32 @f(i32 %a, i32 %b, i32 %x, i32 %y) {
+          %c = icmp slt i32 %a, %b
+          %z = select i1 %c, i32 %x, i32 %y
+          ret i32 %z
+        }";
+    marks_of(&names, model, tools, "select", chosen, &[], false);
+
+    // LLVM turns one of the two around.
+    for (name, targets) in [("near", "%one, label %two"), ("turned", "%two, label %one")] {
+        let ir = format!(
+            "define void @f(i32 %a, i32 %b, ptr %p) {{
+               %c = icmp slt i32 %a, %b
+               br i1 %c, label {targets}
+             one:
+               store volatile i32 %a, ptr %p
+               br label %two
+             two:
+               store volatile i32 %b, ptr %p
+               ret void
+             }}"
+        );
+        let found = marks_of(&names, model, tools, name, &ir, &[], false);
+        assert!(found.iter().any(is_branch), "{name}: {found:?}");
+    }
+
+    // The second block is longer than the reach.
+    let stores = "store volatile i32 %a, ptr %p\n".repeat(150);
+    let far = format!(
+        "define i32 @f(i32 %a, i32 %b, ptr %p) {{
+           %c = icmp slt i32 %a, %b
+           br i1 %c, label %far, label %near
+         near:
+           {stores}
+           ret i32 2
+         far:
+           ret i32 1
+         }}"
+    );
+    let reach = format!("-{}-test-reach=256", model.names.triple);
+    let found = marks_of(&names, model, tools, "far", &far, &[&reach], true);
+    assert!(found.iter().any(is_branch), "{found:?}");
+    assert!(found.iter().any(has(Purpose::LongJump)), "{found:?}");
 }
 
 /// The program's own accesses to its stack variables have no purpose, and those that LLVM adds
@@ -197,18 +305,10 @@ pub fn check_own_accesses(isa: &str, model: &TargetModel, tools: &Tools) {
         "define i32 @f(i32 %s0, ptr %from) {{\n  %own = alloca i32\n{loads}\
          \x20 store volatile i32 %s0, ptr %own\n{sums}  ret i32 %s40\n}}\n"
     );
-    let file = tools.write("marks-own.ll", &ir);
-    let object = tools.path("marks-own.o");
-    let output = ["-filetype=obj", "-o", object.to_str().unwrap()];
-    let mark = option(model);
-    let options = [&["-O2", &mark], &output[..]].concat();
-    tools.llc(&options, &file).succeeded();
-
     let names = Names::new(isa, model);
-    let marks = marks(&fs::read(&object).unwrap()).unwrap();
-    names.check(model, &object, &marks);
+    let marks = marks_of(&names, model, tools, "own", &ir, &[], false);
     let mut stores: BTreeMap<_, Vec<&Mark>> = BTreeMap::new();
-    for mark in marks.values() {
+    for mark in &marks {
         let pattern = &names.0[&mark.rule].pattern;
         if matches!(pattern, Node::Operation(Operation::Store(_), _)) {
             stores.entry(&mark.purposes).or_default().push(mark);
