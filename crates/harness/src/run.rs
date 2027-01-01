@@ -35,7 +35,7 @@ use crate::{
     tools::{
         self, Answer, Attempt, Call, Changed, CheckArguments, EntryDetails, FactList, ForOthers,
         Overview, ProblemKind, ProvedFact, ReportProblemArguments, Reported, RuleId, RuleWarning,
-        Tool, WorkListArguments,
+        SharedWarning, Tool, WorkListArguments,
     },
 };
 
@@ -316,7 +316,7 @@ impl<'m> Run<'m> {
             covered: covered.len(),
             all: covered.len() + missing.len(),
             missing: missing.into_iter().cloned().collect(),
-            warnings,
+            warnings: SharedWarning::join(warnings),
         }))
     }
 

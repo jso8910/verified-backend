@@ -182,7 +182,28 @@ fn the_generator_writes_them() {
     .unwrap();
 }
 
-/// The list is the one of the other rules, in both forms.
+/// A work list without its only warning about the rule `five`, which is the last one.
+fn without_five(list: &str) -> String {
+    const WHY: &str = "it is never used: LLVM replaces `mul` with";
+    if let Ok(mut list) = serde_json::from_str::<serde_json::Value>(list) {
+        let warnings = list["warnings"].as_array_mut().unwrap();
+        let is_five = |w: &serde_json::Value| w["rule"] == "five";
+        if let Some(last) = warnings.pop_if(|last| is_five(last)) {
+            assert!(last["text"].as_str().unwrap().starts_with(WHY), "{last}");
+        }
+        assert!(!warnings.iter().any(is_five));
+        return list.to_string();
+    }
+    let start = format!("  the rule `five`: {WHY}");
+    let others = list
+        .split_inclusive('\n')
+        .filter(|line| !line.starts_with(&start));
+    // Without another warning, the heading goes too.
+    others.collect::<String>().replace("Warnings:\n\n", "")
+}
+
+/// The list is the one of the other rules, in both forms. Only the warning about `five` comes
+/// on top, because no rule covers `mul`.
 #[test]
 fn the_work_list_leaves_them_out_and_says_so() {
     let with = write_rules("work-list", &format!("{FIVE}\n{}", complete()));
@@ -194,7 +215,8 @@ fn the_work_list_leaves_them_out_and_says_so() {
         });
         assert!(with.2 && without.2, "{}{}", with.1, without.1);
         assert!(!without.0.is_empty());
-        assert_eq!(with.0, without.0);
+        assert_ne!(with.0, without.0);
+        assert_eq!(without_five(&with.0), without_five(&without.0));
         assert_eq!(with.1, format!("{NAMED}{}", without.1));
     }
 
@@ -206,7 +228,8 @@ fn the_work_list_leaves_them_out_and_says_so() {
     let empty = write_rules("work-list-empty", "");
     let [mul, empty] =
         [&mul, &empty].map(|file| run(&["work-list", "toymin", file.to_str().unwrap()]));
-    assert_eq!(mul.0, empty.0);
+    assert_ne!(mul.0, empty.0);
+    assert_eq!(without_five(&mul.0), empty.0);
     assert_eq!(mul.1, format!("{NAMED}{}", empty.1));
 }
 

@@ -3119,7 +3119,9 @@ fn a_warning_names_the_rule_with_its_number() {
     assert_eq!(warning.rule, id("plain", &first));
     assert!(warning.text.starts_with("it is never used"));
     assert_eq!(again.rule, id("again", &second));
-    assert_eq!(overview(&run, "a", json!({})).warnings, second.warnings);
+    let shown = overview(&run, "a", json!({})).warnings.into_iter();
+    let shown: Vec<_> = shown.flat_map(|warning| warning.rules).collect();
+    assert_eq!(shown, [warning.rule.clone(), again.rule.clone()]);
     let shown = serde_json::to_value(warning).unwrap();
     let removed = change(&run, "a", "remove_rule", json!({ "rule": shown["rule"] }));
     assert!(removed.is_done, "{removed:?}");
@@ -3135,7 +3137,8 @@ const GENERAL: &str = "select general\n  (load32 (add $a #c))\n  LW rd=$dst imm=
 /// The warnings in `work_list`, by the names of their rules.
 fn warned(run: &Run) -> Vec<String> {
     let warnings = overview(run, "a", json!({})).warnings.into_iter();
-    warnings.map(|warning| warning.rule.name).collect()
+    let rules = warnings.flat_map(|warning| warning.rules);
+    rules.map(|rule| rule.name).collect()
 }
 
 fn remove(run: &Run, rule: &RuleId) -> Changed {
@@ -3200,6 +3203,27 @@ fn a_rule_for_one_constant_gets_a_warning_until_one_covers_all_registers() {
     // Nobody hears of a rule whose operation the same submission covers.
     let run = start("one-constant-together");
     assert_eq!(add(&run, "a", &[ROTATE_8, ROTATE]).warnings, []);
+}
+
+/// Q598: there can be very many rules of the search for products by one constant.
+#[test]
+fn work_list_joins_the_warnings_with_the_same_reason() {
+    let run = start_alone(model("toymin"), &folder("same-reason"));
+    let sixteen = ROTATE_8.replace('8', "16").replace("24", "16");
+    let double = "rewrite double\n  (mul $a 2)\n  (shl $a 1)";
+    let added = add(&run, "a", &[ROTATE_8, double, &sixteen]);
+    // The answer about a submission has one for each rule.
+    let [eight, double, sixteen] = &added.warnings[..] else {
+        panic!("{added:?}");
+    };
+    assert_eq!(eight.text, sixteen.text);
+    let shared = format!("for each of these rules: {}", eight.text);
+    let shown = serde_json::to_value(overview(&run, "a", json!({})).warnings).unwrap();
+    let expected = json!([
+        { "rules": [eight.rule, sixteen.rule], "text": shared },
+        { "rules": [double.rule], "text": double.text },
+    ]);
+    assert_eq!(shown, expected);
 }
 
 /// It is about an operation that only a `rewrite` makes, for an entry that needs both.

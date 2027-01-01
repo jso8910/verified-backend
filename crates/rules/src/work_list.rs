@@ -1654,8 +1654,8 @@ impl fmt::Display for WorkList {
 }
 
 /// Collects the names that have the same key, in the order of the first ones.
-fn grouped<'a, K: PartialEq>(names: impl Iterator<Item = (K, &'a str)>) -> Vec<(K, Vec<&'a str>)> {
-    let mut groups: Vec<(K, Vec<&str>)> = vec![];
+pub fn grouped<K: PartialEq, N>(names: impl Iterator<Item = (K, N)>) -> Vec<(K, Vec<N>)> {
+    let mut groups: Vec<(K, Vec<N>)> = vec![];
     for (key, name) in names {
         match groups.iter_mut().find(|(other, _)| *other == key) {
             Some((_, names)) => names.push(name),
