@@ -103,6 +103,12 @@ Lanai used the hand-written rules, and the others those of stage 4. On the four 
 - a) (recommended) Yes, the same rule for every operand that has names: if the description reads no flag with this name, the instruction needs no earlier one that sets it. Nothing is special for one ISA, and every rule still needs its proof. The prover gives a flag that nothing has set any value, so a rule that depends on it cannot be proved.
 - b) Only for the operators of loads and stores. This needs a special case in the check, and refuses a few right rules that are hardly useful.
 
+**A second part: may a test allow exactly one kind of undefined value?** LLVM's description of such a load lists the carry flag for all operators. If nothing has set the flag before, LLVM's own checks should require the mark `undef` for it (read in LLVM's source, not tried). But in the machine code of all test programs, [our test](testing.md) refuses every `undef`, because proved rules rely on the fact that no instruction reads an undefined value. So 24 of Lanai's 60 `mc` tests fail with the better check at the moment. All failures that the author saw are of this kind, but what comes after that point in these tests is not tested yet.
+
+- a) (recommended) The test allows only this: the mark `undef` for a flag, in an instruction whose printed operator reads no flag according to the ISA description. Every other `undef` still fails, also this one in an instruction that adds with carry. So the test also checks that these marks are right, and two deliberate mistakes must show that.
+- b) The compiler leaves the flag out of such an instruction. The test stays as it is, but it could not notice if a flag were left out wrongly.
+- c) The better check is not merged. Then the exception of Q559 b stays.
+
 **Q571: may one half sentence that the designer has not seen stay in an explanation for agents?** Nothing waits for this any more: both ordered runs use it, because [what Claude may do while the designer cannot be reached](decisions.md#small-details-that-the-coordinator-may-settle) (Q550 a, points 2 and 3) covers it. The designer decides afterwards. If they decide otherwise, the results of the runs say so.
 
 - `find_instructions` explains the signs in its answers. The approved text says: "An effect that begins with `if c:` happens only if `c` is not 0. Otherwise, its register keeps its value, or nothing is stored." Now, "unless the effect says what happens otherwise" follows.
