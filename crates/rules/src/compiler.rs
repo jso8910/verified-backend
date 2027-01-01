@@ -259,6 +259,8 @@ pub struct Compiler<'a> {
     solver: Solver<'a>,
     /// The conditions that [`Compiler::split`] has built.
     conditions: RefCell<HashMap<Asked, Condition>>,
+    /// The same for [`Compiler::can_calculate`], for a number and how many constants there are.
+    validities: RefCell<HashMap<(Number, usize), Condition>>,
     /// For a test: [`Compiler::why_hidden`] searches for all constants at once even if an
     /// example is enough.
     asks_everything: bool,
@@ -739,6 +741,7 @@ impl<'a> Compiler<'a> {
             rules: prepared.collect::<Result<_, _>>()?,
             solver: Solver::new(Arc::clone(cases)),
             conditions: RefCell::default(),
+            validities: RefCell::default(),
             asks_everything: false,
             most_steps_for_example: MAX_STEPS_FOR_WARNING,
             limits: Cell::new([MAX_STEPS, MAX_REWRITES]),
@@ -1102,13 +1105,9 @@ impl<'a> Compiler<'a> {
     fn can_calculate(&self, index: usize, numbers: &[Number], path: &Path) -> Result<(), String> {
         let name = &self.rules[index].rule.name;
         for number in numbers {
-            let is_valid = number.calculated(&unknowns(path.example().len()))?.is_valid;
-            let is_valid = self.solver.condition(is_valid);
-            let holds = |example: &Constants| number.evaluate(example).is_ok();
             let question = format!("for which constants the rewrite `{name}` can be calculated");
-            let [_, invalid] = self
-                .solver
-                .split(path.clone(), &is_valid, holds, &question)?;
+            let is_valid = self.validity(number, path.example().len(), &question)?;
+            let [_, invalid] = self.solver.split(path.clone(), &is_valid, &question)?;
             if invalid.is_some() {
                 return Err(format!(
                     "`{name}` shifts a number by less than 0 or more than 63"
@@ -1116,6 +1115,21 @@ impl<'a> Compiler<'a> {
             }
         }
         Ok(())
+    }
+
+    /// The condition that a number can be calculated.
+    fn validity(&self, number: &Number, count: usize, question: &str) -> Result<Condition, String> {
+        let asked = (number.clone(), count);
+        if let Some(known) = self.validities.borrow().get(&asked) {
+            return Ok(known.clone());
+        }
+        let is_valid = number.calculated(&unknowns(count))?.is_valid;
+        let number = number.clone();
+        let condition = (self.solver).condition(is_valid, count, question, move |_, example| {
+            number.evaluate(example).is_ok()
+        });
+        let mut known = self.validities.borrow_mut();
+        Ok(known.entry(asked).or_insert(condition).clone())
     }
 
     /// Whether `RuleSelector::oppositeBranch` can take the rule. It does when LLVM
@@ -1169,35 +1183,18 @@ impl<'a> Compiler<'a> {
         rule: Option<usize>,
         question: &str,
     ) -> Result<[Option<Path>; 2], String> {
-        // For known values of the program's constants.
-        let holds = |example: &Constants| self.holds(found, rule, example);
         let is_known = !found.constants.values().any(Number::has_constants);
         if is_known && found.conditions.is_empty() {
-            return Ok(match holds(path.example()) {
-                true => [Some(path), None],
-                false => [None, Some(path)],
-            });
+            let rule = rule.map(|index| self.rules[index].rule);
+            return Ok(
+                match holds(self.model, &found.constants, &[], rule, path.example()) {
+                    true => [Some(path), None],
+                    false => [None, Some(path)],
+                },
+            );
         }
-        let condition = self.condition(found, rule, path.example().len())?;
-        self.solver.split(path, &condition, holds, question)
-    }
-
-    /// Whether these constants meet the conditions of a match, and a rule, if there is one,
-    /// applies to the constants that it found.
-    fn holds(&self, found: &Match, rule: Option<usize>, example: &Constants) -> bool {
-        let is_met = |c: &Number| c.evaluate(example).is_ok_and(|value| value != 0);
-        let applies = |constants: &Constants| {
-            rule.is_none_or(|index| {
-                let rule = self.rules[index].rule;
-                rule.applies(self.model, constants).unwrap_or(false)
-            })
-        };
-        let constants = found.constants.iter().map(|(name, number)| {
-            let value = number.evaluate(example).ok()?;
-            Some((name.clone(), value))
-        });
-        let constants: Option<Constants> = constants.collect();
-        found.conditions.iter().all(is_met) && constants.as_ref().is_some_and(applies)
+        let condition = self.condition(found, rule, path.example().len(), question)?;
+        self.solver.split(path, &condition, question)
     }
 
     /// What [`Self::split`] asks for this many unknown constants. It is large for some
@@ -1207,6 +1204,7 @@ impl<'a> Compiler<'a> {
         found: &Match,
         rule: Option<usize>,
         count: usize,
+        question: &str,
     ) -> Result<Condition, String> {
         let asked = Asked {
             rule,
@@ -1233,10 +1231,37 @@ impl<'a> Compiler<'a> {
             let rule = self.rules[index].rule;
             conditions.push(rule.applicability(self.model, &constants)?);
         }
-        let condition = self.solver.condition(all(conditions));
+        let rule = rule.map(|index| self.rules[index].rule.clone());
+        let (constants, own) = (found.constants.clone(), found.conditions.clone());
+        let condition = all(conditions);
+        let condition =
+            (self.solver).condition(condition, count, question, move |model, example| {
+                holds(model, &constants, &own, rule.as_ref(), example)
+            });
         let mut known = self.conditions.borrow_mut();
         Ok(known.entry(asked).or_insert(condition).clone())
     }
+}
+
+/// Whether these values of the program's constants meet the conditions of a match, and a rule,
+/// if there is one, applies to the constants that it found.
+fn holds(
+    model: &TargetModel,
+    constants: &BTreeMap<String, Number>,
+    conditions: &[Number],
+    rule: Option<&Rule>,
+    example: &Constants,
+) -> bool {
+    let is_met = |c: &Number| c.evaluate(example).is_ok_and(|value| value != 0);
+    let applies = |constants: &Constants| {
+        rule.is_none_or(|rule| rule.applies(model, constants).unwrap_or(false))
+    };
+    let constants = constants.iter().map(|(name, number)| {
+        let value = number.evaluate(example).ok()?;
+        Some((name.clone(), value))
+    });
+    let constants: Option<Constants> = constants.collect();
+    conditions.iter().all(is_met) && constants.as_ref().is_some_and(applies)
 }
 
 /// See [`Compiler::program`].
