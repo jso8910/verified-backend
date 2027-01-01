@@ -1,4 +1,6 @@
 //! Q569: the start searches for another rule if the prover refuses one of the run now.
+use std::num::NonZero;
+
 use base::{ADD, WRONG_ADD, proved_by_another_prover};
 use harness::log::Optimizes;
 use search::Versions;
@@ -208,18 +210,20 @@ fn only_a_rule_that_the_prover_refuses_now_is_replaced() {
     proved_by_another_prover(&folder, &[]);
     let error = error_in(&folder, with("add"));
     assert!(error.contains("the rule `add` is proved again"), "{error}");
-    // There is no time to find out.
+    // There is no time to find out. The first rule is proved alone, so the error names it, and
+    // not the next one after a search.
     let error = {
         let _only = only_start();
         let (model, rules) = (model("toymin"), folder.join("rules"));
-        let late = Settings::new(Duration::ZERO);
-        Optimization::start(model, &folder, (RUN, NAME), &rules, late, with("add")).map(drop)
+        let late = Settings {
+            proofs_at_once: NonZero::<usize>::MIN,
+            ..Settings::new(Duration::ZERO)
+        };
+        Optimization::start(model, &folder, (RUN, NAME), &rules, late, with("constant")).map(drop)
     };
     let error = error.unwrap_err();
-    assert!(
-        error.contains("was proved before, but not again: unknown"),
-        "{error}"
-    );
+    let expected = "`constant` was proved before, but not again: unknown";
+    assert!(error.contains(expected), "{error}");
     let error = error_in(&folder, with("nothing"));
     assert_eq!(error, "the run run has no rule named `nothing`");
 
