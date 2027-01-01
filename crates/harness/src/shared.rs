@@ -2,10 +2,11 @@
 //! checks of a rule, the compiler and its end. A harness adds its own part with [`Harness`].
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
+    fs, io,
     num::NonZero,
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
+    slice,
     sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
@@ -354,6 +355,8 @@ pub(crate) struct History {
     pub runner: Vec<RunnerEvent>,
     /// Those that this program has found.
     contradictions: Vec<Contradiction>,
+    /// The line of the last [`Event::BetterRules`].
+    better: Option<u64>,
 }
 
 impl<'m, H: Harness<'m>> Shared<'m, H> {
@@ -505,7 +508,7 @@ impl<'m, H: Harness<'m>> Shared<'m, H> {
         Ok(())
     }
 
-    fn with(
+    pub(crate) fn with(
         cases: Arc<KnownCases<'m>>,
         name: &str,
         folder: PathBuf,
@@ -1475,7 +1478,7 @@ impl<'m, H: Harness<'m>> State<'m, H> {
     }
 
     /// Without the history, and without files.
-    fn new(
+    pub(crate) fn new(
         cases: &Arc<KnownCases<'m>>,
         log: Log,
         rules: Rules<'m>,
@@ -1519,15 +1522,20 @@ impl<'m, H: Harness<'m>> State<'m, H> {
 
     /// Remembers what follows from a line of the log.
     fn follow(&mut self, model: &TargetModel, number: u64, event: &Event) {
-        self.history.add(event);
+        self.history.add(number, event);
         H::add(&mut self.own, model, number, event);
         self.bell.ring();
     }
 }
 
 impl History {
-    fn add(&mut self, event: &Event) {
+    pub fn add(&mut self, number: u64, event: &Event) {
         match event {
+            Event::BetterRules(_) => self.better = Some(number),
+            // No agent works on a later part. Only its files are missing.
+            Event::Changed(change) if self.better == Some(change.call()) => {
+                self.end = Some(End::Ending);
+            }
             Event::Writing { files } => self.written.push(files.clone()),
             Event::Ending => self.end = Some(End::Ending),
             // The rules could not be written then, and the run went on.
@@ -1879,19 +1887,10 @@ pub fn write_whole(folder: &Path, files: &Files, earlier: &[Files]) -> Result<()
     if folder.exists() {
         // They were replaced, or are from a time when the folder was written again.
         remove_old()?;
-        let count = fs::read_dir(folder).map_err(explain)?.count();
-        let has = |files: &Files| {
-            let is_same = |(name, text): (&String, &String)| {
-                fs::read_to_string(folder.join(name)).is_ok_and(|old| old == *text)
-            };
-            count == files.len() && files.iter().all(is_same)
-        };
-        if has(files) {
+        if has_one_of(folder, slice::from_ref(files)).map_err(explain)? {
             return Ok(());
         }
-        if !earlier.iter().any(has) {
-            return Err(format!("{} has other files already", folder.display()));
-        }
+        may_replace(folder, earlier)?;
     }
     emit::write(&new, files).map_err(explain)?;
     if folder.exists() {
@@ -1899,6 +1898,26 @@ pub fn write_whole(folder: &Path, files: &Files, earlier: &[Files]) -> Result<()
     }
     fs::rename(&new, folder).map_err(explain)?;
     remove_old()
+}
+
+/// Whether the folder has exactly the files of one of these.
+fn has_one_of(folder: &Path, all: &[Files]) -> io::Result<bool> {
+    let count = fs::read_dir(folder)?.count();
+    Ok(all.iter().any(|files| {
+        let is_same = |(name, text): (&String, &String)| {
+            fs::read_to_string(folder.join(name)).is_ok_and(|old| old == *text)
+        };
+        count == files.len() && files.iter().all(is_same)
+    }))
+}
+
+/// An error if [`write_whole`] would refuse to replace what is in this folder.
+pub fn may_replace(folder: &Path, earlier: &[Files]) -> Result<(), String> {
+    let explain = |error| format!("cannot read {}: {error}", folder.display());
+    match !folder.exists() || has_one_of(folder, earlier).map_err(explain)? {
+        true => Ok(()),
+        false => Err(format!("{} has other files already", folder.display())),
+    }
 }
 
 /// The file with the log of a run `RUN` or an optimization `RUN/NAME`, for whoever only reads it.

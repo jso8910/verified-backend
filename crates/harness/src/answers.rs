@@ -12,7 +12,7 @@ use search::Versions;
 
 use crate::{
     log::{Contradiction, Earlier, Event, Line, SearchedAgain, StackPointer, Verdict, word},
-    proved::{Logged, Marked, NotProved, contradiction, rules_after},
+    proved::{Logged, Marked, NotProved, contradiction, rules_after, rules_of_run},
     tools::{Call, CheckArguments},
 };
 
@@ -144,15 +144,15 @@ impl Answers {
         answers
     }
 
-    /// The answers in the log of this run about the rules that it has at its end. An
+    /// The answers in the log of this run about its rules, see [`rules_of_run`]. An
     /// optimization compares its own answers with them too, because it need not start with
     /// these rules, and they are still used (Q317).
     pub fn of_run(model: &TargetModel, run: &str, lines: &[Line]) -> Result<Self, String> {
-        let rules = rules_after(model, lines)?;
+        let rules = rules_of_run(model, lines)?;
         Self::read(model, lines).about(model, run, &rules)
     }
 
-    /// Only the answers about these rules, which the run has at its end, see [`Self::of_run`].
+    /// Only the answers about these rules, each as one of this run, see [`Self::of_run`].
     pub fn about(self, model: &TargetModel, run: &str, rules: &[Logged]) -> Result<Self, String> {
         let mut answers = self;
         let rules = rules.iter().map(|rule| {
@@ -256,6 +256,9 @@ impl Answers {
     ) {
         if let Event::Started { prover, .. } | Event::Continued { prover, .. } = event {
             self.prover.clone_from(prover);
+        }
+        if let Event::BetterRules(better) = event {
+            self.prover = Some(better.prover.clone());
         }
         if let Event::Optimizes(start) = event {
             self.prover = Some(start.prover.clone());

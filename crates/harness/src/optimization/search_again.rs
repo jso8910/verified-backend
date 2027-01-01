@@ -13,6 +13,7 @@ use crate::{
     log::{Event, Line, Optimizes, SearchedAgain, StartRule},
     proved::{Logged, contradiction_in_search, refused_now},
     run::Settings,
+    unused_name::with_unused_name,
 };
 
 /// As in the search of a run. The same number is in `find` in `crates/search/src/found.rs`, so
@@ -135,19 +136,9 @@ fn find(
         ));
     };
     let set = RuleSet::parse(model, text)?;
-    let mut rule = set
-        .rules
-        .into_iter()
-        .next()
-        .ok_or("it found an empty text")?;
-    let first = rule.name.clone();
-    let mut count = 1;
-    while rules.iter().any(|known| known.name == rule.name) {
-        count += 1;
-        rule.name = format!("{first}.{count}");
-    }
-    // Exactly as a log is read, because origins are compared as texts.
-    let split = RuleSet::split(model, &rule.text(model)).map_err(String::from)?;
-    let (text, rule) = split.into_iter().next().ok_or("it found an empty text")?;
-    Ok((rule.name, text))
+    let rule = set.rules.into_iter().next();
+    let rule = rule.ok_or("it found an empty text")?;
+    with_unused_name(model, rule, |name| {
+        rules.iter().any(|known| known.name == name)
+    })
 }

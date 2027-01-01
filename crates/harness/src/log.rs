@@ -102,6 +102,10 @@ pub enum Event {
     /// The rules of the search are proved again, and the ones that the compiler can use
     /// together are chosen. They are in the next [`Self::Changed`].
     SearchChecked(SearchChecked),
+    /// The run had ended, and a later part of it has better rules from a new search without an
+    /// LLM (Q607). Its rules get the number of this line, and the next [`Self::Changed`] has
+    /// them. Without that line, nothing has happened. After it, no agent can change anything.
+    BetterRules(Box<BetterRules>),
     /// All rules are proved again, because the run is about to end, or stops before that.
     ProvedAgain(Questions),
     /// The rules changed. Only [`crate::proved`] writes this.
@@ -176,6 +180,7 @@ impl Event {
             | Self::Answered { questions, .. }
             | Self::Optimization(OptimizationEvent::Moved { questions, .. }) => Some(questions),
             Self::Optimizes(start) => Some(&start.questions),
+            Self::BetterRules(better) => Some(&better.questions),
             _ => None,
         }
     }
@@ -270,6 +275,41 @@ impl SearchedAgain {
             self.old_name, self.new_name
         )
     }
+}
+
+/// A later part of a finished run, see [`Event::BetterRules`].
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BetterRules {
+    /// The origin of the new rules is `search:RUN/PART`.
+    pub part: String,
+    /// The finished run with only a search that has found them.
+    pub search: String,
+    /// A hash of its log.
+    pub search_log: String,
+    pub proof_seconds: f64,
+    pub question_seconds: f64,
+    /// What gives all answers from here on, as in [`Event::Started`].
+    pub prover: Versions,
+    pub replaced: Vec<BetterRule>,
+    /// The warnings about rules that the compiler never uses any more, although it did before.
+    pub never_used: Vec<String>,
+    /// About all rules that the run has afterwards.
+    #[serde(flatten)]
+    pub questions: Questions,
+}
+
+/// One rule that was replaced, and the better one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BetterRule {
+    pub old_name: String,
+    pub old: String,
+    /// The line of this log that the old rule is from.
+    pub old_line: u64,
+    /// Several old rules can have the same new one.
+    pub new_name: String,
+    pub new: String,
+    /// The costs of both, for people: first those of the new rule.
+    pub costs: String,
 }
 
 /// What happens in an optimization. A submission is known by the line of its call, because

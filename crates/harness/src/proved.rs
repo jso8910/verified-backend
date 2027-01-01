@@ -40,8 +40,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     answers::{Answers, New},
     log::{
-        Contradiction, Event, FactTimes, Line, Log, MovesSp, Proof, Questions, Solver,
-        StackPointer, Verdict,
+        BetterRule, BetterRules, Contradiction, Event, FactTimes, Line, Log, MovesSp, Proof,
+        Questions, Solver, StackPointer, Verdict,
     },
     review::{no_list, waiting},
     run::Settings,
@@ -555,6 +555,10 @@ pub struct Change {
     call: u64,
     removed: Vec<String>,
     added: Vec<String>,
+    /// For each new rule, the name of the removed one whose place it gets. Empty if all of them
+    /// get the place of the first removed one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    places: Vec<String>,
     /// The steps with which new rules are proved, by the name of the rule, as [`Steps`]
     /// writes them. Most rules have none.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -618,16 +622,23 @@ pub fn rules_after(model: &TargetModel, lines: &[Line]) -> Result<Vec<Logged>, S
     let mut changes = 0;
     for line in lines {
         let start: Vec<_>;
-        let (call, removed, new, mut steps) = match &line.event {
+        let (call, removed, new, places, mut steps) = match &line.event {
             Event::Changed(change) => {
                 changes += 1;
                 let steps = change.steps.clone();
-                (change.call, &change.removed[..], &change.added, steps)
+                let Change {
+                    call,
+                    removed,
+                    added,
+                    places,
+                    ..
+                } = change;
+                (*call, &removed[..], added, &places[..], steps)
             }
             // Those of another run, in its order.
             Event::Optimizes(first) => {
                 start = first.rules.iter().map(|rule| rule.text.clone()).collect();
-                (line.number, &[][..], &start, first.steps.clone())
+                (line.number, &[][..], &start, &[][..], first.steps.clone())
             }
             _ => continue,
         };
@@ -651,9 +662,34 @@ pub fn rules_after(model: &TargetModel, lines: &[Line]) -> Result<Vec<Logged>, S
         if let Some(name) = steps.keys().next() {
             return Err(explain(format!("steps for `{name}`, which is not added")));
         }
-        texts = exchange(texts, |rule| &rule.name, removed, added).map_err(explain)?;
+        let changed = match places {
+            [] => exchange(texts, |rule| &rule.name, removed, added),
+            _ => exchange_in_places(texts, removed, added, places),
+        };
+        texts = changed.map_err(explain)?;
     }
     Ok(texts)
+}
+
+/// The rules after the log of a run, and those that a later part of it has replaced with better
+/// ones. An answer about one of these still contradicts others as before (Q625): only the cost
+/// of the rule was the reason, and earlier parts have used it.
+pub fn rules_of_run(model: &TargetModel, lines: &[Line]) -> Result<Vec<Logged>, String> {
+    let mut all = rules_after(model, lines)?;
+    for (index, line) in lines.iter().enumerate() {
+        let Event::Changed(change) = &line.event else {
+            continue;
+        };
+        let mut before = lines[..index].iter();
+        let is_better =
+            |line: &Line| line.number == change.call && matches!(line.event, Event::BetterRules(_));
+        if before.any(is_better) {
+            let mut before = rules_after(model, &lines[..index])?;
+            before.retain(|rule| change.removed.contains(&rule.name));
+            all.extend(before);
+        }
+    }
+    Ok(all)
 }
 
 fn is_optimization(lines: &[Line]) -> bool {
@@ -667,6 +703,81 @@ pub enum NotChanged {
     /// Another one came first, so whoever checked this one must check it again.
     Outdated,
     Refused(String),
+}
+
+/// Better rules in the place of old ones, with all rules of the run proved again. The log does not
+/// have the change yet.
+pub struct Better<'m> {
+    rules: Rules<'m>,
+    change: Change,
+}
+
+impl<'m> Better<'m> {
+    /// `lines` is the whole log of the run, and `event` the next line, still without the answers
+    /// that this returns. Nothing is written. The old rules that are replaced are not proved: nobody
+    /// uses them any more.
+    pub fn prove(
+        cases: &Arc<KnownCases<'m>>,
+        lines: &[Line],
+        event: &BetterRules,
+        answers: &mut Answers,
+        settings: &Settings,
+    ) -> Result<(Self, Questions), NotAgain> {
+        let call = lines.len() as u64;
+        let mut change = Change {
+            call,
+            removed: vec![],
+            added: vec![],
+            places: vec![],
+            // The search proves without steps.
+            steps: BTreeMap::new(),
+        };
+        for BetterRule { old_name, new, .. } in &event.replaced {
+            change.removed.push(old_name.clone());
+            if !change.added.contains(new) {
+                change.added.push(new.clone());
+                change.places.push(old_name.clone());
+            }
+        }
+        let line = |number, event| Line {
+            number,
+            milliseconds: 0,
+            event,
+        };
+        let mut lines = lines.to_vec();
+        lines.push(line(call, Event::BetterRules(Box::new(event.clone()))));
+        lines.push(line(call + 1, Event::Changed(change.clone())));
+        let (rules, questions) = Rules::restore(cases, &lines, answers, settings)?;
+        Ok((Self { rules, change }, questions))
+    }
+
+    pub fn rules(&self) -> &Rules<'m> {
+        &self.rules
+    }
+
+    /// Writes both lines. `event` is that of [`Self::prove`], with the answers. If the program is
+    /// killed between them, the run has no new rules, and this can be repeated.
+    pub fn commit(
+        self,
+        event: BetterRules,
+        log: &mut Log,
+    ) -> Result<(Rules<'m>, [Line; 2]), String> {
+        let Self { rules, change } = self;
+        let mut append = |event: Event| {
+            let number = log.append(event.clone())?;
+            Ok::<_, String>(Line {
+                number,
+                milliseconds: 0,
+                event,
+            })
+        };
+        let first = append(Event::BetterRules(Box::new(event)))?;
+        if first.number != change.call {
+            return Err("the log has other lines than before the proofs".into());
+        }
+        let second = append(Event::Changed(change))?;
+        Ok((rules, [first, second]))
+    }
 }
 
 #[derive(Clone)]
@@ -912,6 +1023,7 @@ impl<'m> Rules<'m> {
             call,
             removed: removed.to_vec(),
             added: added.iter().map(|rule| rule.0.text.clone()).collect(),
+            places: vec![],
             steps: added
                 .iter()
                 .filter_map(|ProvedRule(marked, _, steps)| {
@@ -976,6 +1088,33 @@ fn exchange<T>(
     let count = |new: &String| rules.iter().filter(|rule| name(rule) == new).count();
     match new.iter().find(|name| count(name) > 1) {
         Some(name) => Err(format!("there is already a rule named `{name}`")),
+        None => Ok(rules),
+    }
+}
+
+/// The same, but each new rule gets the place of the removed one with this name.
+fn exchange_in_places(
+    mut rules: Vec<Logged>,
+    removed: &[String],
+    added: Vec<Logged>,
+    places: &[String],
+) -> Result<Vec<Logged>, String> {
+    if added.len() != places.len() {
+        return Err("another number of places than of new rules".into());
+    }
+    for (new, place) in added.into_iter().zip(places) {
+        let is_old = |rule: &Logged| rule.name == *place && removed.contains(place);
+        let index = rules.iter().position(is_old);
+        let index = index.ok_or_else(|| format!("no removed rule has the place `{place}`"))?;
+        rules[index] = new;
+    }
+    // Those that are left share a new rule with another one. All names are checked here.
+    let others = removed.iter().filter(|name| !places.contains(name));
+    let others: Vec<_> = others.cloned().collect();
+    let rules = exchange(rules, |rule| &rule.name, &others, vec![])?;
+    let mut names = BTreeSet::new();
+    match rules.iter().find(|rule| !names.insert(&rule.name)) {
+        Some(rule) => Err(format!("there is already a rule named `{}`", rule.name)),
         None => Ok(rules),
     }
 }

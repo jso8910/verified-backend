@@ -53,9 +53,10 @@ use crate::{
     origins::{LogOf, ReadLog, Source, full_name, source_of, start_origins},
     proved::{
         Logged, Marked, NotChanged, NotProved, ProvedRule, Rules, View, preview, prove,
-        prove_longer, rules_after, set_of,
+        prove_longer, rules_after, rules_of_run, set_of,
     },
     review::{endless, missing, objections, review, selection},
+    run::is_no_part,
     shared::{
         COMPILER, Harness, Settings, Shared, State, Step, also, contradictions_in, current,
         files_of, first_part, fitting, folder_of, log_of, no_longer_than, not_again, proofs_in,
@@ -567,14 +568,14 @@ impl<'m> Harness<'m> for Improvement<'m> {
                 .ok_or_else(|| "nobody knows where this rule of the start is from".into());
         };
         let source = usize::try_from(change).ok();
-        let source = source.and_then(|change| own.added_by.get(change).copied().flatten());
+        let source = source.and_then(|change| own.added_by.get(change)?.as_ref());
         let source = source.ok_or_else(|| {
             format!(
                 "the log does not say who added it with the change {}",
                 rule.number
             )
         })?;
-        Ok(source(name.into()))
+        Ok(source.origin(name))
     }
 
     fn tools(own: &Work, agent: &str) -> &'static [Tool] {
@@ -752,7 +753,7 @@ fn check_isa(lines: &[Line], isa: &str, who: &str) -> Result<(), String> {
 }
 
 /// The log of a finished run, and its lines.
-fn read_run(isa: &str, folder: &Path, run: &str) -> Result<(Log, Vec<Line>), String> {
+pub(crate) fn read_run(isa: &str, folder: &Path, run: &str) -> Result<(Log, Vec<Line>), String> {
     let (log, lines) = Log::open(folder)?;
     check_isa(&lines, isa, &format!("the run {run}"))?;
     match lines.first().map(|line| &line.event) {
@@ -864,17 +865,17 @@ fn origins_by_text(
 
 /// An optimization, and where the logs and the files of its run are.
 #[derive(Clone)]
-struct Place {
+pub(crate) struct Place {
     /// The folder of all runs, and the one for the files of all runs.
-    runs: PathBuf,
-    finished: PathBuf,
-    run: String,
-    name: String,
+    pub runs: PathBuf,
+    pub finished: PathBuf,
+    pub run: String,
+    pub name: String,
 }
 
 /// What [`Place::tell`] has found and done.
 #[derive(Default)]
-struct Told {
+pub(crate) struct Told {
     /// All contradictions in the logs, and those about rules of the run.
     found: Vec<Contradiction>,
     of_run: Vec<Contradiction>,
@@ -883,7 +884,7 @@ struct Told {
     /// Whether there can be others, because something could not be read.
     is_unsure: bool,
     /// What was not possible, for whoever started this.
-    problems: Vec<String>,
+    pub problems: Vec<String>,
     /// None if they could not be read.
     answers: Option<AnswersOfRun>,
     /// What the starts of these optimizations have refused, with their names.
@@ -891,7 +892,7 @@ struct Told {
 }
 
 /// Why nobody may use some rules, see [`Place::ask_others`].
-struct Against {
+pub(crate) struct Against {
     why: String,
     /// As in [`Told`].
     problems: Vec<String>,
@@ -899,7 +900,7 @@ struct Against {
 
 impl Against {
     /// `what` happens because of it.
-    fn explain(self, what: &str) -> String {
+    pub fn explain(self, what: &str) -> String {
         also(format!("{what}, because {}", self.why), self.problems)
     }
 }
@@ -975,7 +976,7 @@ impl Place {
         }
         let known_to_run = told.of_run.len();
         let rules = of_run.and_then(|(lines, log)| {
-            let rules = rules_after(model, &lines)?;
+            let rules = rules_of_run(model, &lines)?;
             let answers = Answers::read(model, &lines);
             let same = rules.iter().map(|rule| {
                 let same = match answers.rule(&rule.text) {
@@ -1101,6 +1102,20 @@ impl Place {
     /// any of its optimizations has a contradiction about one of these rules, or cannot be read.
     /// The rules are [`Rule::without_names`].
     fn ask_others(&self, model: &TargetModel, rules: &[Rule]) -> Result<Told, Against> {
+        let name = full_name(&self.run, &self.name);
+        let next = format!(
+            "repair or move this log, and then use `vb final-rules {name}` or `--continue`"
+        );
+        self.ask_others_then(model, rules, &next)
+    }
+
+    /// The same. `next` says what to do if a log cannot be read.
+    pub fn ask_others_then(
+        &self,
+        model: &TargetModel,
+        rules: &[Rule],
+        next: &str,
+    ) -> Result<Told, Against> {
         let unknown = |error| Against {
             why: format!("nobody knows which other optimizations there are: {error}"),
             problems: vec![],
@@ -1117,10 +1132,7 @@ impl Place {
         });
         let why = match reason_of(&all) {
             None if told.is_unsure => {
-                let name = full_name(&self.run, &self.name);
-                told.hint(&format!(
-                    "repair or move this log, and then use `vb final-rules {name}` or `--continue`"
-                ));
+                told.hint(next);
                 format!(
                     "nobody knows whether the prover contradicts itself about one of them: a log \
                      of {} cannot be read",
@@ -1197,7 +1209,7 @@ impl Place {
 
 /// All optimizations of the run, also those that cannot be read: whoever reads them then gets
 /// the error.
-fn optimizations_of(runs: &Path, run: &str) -> Result<Vec<String>, String> {
+pub(crate) fn optimizations_of(runs: &Path, run: &str) -> Result<Vec<String>, String> {
     let folder = folder_of(runs, run)?;
     let explain = |error| format!("{}: {error}", folder.display());
     let mut names = vec![];
@@ -1329,13 +1341,13 @@ pub fn lines_in(folder: &Path) -> Result<Vec<Line>, String> {
 }
 
 /// The whole log in this folder.
-fn bytes_in(folder: &Path) -> Result<Vec<u8>, String> {
+pub(crate) fn bytes_in(folder: &Path) -> Result<Vec<u8>, String> {
     let file = folder.join(log::FILE);
     fs::read(&file).map_err(|error| format!("{}: {error}", file.display()))
 }
 
 /// The lines of this log, which is from this folder.
-fn lines_of(folder: &Path, log: &[u8]) -> Result<Vec<Line>, String> {
+pub(crate) fn lines_of(folder: &Path, log: &[u8]) -> Result<Vec<Line>, String> {
     let explain = |error| format!("{}: {error}", folder.join(log::FILE).display());
     log::parse(log::complete(log)).map_err(explain)
 }
@@ -1716,6 +1728,10 @@ impl<'m> Optimization<'m> {
                 return Err("a rule is only searched again for a start from the run itself".into());
             }
             Self::has_rule(model, base.runs, base.run, rule)?;
+        }
+        // One that cannot be read gives its error below.
+        if let Ok(lines) = lines_in(&folder_of(base.runs, base.run)?) {
+            is_no_part(&lines, (base.run, name))?;
         }
         // Opening a log makes the folder, so this must know that there is a run.
         let told = Self::tell_first(model, base.runs, (base.run, name), base.finished, false)?;
@@ -4554,7 +4570,7 @@ impl<'m> Work<'m> {
                 }
             }
             Event::Changed(change) => {
-                let source = self.accept_calls.get(&change.call()).copied();
+                let source = self.accept_calls.get(&change.call()).cloned();
                 self.added_by.push(source);
                 self.accepted(model, line, change.call());
             }

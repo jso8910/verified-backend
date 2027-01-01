@@ -16,8 +16,25 @@ use crate::{
     tools::Call,
 };
 
-/// Makes the origin from the name of the run, or from `RUN/NAME`.
-pub(crate) type Source = fn(String) -> Origin;
+/// Who added rules.
+#[derive(Clone, Debug)]
+pub(crate) enum Source {
+    Llm,
+    Search,
+    /// The later part of a run with this name, see [`Event::BetterRules`].
+    Part(String),
+}
+
+impl Source {
+    /// The origin in the log with this name, which is that of the run or `RUN/NAME`.
+    pub fn origin(&self, name: &str) -> Origin {
+        match self {
+            Self::Llm => Origin::Llm(name.into()),
+            Self::Search => Origin::Search(name.into()),
+            Self::Part(part) => Origin::Search(full_name(name, part)),
+        }
+    }
+}
 
 /// How many rules a mismatch names.
 const NAMED: usize = 5;
@@ -45,8 +62,9 @@ pub(crate) fn source_of(event: &Event, log: LogOf) -> Option<Source> {
                 call: Call::Accept(_),
                 ..
             },
-        ) => Some(Origin::Llm),
-        (LogOf::Run, Event::Searched(_)) => Some(Origin::Search),
+        ) => Some(Source::Llm),
+        (LogOf::Run, Event::Searched(_)) => Some(Source::Search),
+        (LogOf::Run, Event::BetterRules(better)) => Some(Source::Part(better.part.clone())),
         _ => None,
     }
 }
@@ -60,7 +78,7 @@ pub(crate) fn no_source(number: u64, log: LogOf) -> String {
     format!("line {} of the log {what}", number + 1)
 }
 
-/// The name of an optimization in origins, and for everybody outside of its run.
+/// The name of an optimization, or of a later part of a run, in origins, and for everybody outside of its run.
 pub fn full_name(run: &str, optimization: &str) -> String {
     format!("{run}/{optimization}")
 }
@@ -153,8 +171,9 @@ pub(crate) fn start_origins(
             Some(name) => (LogOf::Optimization, full_name(run, name)),
             None => (LogOf::Run, run.clone()),
         };
+        let source = source.as_ref();
         let source = source.ok_or_else(|| format!("{log}: {}: {text}", no_source(*line, of)))?;
-        Ok(source(full))
+        Ok(source.origin(&full))
     });
     origins.collect()
 }
@@ -180,7 +199,7 @@ fn added_rules(model: &TargetModel, name: Option<&str>, lines: &[Line]) -> Added
             let call = change.call();
             let rules = change.added().iter();
             let rules = rules.flat_map(|text| RuleSet::split(model, text).unwrap_or_default());
-            all.extend(rules.map(|(text, _)| ((call, text), sources.get(&call).copied())));
+            all.extend(rules.map(|(text, _)| ((call, text), sources.get(&call).cloned())));
         }
     }
     all
@@ -201,7 +220,7 @@ fn searched_rule(name: &str, line: u64, first: &Optimizes) -> Added {
     let again = first.searched_again.iter();
     let again = again.filter(|again| again.optimization == name);
     again
-        .map(|again| ((line, again.new.clone()), Some(Origin::Search as Source)))
+        .map(|again| ((line, again.new.clone()), Some(Source::Search)))
         .collect()
 }
 
@@ -244,7 +263,7 @@ fn logged_origins(
         let origin = match log {
             // No accepted change has this number.
             LogOf::Optimization if rule.number == 0 => start.get(&*rule.text).cloned(),
-            _ => sources.get(&rule.call).map(|source| source(name.into())),
+            _ => sources.get(&rule.call).map(|source| source.origin(name)),
         };
         let origin = origin.ok_or_else(|| no_source(rule.call, log))?;
         Ok((rule, origin))
