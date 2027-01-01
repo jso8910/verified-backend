@@ -115,6 +115,9 @@ pub struct Settings {
     /// one for each processor. Each needs 50 to 70 MB, and without enough memory, a right rule
     /// can be refused (Q440, Q501).
     pub proofs_at_once: NonZero<usize>,
+    /// How long the calculations about all rules together can take in one check of a submission
+    /// (Q579). Only an optimization has this limit. A run that continues can have another one.
+    pub check_limit: Duration,
 }
 
 impl Settings {
@@ -139,6 +142,7 @@ impl Settings {
             report_characters: 10_000,
             calls_at_once: 4,
             proofs_at_once: NonZero::new(16).expect("it is not 0"),
+            check_limit: Duration::from_secs(600),
         }
     }
 
