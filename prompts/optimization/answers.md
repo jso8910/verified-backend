@@ -217,6 +217,10 @@ The tool does not compare the costs of `rewrite` rules yet
 
 The tool cannot yet show how often the benchmark uses a rule
 
+### more rules
+
+These are not all rules that fit. To see the rest, call this again with a `pattern`, or with a narrower one, such as `(add _ #_)`. The tool cannot yet show how often the benchmark uses a rule
+
 ### no submission
 
 you have no submission {{number}}

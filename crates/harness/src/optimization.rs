@@ -2029,11 +2029,16 @@ impl<'m> Optimization<'m> {
         });
         let wanted: Vec<_> = wanted.collect();
         let count = wanted.len();
-        let rules = fitting(wanted.into_iter(), self.settings.shown_characters);
+        let rules = fitting(wanted.into_iter(), self.settings.listed_characters);
+        let left_out = count - rules.len();
         Ok(Answer::Rules(ListedRules {
-            left_out: count - rules.len(),
+            left_out,
             rules,
-            note: text("no uses"),
+            note: text(if left_out > 0 {
+                "more rules"
+            } else {
+                "no uses"
+            }),
         }))
     }
 

@@ -1973,6 +1973,7 @@ Two limits against long and many questions to the orchestrator (Q421 and Q425, 3
   - **Rules of one idea with the same outermost operation are one question** (Q523, option a, 31 December 2026, passed on by vb-advisor). They count once for the limit, and the orchestrator sees them together, because it decides about them together anyway. What needs an answer, and who gives it, does not change. Built.
     - **A rule that joins an open question gives no new message** (Q529, option a, 31 December 2026, passed on by vb-advisor). `overview` shows the question with all its rules, and the answer holds for all of them, also for one that the orchestrator has not seen. Built.
   - **A question that alone is longer than that is refused,** and the answer says so. The agent can split its submission (chosen by Claude, 31 December 2026).
+  - **`list_rules` shows at most 30,000 characters,** and its note then asks for a `pattern` (chosen by Claude, 31 December 2026, recommended by the reviewer too). With 100,000, the list filled the conversations of eight agents in [the first real run](harnesses.md#the-first-real-run-rv32im).
   - At the limit of open questions, a question is refused with the sentence of Q468 if no orchestrator works any more (chosen by Claude, 31 December 2026).
 
 ## Test programs
