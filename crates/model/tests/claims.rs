@@ -1883,6 +1883,43 @@ fn placed_values_do_not_hide_an_undefined_case() {
     assert_eq!(undefined(&verdict), (0, "the divisor in rB is 0"));
 }
 
+/// The compiler can also change flags before an instruction.
+#[test]
+fn placed_flags_replace_what_an_instruction_wrote() {
+    let (machine, abi) = (isa_lanai::machine(), isa_lanai::abi::abi());
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let semantics = Semantics::new(&model);
+    let flag = |name: &str| {
+        let mut roles = abi.registers.roles.iter();
+        let register = roles.find(|role| role.name == name).unwrap().register;
+        constant(register.identifier.into(), register.identifier_width.into())
+    };
+    let [carry, zero] = ["sr_c", "sr_z"].map(flag);
+    let address = semantics.unknown(0, 32);
+    let chosen = semantics.unknown(1, 1);
+    let mut sequence = semantics.sequence();
+    // This sets both flags.
+    push(&model, &mut sequence, "SUBS_R", &[x(0), x(0), x(0)]);
+    let values = [(carry.clone(), chosen.clone()), (x(5), constant(7, 32))];
+    sequence.place(&address, &values).unwrap();
+    let is_placed = equal(sequence.register(&carry, 1).unwrap(), chosen);
+    let is_kept = equal(sequence.register(&zero, 1).unwrap(), constant(1, 1));
+    let is_seven = equal(value(&mut sequence, &x(5)), constant(7, 32));
+    for holds in [is_placed, is_kept, is_seven] {
+        let verdict = prove(&semantics, &[&sequence], &[], &holds);
+        assert_eq!(verdict, Verdict::Proved);
+    }
+    let is_set = equal(sequence.register(&carry, 1).unwrap(), constant(1, 1));
+    let verdict = prove(&semantics, &[&sequence], &[], &is_set);
+    assert!(is_refuted(&verdict), "{verdict:?}");
+
+    // A flag holds no number, and a register no single bit.
+    let bit = constant(1, 1);
+    for (register, value) in [(carry, constant(1, 32)), (x(5), bit)] {
+        assert!(sequence.place(&address, &[(register, value)]).is_err());
+    }
+}
+
 /// LLVM never writes Lanai's `or` with a high half of 0, because it writes the same
 /// constant in another way. The linker can still put a 0 there.
 #[test]

@@ -12,6 +12,8 @@
 //!   this for each operand by itself, so an instruction that reads a value twice
 //!   can find it in two registers. So only one thing is known about two operands of
 //!   an instruction: if they are in the same register, they have the same value.
+//!   A flag that an instruction does not read, according to the target model, has a
+//!   new unknown value there. See [`Run::forgotten`].
 //!
 //! The second way includes registers that the first one rules out, such as one
 //! for two equal values, or two for the same one. The first one finds mistakes that
@@ -35,6 +37,7 @@ use isa_spec::{
 use model::{
     TargetModel, Write,
     conditions::{any, both, choose, either, negate},
+    is_flag,
     places::{is_multiple, number, offset, same_number},
     sequence::{Semantics, Sequence, Verdict},
 };
@@ -242,6 +245,8 @@ struct Instruction {
     operands: HashMap<usize, Expr>,
     /// The word near the code that it loads.
     pool: Option<Expr>,
+    /// See [`Run::forgotten`].
+    forgotten: Vec<(ArchitecturalRegister, Expr)>,
 }
 
 struct Run<'r> {
@@ -534,6 +539,7 @@ impl<'r> Run<'r> {
             registers,
             operands: HashMap::new(),
             pool: None,
+            forgotten: self.forgotten(index),
         };
         let mut known = vec![None; step.operands.len()];
         for (position, operand) in step.operands.iter().enumerate() {
@@ -550,6 +556,41 @@ impl<'r> Run<'r> {
         let encodable = self.question.semantics.encodable(step.form, &known);
         self.question.assume(encodable);
         Ok(instruction)
+    }
+
+    /// A new unknown value for each flag that the instruction does not read, or that no
+    /// earlier one of the rule has written. Only if LLVM knows what each instruction reads
+    /// and writes.
+    ///
+    /// The result of a correct rule does not depend on these values. But what LLVM knows
+    /// comes from [`Step::implicit`], and so does the answer whether instructions stay
+    /// together. If that is wrong, and the instruction reads a flag after all, LLVM can
+    /// have changed it before. Then the rule must be right for every value of it. The
+    /// value is new for each instruction, because the flag can change between any two.
+    fn forgotten(&mut self, index: usize) -> Vec<(ArchitecturalRegister, Expr)> {
+        if self.choice == Choice::OneForEachValue {
+            return vec![];
+        }
+        let model = self.question.model;
+        let is_changed = |step: &Step, flag| {
+            let mut implicit = model.instructions[step.form].implicit.iter();
+            implicit.any(|(register, access)| *register == flag && access.write != Write::Never)
+        };
+        let implicit = self.steps[index].implicit(model);
+        let is_read = |flag| {
+            let mut implicit = implicit.iter();
+            implicit.any(|(register, access)| *register == flag && access.needs_old_value())
+        };
+        let earlier = &self.steps[..index];
+        let is_known = |flag| is_read(flag) && earlier.iter().any(|step| is_changed(step, flag));
+        let registers = model.machine.isa.registers.iter().copied();
+        let flags = registers.filter(|register| is_flag(*register));
+        // One with a value that never changes is like a number.
+        let flags = flags.filter(|flag| model.abi.registers.constant(*flag).is_none());
+        flags
+            .filter(|flag| !is_known(*flag))
+            .map(|flag| (flag, self.question.unknown(1)))
+            .collect()
     }
 
     /// A new register for each operand of an instruction. LLVM looks at each one by
@@ -799,6 +840,8 @@ impl<'r> Run<'r> {
                 let held = self.held.iter().find(|(known, _)| *known == place);
                 placed.extend(held.map(|(_, value)| (number(register), value.clone())));
             }
+            let forgotten = instruction.forgotten.iter();
+            placed.extend(forgotten.map(|(flag, value)| (number(*flag), value.clone())));
         }
         // Of these, only the copies that it changes move the stack pointer. If it
         // only reads the stack pointer, the value is there already.
@@ -852,16 +895,20 @@ impl<'r> Run<'r> {
         if is_split {
             let outputs = step.operands.iter().zip(&instruction.registers);
             let outputs = outputs.filter_map(|(operand, register)| match operand {
-                Operand::Register { output, .. } => Some((output.clone()?, register.clone()?)),
+                Operand::Register { output, .. } => Some((output.clone()?, register.clone()?, 32)),
                 _ => None,
             });
             let implicit = facts.implicit.iter();
             let implicit = implicit
                 .filter(|(_, access)| access.write != Write::Never)
-                .filter(|(r, _)| can_be_given(model, *r) || self.question.rule.into == Some(*r));
-            let implicit = implicit.map(|(r, _)| (Place::Fixed(*r), number(*r)));
-            for (place, register) in outputs.chain(implicit) {
-                let value = after.register(&register, 32)?;
+                .map(|(register, _)| *register)
+                .filter(|r| {
+                    let is_result = self.question.rule.into == Some(*r);
+                    is_flag(*r) || can_be_given(model, *r) || is_result
+                });
+            let implicit = implicit.map(|r| (Place::Fixed(r), number(r), r.width.into()));
+            for (place, register, width) in outputs.chain(implicit) {
+                let value = after.register(&register, width)?;
                 self.held.retain(|(known, _)| *known != place);
                 self.held.push((place, value));
             }
@@ -1058,9 +1105,12 @@ impl Code<'_> {
         let placements = self.instructions.iter();
         let placements = placements.map(|one| {
             let pool = one.pool.as_ref().map(calculate);
+            let flags = one.forgotten.iter();
+            let flags = flags.map(|(flag, value)| Ok((*flag, calculate(value)? != 0)));
             Ok(Placement {
                 address: calculate(&one.address)?,
                 pool: pool.transpose()?,
+                flags: flags.collect::<Result<_, String>>()?,
             })
         });
         case.placements = placements.collect::<Result<_, String>>()?;

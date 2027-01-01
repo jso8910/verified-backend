@@ -362,6 +362,9 @@ hang
     let error = final_rules(&[]).unwrap_err().to_string();
     assert!(error.contains("--continue"), "{error}");
     assert!(!files.exists());
+    no_agent_starts_after_a_contradiction(&practice);
+    assert_eq!(practice.count(is_agent), 3);
+    assert!(!files.exists());
     let report = practice.continues();
     println!("{report}");
     for expected in [
@@ -505,6 +508,26 @@ hang
     fs::write(&of_run, format!("{text}{}\n", programs::unseen::MARK)).unwrap();
     let error = cli::breakdown::breakdown_with(&scope, &practice.logs, PLACE, None, &finished);
     assert!(cli::unseen::is_protected(&error.map(drop).unwrap_err()));
+}
+
+/// Q605: another optimization has found the accepted rule contradicted, with other names.
+/// Afterwards, its folder is gone.
+fn no_agent_starts_after_a_contradiction(practice: &Practice) {
+    let rule = "select other\n  (ltu $x #k)\n  SLTIU rd=$dst ra=$x imm=k";
+    let why = json!({ "contradicted": [{ "rule": rule, "reason": "two answers" }] });
+    let other = practice.logs.join(base::RUN).join("other");
+    let mut log = harness::log::Log::open(&other).unwrap().0;
+    log.append(serde_json::from_value(why).unwrap()).unwrap();
+    drop(log);
+    let own = practice.logs.join(PLACE).join("log.jsonl");
+    let before = fs::read_to_string(&own).unwrap();
+    assert!(practice.start("--continue").wait().unwrap().success());
+    let error = practice.text("error", "report");
+    for part in ["run/practice does not go on", "two answers"] {
+        assert!(error.contains(part), "{error}");
+    }
+    assert_eq!(fs::read_to_string(&own).unwrap(), before);
+    fs::remove_dir_all(other).unwrap();
 }
 
 /// `vb generate` without any `--allow`.
