@@ -13,8 +13,8 @@ use std::{
 use harness::{
     Group, Logged, ReadLog,
     log::{
-        CompilerNote, Event, Line, MovesSp, OptimizationEvent, Questions, Reason, RunnerEvent,
-        SearchChecked, Searched, word,
+        BetterRules, CompilerNote, Event, Line, MovesSp, OptimizationEvent, Questions, Reason,
+        RunnerEvent, SearchChecked, Searched, word,
     },
     origin_mismatches, rules_after,
     tools::{self, Call, ProblemKind, ReportProblemArguments},
@@ -148,6 +148,8 @@ pub fn breakdown(
         let read = read(model, &text).map_err(|error| format!("the rule {name}: {error}"))?;
         if run.search.is_from(call) {
             run.search.left += read.len();
+        } else if let Some(better) = run.better.get_mut(&call) {
+            better.left += read.len();
         }
         rules.extend(read);
     }
@@ -187,6 +189,9 @@ struct Reading<'a> {
     /// Those that never became one of a tool.
     not_read: Vec<Refusal<'a>>,
     search: Search<'a>,
+    /// Later parts of the run that took better rules, and how many of these it has at the end.
+    /// Only the last one can be without a change, if the program was killed before that line.
+    better: BTreeMap<u64, Better<'a>>,
     reports: Vec<Report<'a>>,
     /// Of `compile`, with their lines.
     compiler_failures: Vec<(u64, &'a str)>,
@@ -236,6 +241,12 @@ impl Search<'_> {
     fn is_from(&self, number: u64) -> bool {
         self.searched.iter().any(|(line, _)| *line == number)
     }
+}
+
+struct Better<'a> {
+    rules: &'a BetterRules,
+    is_taken: bool,
+    left: usize,
 }
 
 struct Called<'a> {
@@ -311,6 +322,7 @@ impl<'a> Reading<'a> {
             calls: BTreeMap::new(),
             not_read: vec![],
             search: Search::default(),
+            better: BTreeMap::new(),
             reports: vec![],
             compiler_failures: vec![],
             wrong_measured: vec![],
@@ -333,7 +345,10 @@ impl<'a> Reading<'a> {
     fn add(&mut self, model: &TargetModel, line: &'a Line) -> Result<(), String> {
         let is_start = matches!(
             line.event,
-            Event::Started { .. } | Event::Optimizes(_) | Event::Continued { .. }
+            Event::Started { .. }
+                | Event::Optimizes(_)
+                | Event::Continued { .. }
+                | Event::BetterRules(_)
         );
         match self.parts.last_mut() {
             Some((_, last)) if !is_start => *last = line.milliseconds,
@@ -394,6 +409,16 @@ impl<'a> Reading<'a> {
             }
             Event::Searched(searched) => self.search.searched.push((line.number, searched)),
             Event::SearchChecked(checked) => self.search.checked.push((line.number, checked)),
+            Event::BetterRules(rules) => {
+                let better = Better {
+                    rules,
+                    is_taken: false,
+                    left: 0,
+                };
+                self.better.insert(line.number, better);
+                self.help(&rules.questions);
+                self.ask(None, &rules.questions);
+            }
             Event::Changed(change) => {
                 let mut added = vec![];
                 for text in change.added() {
@@ -404,7 +429,11 @@ impl<'a> Reading<'a> {
                 for rule in &added {
                     self.helped.remove(&*rule.name);
                 }
-                if !self.search.is_from(change.call()) {
+                if let Some(better) = self.better.get_mut(&change.call()) {
+                    // They have the patterns and conditions of the old ones, so every entry
+                    // stays as it was.
+                    better.is_taken = true;
+                } else if !self.search.is_from(change.call()) {
                     let called = self.called(change.call())?;
                     called.is_changed = true;
                     called.added += added.len();

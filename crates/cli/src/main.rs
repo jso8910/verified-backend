@@ -26,6 +26,9 @@
 //! only the search, without an LLM. It ends the run, and prints and saves its report. If the
 //! search finds very many rules for larger patterns, the run waits until `--larger-rules`
 //! says what to do with them.
+//! `vb better-rules <run>/<part> <search> [--seconds <limit>]` gives a finished run the better
+//! rules of a new `vb run search`, as a later part of the run with this name. It proves all rules
+//! again first. Without an LLM.
 //! `vb breakdown <run> [--hand-written <file>] [--rules <folder>]` prints what a run did, from
 //! its log. Fails if the files of the run in this folder, or in `rules`, do not match the log.
 //! `vb generate <directory> [--rules <directory>] <isa>...` writes LLVM targets. Only
@@ -275,6 +278,17 @@ fn dispatch_public(scope: &Scope<'_>, arguments: &[&str], question_limit: Durati
             with_model_within(&isa, question_limit, |model, _| {
                 let report = rules.write(model, (&logs, Path::new(run::RULES)));
                 write!(std::io::stdout(), "{}", report.map_err(Error::msg)?)?;
+                Ok(())
+            })
+        }
+        [optimization::BETTER_RULES, name, search, options @ ..] => {
+            let logs = harness::default_folder().map_err(Error::msg)?;
+            let mut rules = optimization::BetterRules::parse(name, search, options)
+                .map_err(|error| anyhow!("{error}\n{}", usage()))?;
+            let isa = rules.read_log(scope, &logs)?;
+            with_model_within(&isa, question_limit, |model, _| {
+                let text = rules.take(model, (&logs, Path::new(run::RULES)));
+                write!(std::io::stdout(), "{}", text.map_err(Error::msg)?)?;
                 Ok(())
             })
         }

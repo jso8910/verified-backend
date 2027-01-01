@@ -13,7 +13,7 @@ use rules::{Rule, operation::Operation, work_list::Entry};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Called, End, Options, Origins, Reading, is_for, kind, length};
+use super::{Better, Called, End, Options, Origins, Reading, is_for, kind, length};
 use crate::{Commit, progress::Place, report::kinds, tokens::Weights};
 
 /// Longer texts of agents are cut. The log has all of them.
@@ -76,6 +76,7 @@ impl<'a> Text<'a> {
         self.setup();
         self.result();
         self.search();
+        self.better_rules();
         self.budget();
         self.time();
         self.groups();
@@ -331,7 +332,7 @@ impl<'a> Text<'a> {
         self.say(&end);
         self.say(&format!(
             "\nTimes that it was continued: {}.\n",
-            run.parts.len() - 1
+            run.parts.len() - 1 - run.better.len()
         ));
         let required = run.entries.iter().filter(|entry| entry.is_required);
         let optional = run.entries.iter().filter(|entry| !entry.is_required);
@@ -356,11 +357,12 @@ impl<'a> Text<'a> {
         let added: usize = run.calls.values().map(|called| called.added).sum();
         let submissions = run.submissions().count();
         let accepted = run.submissions().filter(|(_, called)| called.is_changed);
+        let better: usize = run.better.values().map(|better| better.left).sum();
         self.say(&format!(
             "- Submissions: {submissions}, and {} of them were accepted. Together they added {added} \
              rules, and {} are left at the end",
             accepted.count(),
-            self.rules.len() - run.search.left
+            self.rules.len() - run.search.left - better
         ));
         let combines = self.rules.iter().filter(|rule| rule.is_combine()).count();
         if combines > 0 {
@@ -463,6 +465,30 @@ impl<'a> Text<'a> {
                 "- Rules for larger patterns that whoever ran it chose to leave out: {}",
                 checked.larger_left_out
             ));
+        }
+    }
+
+    /// Nor are these.
+    fn better_rules(&mut self) {
+        let run = self.run;
+        let taken = run.better.iter().filter(|(_, better)| better.is_taken);
+        for (line, Better { rules, left, .. }) in taken {
+            self.title("Better rules of a later search without an LLM");
+            self.say(&format!(
+                "- After the run had ended, its part {} replaced {} rules with better ones of the \
+                 search {}, and {left} of these are left at the end. No other number of accepted \
+                 rules has them",
+                self.quote(*line, &rules.part),
+                rules.replaced.len(),
+                self.quote(*line, &rules.search)
+            ));
+            self.say(&format!(
+                "- Rules that the compiler never used any more afterwards: {}",
+                rules.never_used.len()
+            ));
+            for warning in &rules.never_used {
+                self.say(&format!("  - {}", self.quote(*line, warning)));
+            }
         }
     }
 
