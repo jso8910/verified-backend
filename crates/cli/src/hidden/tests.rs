@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cli::unseen::PUBLIC;
+use cli::{commit::commit, unseen::PUBLIC};
 
 use super::*;
 
@@ -30,10 +30,12 @@ const COMMIT: &str = "0123abc";
 /// Long enough for one start with a loaded computer.
 const LONG: Duration = Duration::from_secs(300);
 
-/// Two of the same line are a pair. The first word is a program, and so is a word after `+`.
+/// Two of the same line are a pair. The first word is a program, and so is a word after `+`. One
+/// after `-` is too short, and one after `!` cannot work on this ISA. The list of Embench for the
+/// latter needs `md5sum`. That it is here says nothing about the real lists.
 const INTEGER: [[&str; 2]; 3] = [
-    ["quokka snorf +quoll", "wombat plimf"],
-    ["numbat grolk", "bilby vrunt"],
+    ["quokka snorf +quoll -gundi", "wombat plimf +md5sum"],
+    ["numbat grolk", "bilby vrunt !dibbler"],
     ["dunnart sklee", "potoroo twamp"],
 ];
 const FLOATING_POINT: [[&str; 2]; 3] = [
@@ -48,9 +50,19 @@ struct Group {
     kind: &'static str,
     name: String,
     programs: Vec<&'static str>,
+    too_short: Option<&'static str>,
+    left_out: Option<&'static str>,
     /// The number of its first program, if it is hidden. Only hidden programs are in the list.
     first: usize,
     is_hidden: bool,
+}
+
+impl Group {
+    /// Also those without numbers.
+    fn all(&self) -> impl Iterator<Item = &'static str> {
+        let others = [self.too_short, self.left_out].into_iter().flatten();
+        self.programs.iter().copied().chain(others)
+    }
 }
 
 struct Place {
@@ -93,16 +105,18 @@ impl Place {
         let mut first = 0;
         for (kind, (pair, hidden)) in pairs {
             for (number, text) in pair.iter().enumerate() {
-                let (name, more) = text
-                    .split_once(" +")
-                    .map_or((*text, None), |(a, b)| (a, Some(b)));
-                let word = name.split(' ').next().unwrap();
-                let programs: Vec<_> = [Some(word), more].into_iter().flatten().collect();
+                let words = || text.split(' ');
+                let after = |sign| words().find_map(|word| word.strip_prefix(sign));
+                let name = text.split([' ', '+', '-', '!']).take(2);
+                let name = name.collect::<Vec<_>>().join(" ");
+                let programs: Vec<_> = words().next().into_iter().chain(after('+')).collect();
                 let count = programs.len();
                 groups.push(Group {
                     kind,
-                    name: name.into(),
+                    name,
                     programs,
+                    too_short: after('-'),
+                    left_out: after('!'),
                     first,
                     is_hidden: number == *hidden,
                 });
@@ -115,8 +129,11 @@ impl Place {
         place.write_programs();
         let list = place.groups.iter().enumerate().map(|(number, group)| {
             let length = 20_000 * (number + 1);
-            let line = |name| format!("  Embench {name} {length} {length} {length}\n");
-            let programs: String = group.programs.iter().map(line).collect();
+            let line = |name| {
+                let smallest = [length, 5][usize::from(Some(name) == group.too_short)];
+                format!("  Embench {name} {smallest} {length} {length}\n")
+            };
+            let programs: String = group.all().map(line).collect();
             format!("{}: {}\n{programs}", group.kind, group.name)
         });
         place.write("benchmark.txt", list.collect::<String>());
@@ -133,13 +150,17 @@ impl Place {
 
     /// The sources, of which nothing is read, and what the linker of the stand-in makes.
     fn write_programs(&self) {
-        // The visible ones are not there, so asking for one is an error. The list of programs that
-        // cannot work names `md5sum`, which no group here has.
-        let hidden = self.groups.iter().filter(|group| group.is_hidden);
-        let hidden = hidden.flat_map(|group| &group.programs);
-        for name in hidden.clone().chain([&"md5sum"]) {
+        for name in self.groups.iter().flat_map(Group::all) {
             self.write(&format!("embench/src/{name}/{name}.c"), "");
         }
+        for name in ["main", "beebsc"] {
+            self.write(&format!("embench/support/{name}.c"), "");
+        }
+        self.write("stand-in/temporary", "");
+        // Asking for others is an error.
+        self.write("hidden.txt", names(&self.groups, true));
+        let hidden = self.groups.iter().filter(|group| group.is_hidden);
+        let hidden = hidden.flat_map(|group| &group.programs);
         for (set, name) in ["start", "one", "two", "three"].into_iter().enumerate() {
             for index in 0..hidden.clone().count() {
                 for (number, level) in ["O2", "Os"].into_iter().enumerate() {
@@ -169,12 +190,19 @@ impl Place {
         text.expect("nothing removes a line").into()
     }
 
-    /// Starts the command for these sets of rules.
+    /// Starts the command for these sets of rules, with the limit 0 for core dumps if the file
+    /// `is-real` is there.
     fn start(&self, sets: &str) -> Running<'_> {
         let output = |name: &str| File::create(self.folder.join(name)).unwrap();
         let (_, module) = module_path!().split_once("::").unwrap();
         let test = format!("{module}::command_in_another_process");
-        let child = Command::new(env::current_exe().unwrap())
+        let limit = match self.folder.join("is-real").exists() {
+            true => vec!["--core=0:0"],
+            false => vec![],
+        };
+        let child = Command::new("prlimit")
+            .args(limit)
+            .arg(env::current_exe().unwrap())
             .args(["--exact", &test, "--ignored", "--nocapture"])
             .env(FOLDER, &self.folder)
             .env(SETS, sets)
@@ -196,7 +224,13 @@ impl Place {
             .map(|n| format!("{n}: builds the compiler and tries it\n"));
         let runs = sets.split(' ');
         let runs = runs.map(|name| format!("{name}: compiles and runs the hidden programs\n"));
-        tries.chain(runs).collect()
+        let log = self.folder.join("measurements.txt");
+        let log = log.display();
+        let end = format!(
+            "{log} has a new line. Commit it with: git add {log} && \
+             git commit -m \"Log a measurement of the hidden half\" && git push\n"
+        );
+        tries.chain(runs).chain([end]).collect()
     }
 
     /// The rows of a set of rules, calculated here.
@@ -239,7 +273,7 @@ impl Place {
         let mut words: Vec<String> = vec![];
         for group in &self.groups {
             words.extend(group.name.split(' ').map(str::to_owned));
-            words.extend(group.programs.iter().map(|name| name.to_string()));
+            words.extend(group.all().map(str::to_owned));
             if !group.is_hidden {
                 continue;
             }
@@ -307,6 +341,15 @@ impl Running<'_> {
         self.child.wait().unwrap();
     }
 
+    /// What the command printed until now. It starts again after the first time.
+    fn printed(&self) -> String {
+        let out = self.text("stdout");
+        let (_, out) = out
+            .rsplit_once(BEGINS)
+            .unwrap_or_else(|| panic!("{out}{}", self.text("stderr")));
+        out.into()
+    }
+
     /// Whether it succeeded, what it printed, and its errors. Nothing of the programs is left.
     fn end(mut self) -> (bool, String, String) {
         let start = Instant::now();
@@ -321,9 +364,7 @@ impl Running<'_> {
             thread::sleep(Duration::from_millis(20));
         };
         self.place.has_no_traces();
-        let out = self.text("stdout");
-        let (_, out) = out.split_once(BEGINS).unwrap_or_else(|| panic!("{out}"));
-        (status.success(), out.into(), self.text("stderr"))
+        (status.success(), self.printed(), self.text("stderr"))
     }
 }
 
@@ -348,8 +389,10 @@ fn command_in_another_process() {
         .collect();
     let mut arguments = vec![TEST_FOLDER, folder.to_str().unwrap()];
     arguments.extend(sets.iter().map(|set| &**set));
-    let options = Options::parse(&arguments).unwrap();
-    let files = Files::in_test_folder(&folder).unwrap();
+    let mut options = Options::parse(&arguments).unwrap();
+    let mut files = Files::in_test_folder(&folder).unwrap();
+    options.may_repeat = !folder.join("only-once").exists();
+    files.are_real = folder.join("is-real").exists();
     let model = common::model("toymin");
     // Nobody has proved rules of a toy ISA.
     let read = |source: &RuleSource| {
@@ -361,6 +404,26 @@ fn command_in_another_process() {
             rule.moves_sp = Some(rules::stack_pointer::StackPointer::MustNot);
         }
         Ok(set)
+    };
+    let hidden = |groups: &[benchmark::Group], place: &Path| {
+        let names: String = groups.iter().map(|g| format!("{}\n", g.name)).collect();
+        let hidden = fs::read_to_string(folder.join("hidden.txt")).unwrap();
+        if names != hidden || folder.join("unreadable").exists() {
+            return Err("quokka: an invented error".into());
+        }
+        assert!(!folder.join("mistake").exists(), "about quokka");
+        let (mut list, mut left_out) = programs_of(model, groups, &[], place)?;
+        for group in &mut list.groups {
+            let all = group.programs.len();
+            group
+                .programs
+                .retain(|program| !program.name.contains("dibbler"));
+            if group.programs.len() < all {
+                left_out.push("dibbler: an invented reason".into());
+            }
+        }
+        assert_eq!(left_out.len(), 1);
+        Ok((list, left_out))
     };
     let compiler = |_: &Path| {
         let place = folder.join("stand-in");
@@ -385,18 +448,32 @@ fn command_in_another_process() {
     };
     let parts = Parts {
         read,
+        hidden,
         compiler,
         small,
     };
-    let result = options.measure(&PUBLIC, model, parts, (&files, COMMIT));
     print!("{BEGINS}");
-    // As `main`.
-    match &result {
-        Ok(means) => print!("{means}"),
-        Err(error) => eprintln!("Error: {error:?}"),
-    }
-    std::io::stdout().flush().unwrap();
-    process::exit(result.is_err().into());
+    io::stdout().flush().unwrap();
+    // As `main`, also after a panic.
+    let result = panic::catch_unwind(panic::AssertUnwindSafe(|| {
+        options.measure(&PUBLIC, model, parts, (&files, COMMIT))
+    }));
+    process::exit(match result {
+        Ok(Ok(())) => 0,
+        Ok(Err(error)) => {
+            eprintln!("Error: {error:?}");
+            1
+        }
+        Err(_) => 101,
+    });
+}
+
+/// What the command writes while it works, if the computer stops something so many times while
+/// it measures the set.
+fn with_repeats(progress: &str, name: &str, times: usize) -> String {
+    let measures = format!("{name}: compiles and runs the hidden programs\n");
+    let again = format!("{name}: the computer stopped something, so this is measured again\n");
+    progress.replace(&measures, &(measures.clone() + &*again.repeat(times)))
 }
 
 fn table(rows: &[String]) -> String {
@@ -459,15 +536,70 @@ fn a_run_with_a_failed_program_gets_no_means() {
 #[test]
 fn without_the_start_there_are_no_means() {
     let place = Place::new("no-start");
-    for (number, what) in ["internal-error", "killed"].into_iter().enumerate() {
+    for (number, (what, why)) in [("internal-error", FAILED), ("killed", STOPPED)]
+        .into_iter()
+        .enumerate()
+    {
         let name = format!("stand-in/{what}-3-O2");
         place.write(&name, "quokka: an invented error");
         let (succeeded, out, errors) = place.start("start one").end();
-        let expected = format!("start: {FAILED}, so no run can have means");
+        let expected = format!("start: {why}, so no run can have means");
         assert_eq!((succeeded, &*out, error(&errors)), (false, "", &*expected));
+        let again = errors.matches("so this is measured again").count();
+        assert_eq!(again, [0, REPEATS][number]);
+        assert!(errors.contains(" has a new line. Commit it "));
         assert_eq!(place.log().lines().count(), number + 1);
         fs::remove_file(place.folder.join(name)).unwrap();
     }
+}
+
+#[test]
+fn what_the_computer_stops_is_measured_again() {
+    let place = Place::new("stopped");
+    let stop = |which: &str, times: &str| {
+        place.write(&format!("stand-in/killed-with/add_in_{which}"), times);
+    };
+    stop("start-1-O2", "1");
+    stop("one-3-Os", "2");
+    stop("two-3-Os", "3");
+    // Something else is wrong too, so there is no other try.
+    stop("three-3-Os", "1");
+    let wrong = measured::program(20, 5, 1);
+    place.write("stand-in/with/add_in_three-2-O2", wrong);
+    let sets = "start one two three";
+    let (succeeded, out, errors) = place.start(sets).end();
+    let mut expected = place.progress(sets);
+    for (name, times) in [("start", 1), ("one", 2), ("two", 2)] {
+        expected = with_repeats(&expected, name, times);
+    }
+    assert_eq!((succeeded, errors), (true, expected));
+    let notes =
+        format!("\ntwo: {STOPPED}, so it has no means.\nthree: {FAILED}, so it has no means.\n");
+    assert_eq!(out, table(&place.rows("one", 1)) + &*notes);
+}
+
+/// The error of a build is not about a hidden program, so it is shown.
+#[test]
+fn an_error_with_one_run_does_not_stop_the_others() {
+    let place = Place::new("no-build");
+    // Each of the three was built before, for the small program.
+    let fails = |number: usize| {
+        let name = format!("stand-in/no-build-{number}");
+        place.write(&name, "an invented error of LLVM");
+    };
+    fails(5);
+    let (succeeded, out, errors) = place.start("start one two").end();
+    assert!(succeeded, "{errors}");
+    assert!(errors.contains("an invented error of LLVM"), "{errors}");
+    assert!(!errors.contains("one: compiles and runs"), "{errors}");
+    let note = format!("\none: {NOT_MEASURED}, so it has no means.\n");
+    assert_eq!(out, table(&place.rows("two", 2)) + &*note);
+
+    fs::remove_file(place.folder.join("stand-in/builds")).unwrap();
+    fails(4);
+    let (succeeded, out, errors) = place.start("start one two").end();
+    let expected = format!("start: {NOT_MEASURED}, so no run can have means");
+    assert_eq!((succeeded, &*out, error(&errors)), (false, "", &*expected));
 }
 
 #[test]
@@ -477,33 +609,76 @@ fn what_fails_before_the_hidden_programs_is_not_in_the_log() {
         let (succeeded, out, errors) = place.start("start one").end();
         assert_eq!((succeeded, &*out), (false, ""));
         assert_eq!(place.log(), "");
-        error(&errors).to_owned()
+        errors
     };
+    let remove = |name: &str| fs::remove_file(place.folder.join(name)).unwrap();
     // The small program is the first one of its list. Its errors are public.
-    place.write("stand-in/with/add_in_one-0-O2", measured::program(20, 5, 1));
+    let wrong = "stand-in/with/add_in_one-0-O2";
+    let right = fs::read(place.folder.join(wrong)).unwrap();
+    place.write(wrong, measured::program(20, 5, 1));
     let small = run();
-    assert!(small.starts_with("- one: small "), "{small}");
+    assert!(error(&small).starts_with("- one: small "), "{small}");
+    place.write(wrong, right);
+
+    place.write(
+        "stand-in/library-errors",
+        "an invented error of the library",
+    );
+    let library = "start: not all library functions compile, so nothing is measured";
+    assert_eq!(error(&run()), library);
+    remove("stand-in/library-errors");
+
+    // No compiler is built before these.
+    remove("stand-in/builds");
+    let without_builds = || {
+        let errors = run();
+        assert!(!place.folder.join("stand-in/builds").exists());
+        errors
+    };
+    place.write("unreadable", "");
+    let unreadable = "the programs of the hidden half cannot be prepared";
+    assert_eq!(error(&without_builds()), unreadable);
+    remove("unreadable");
+
+    place.write("mistake", "");
+    let mistake = "The command ended because of a mistake in itself. Its message is not shown, \
+                   because it could be about a hidden program\n";
+    assert_eq!(without_builds(), mistake);
+    remove("mistake");
+
+    // Linux would start a program that logs the name of whatever crashes.
+    place.write("is-real", "");
+    let core_dumps = "the limit of core dumps must be 1 byte, and could not be set";
+    assert!(error(&without_builds()).starts_with(core_dumps));
+    remove("is-real");
+
+    remove("embench/support/main.c");
+    let missing = without_builds();
+    let missing = error(&missing);
+    assert!(missing.starts_with("Embench: ") && missing.ends_with("main.c is missing"));
 
     // One visible group is missing, and the error does not say which.
     let visible = names(&place.groups, false);
     let (_, rest) = visible.split_once('\n').unwrap();
     place.write("visible-half.txt", rest);
     let expected = "one group of each pair is visible, but this is not so for 1 of 6 pairs";
-    assert!(run().ends_with(expected));
+    assert!(error(&without_builds()).ends_with(expected));
 }
 
+/// Nobody can read its files, and the rows that are ready are not lost.
 #[test]
-fn a_killed_command_leaves_nothing() {
+fn a_killed_command_leaves_only_rows() {
     let place = Place::new("killed");
-    place.write("stand-in/hold-measured", "");
-    let mut running = place.start("start one");
+    place.write("stand-in/hold-measured-add_in_two", "");
+    let mut running = place.start("start one two");
     let measuring = place.folder.join("stand-in/measuring");
     running.until("measuring", |_| measuring.exists());
     // Also while it runs, nobody else sees its files.
     place.has_no_traces();
     running.kill();
+    assert_eq!(running.printed(), table(&place.rows("one", 1)));
     drop(running);
-    fs::remove_file(place.folder.join("stand-in/hold-measured")).unwrap();
+    fs::remove_file(place.folder.join("stand-in/hold-measured-add_in_two")).unwrap();
     place.has_no_traces();
     assert_eq!(place.log().lines().count(), 1);
 
@@ -511,6 +686,69 @@ fn a_killed_command_leaves_nothing() {
     let (succeeded, out, _) = place.start("start one").end();
     assert_eq!((succeeded, out), (true, table(&place.rows("one", 1))));
     assert_eq!(place.log().lines().count(), 2);
+}
+
+#[test]
+fn a_second_start_needs_another_word() {
+    let place = Place::new("only-once");
+    place.write("only-once", "");
+    assert!(place.start("start one").end().0);
+    let log = place.log();
+    let (succeeded, out, errors) = place.start("start one").end();
+    assert_eq!((succeeded, &*out, place.log()), (false, "", log.clone()));
+    let expected = format!(
+        "toymin was measured already:\n    {log}    Only the designer's own message allows \
+         another measurement. Then once-more comes in place of once"
+    );
+    assert!(error(&errors).ends_with(&expected), "{errors}");
+
+    let line = |isa: &str| format!("2027-01-01T00:00:00Z commit=1 isa={isa} start=2\n");
+    let log = format!("# isa=c\n\n{}{}", line("a"), line("bc"));
+    assert!(check_log(&log, "a").is_err() && check_log(&log, "bc").is_err());
+    assert!(check_log(&log, "b").is_ok() && check_log(&log, "c").is_ok());
+}
+
+#[test]
+fn only_committed_code_measures_the_real_lists() {
+    let root = common::folder("hidden-half/commit");
+    let git = |arguments: &str| {
+        let user = ["-c", "user.name=a", "-c", "user.email=a@example.com"];
+        let mut command = Command::new("git");
+        command.args(user).args(["-c", "commit.gpgsign=false"]);
+        let status = command.args(arguments.split(' ')).current_dir(&root);
+        assert!(status.status().unwrap().success(), "{arguments}");
+    };
+    fs::create_dir_all(root.join("crates")).unwrap();
+    fs::write(root.join("crates/a"), "1").unwrap();
+    git("init -q");
+    git("add crates");
+    git("commit -q -m first");
+    let check = |is_real: bool| {
+        let (hash, is_changed) = commit(&root).unwrap();
+        check_commit(Some(Commit { hash, is_changed }), is_real)
+    };
+    assert!(check(true).is_ok());
+    fs::write(root.join("crates/a"), "2").unwrap();
+    let error = check(true).err().unwrap().to_string();
+    assert!(error.starts_with("vb was built from files that are not committed"));
+    assert!(check(false).is_ok());
+    assert!(check_commit(None, false).is_err());
+}
+
+#[test]
+fn a_test_folder_has_no_real_group() {
+    let place = Place::new("real-group");
+    assert!(Files::in_test_folder(&place.folder).is_ok());
+    let list = fs::read_to_string(place.folder.join("benchmark.txt")).unwrap();
+    // The first one, whichever half it is in.
+    let real = benchmark::read(LIST).unwrap().swap_remove(0).name;
+    let list = format!("{list}integer: {real}\n  Embench invented 10000 10000 10000\n");
+    place.write("benchmark.txt", list);
+    let error = Files::in_test_folder(&place.folder).err().unwrap();
+    assert_eq!(
+        error.to_string(),
+        "a test folder may have only invented groups, and not those of the benchmark"
+    );
 }
 
 #[test]
@@ -532,12 +770,16 @@ fn too_few_groups_have_no_mean() {
 fn needs_once_and_two_sets_of_rules() {
     let parse = Options::parse;
     let options = parse(&[TEST_FOLDER, "x", "start=a", "one=b"]).unwrap();
+    assert!(options.may_repeat);
     assert_eq!(options.test_folder, Some("x".into()));
     let sets = [("start", "a"), ("one", "b")];
     let sets = sets.map(|(name, folder)| (name.into(), folder.into()));
     assert_eq!(options.sets, sets);
-    let options = parse(&[ONCE, "start=a", "one=b"]).unwrap();
-    assert_eq!((options.test_folder, options.sets), (None, sets.into()));
+    for (word, may_repeat) in [(ONCE, false), (ONCE_MORE, true)] {
+        let options = parse(&[word, "start=a", "one=b"]).unwrap();
+        assert_eq!(options.may_repeat, may_repeat);
+        assert_eq!((options.test_folder, options.sets), (None, sets.to_vec()));
+    }
     for wrong in [
         &[][..],
         &["start=a", "one=b"],

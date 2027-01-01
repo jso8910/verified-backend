@@ -34,7 +34,7 @@
 //! tests. `--only-required` leaves out rules that programs can do without, to test the
 //! work list. `--for-trials` writes a compiler that loads its rules, to try others without
 //! building LLVM again.
-//! `vb hidden-half <isa> <once | --test-folder <directory>> <start>=<directory> <name>=<directory>...`
+//! `vb hidden-half <isa> <once | once-more | --test-folder <directory>> <start>=<directory> <name>=<directory>...`
 //! compares the rules of runs with those of the start on the hidden half of the benchmark, and
 //! prints only means. **Nobody starts it with `once` without the designer's order.**
 //! docs/testing.md explains it.
@@ -94,7 +94,7 @@ const USAGE: &str = "usage: vb list\n       \
     vb trial-rules <directory> <build> <library> --rules <directory> [--allow-hand-written] \
     [--allow-unproved] [--only-required] <isa>\n       \
     vb compare-compilers <isa> <name>=<directory with rules>...\n       \
-    vb hidden-half <isa> <once | --test-folder <directory>> <name>=<directory with rules>...\n\
+    vb hidden-half <isa> <once | once-more | --test-folder <directory>> <name>=<directory with rules>...\n\
     all of them, and the next one, also with --question-seconds <limit>";
 
 pub fn main() -> std::process::ExitCode {
@@ -297,9 +297,7 @@ fn dispatch_public(scope: &Scope<'_>, arguments: &[&str], question_limit: Durati
             let options =
                 hidden::Options::parse(options).map_err(|error| anyhow!("{error}\n{}", usage()))?;
             with_model_within(isa, question_limit, |model, number| {
-                let means = options.run(scope, model, number)?;
-                write!(std::io::stdout(), "{means}")?;
-                Ok(())
+                options.run(scope, model, number)
             })
         }
         ["breakdown", run, options @ ..] => {

@@ -21,16 +21,19 @@ const MEMORY: u64 = 4 << 30;
 /// Linux still starts them, and they log the crash with its command line. If the
 /// limit is 0 already, it cannot be raised to 1.
 pub fn prevent_core_dumps() -> bool {
-    ["1", "0"].iter().any(|limit| {
-        Command::new("prlimit")
-            .arg(format!("--pid={}", std::process::id()))
-            .arg(format!("--core={limit}"))
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success())
-    })
+    [1, 0].into_iter().any(limit_core_dumps)
+}
+
+/// The same with exactly this limit, for a caller for whom 0 is not enough.
+pub fn limit_core_dumps(bytes: u64) -> bool {
+    Command::new("prlimit")
+        .arg(format!("--pid={}", std::process::id()))
+        .arg(format!("--core={bytes}"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
 }
 
 /// Runs a program that must neither use up the computer's memory nor run

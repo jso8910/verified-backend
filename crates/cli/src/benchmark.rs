@@ -50,9 +50,9 @@ pub fn names_program(text: &str) -> Result<bool, String> {
     Ok(programs.any(|program| text.has_words(program.suite) || text.has_words(program.name)))
 }
 
-/// The programs of a suite in the list, sorted.
-fn programs(suite: &str) -> Result<Vec<&'static str>, String> {
-    let groups = read(LIST)?;
+/// The programs of a suite in `list`, sorted.
+fn programs<'a>(list: &'a str, suite: &str) -> Result<Vec<&'a str>, String> {
+    let groups = read(list)?;
     let programs = groups.into_iter().flat_map(|group| group.programs);
     let programs = programs.filter(|program| program.suite == suite);
     let mut names: Vec<_> = programs.map(|program| program.name).collect();
@@ -60,16 +60,17 @@ fn programs(suite: &str) -> Result<Vec<&'static str>, String> {
     Ok(names)
 }
 
-/// Checks that the list has exactly the programs of a suite that were downloaded.
-pub fn check_programs(suite: &str, present: &[&str]) -> Result<(), String> {
+/// Checks that `list` has exactly the programs of a suite that were downloaded. This is about both
+/// halves, so the error does not say which programs are hidden.
+pub fn check_programs(list: &str, suite: &str, present: &[&str]) -> Result<(), String> {
     let mut present = present.to_vec();
     present.sort();
-    let listed = programs(suite)?;
+    let listed = programs(list, suite)?;
     if listed == present {
         return Ok(());
     }
     Err(format!(
-        "tests/benchmark.txt has other programs of {suite}: {listed:?} instead of {present:?}"
+        "the list of the benchmark has other programs of {suite}: {listed:?} instead of {present:?}"
     ))
 }
 
@@ -436,10 +437,10 @@ fn wrong_lists_are_errors() {
 }
 
 #[test]
-#[should_panic(expected = "tests/benchmark.txt has other programs of TACLeBench")]
+#[should_panic(expected = "the list of the benchmark has other programs of TACLeBench")]
 fn other_names_are_noticed() {
-    let mut present = programs("TACLeBench").unwrap();
+    let mut present = programs(LIST, "TACLeBench").unwrap();
     let mpeg2 = present.iter_mut().find(|name| **name == "mpeg2");
     *mpeg2.unwrap() = "mpeg3";
-    check_programs("TACLeBench", &present).unwrap();
+    check_programs(LIST, "TACLeBench", &present).unwrap();
 }
