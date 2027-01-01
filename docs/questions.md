@@ -8,23 +8,25 @@ Every recommendation is Claude's and not a decision. Work that does not depend o
 
 The next question is Q581.
 
-**Q578: may the second run on ARM continue after a correction in `crates/rules`? The run waits for this, since 1 January 2027, 2:03, and so does the run on Lanai.** One check has calculated since then, and everything else in the run waits for it.
+**Q578: may the second run on ARM continue after a correction in `crates/rules`?** The run is not stopped and goes on without an answer, but very slowly. The run on Lanai waits until it ends.
 
-- The check is about one submission of 16 rules that load constants, each with another condition on the constant. Nearly all its time goes into one question of [the work list](work-list.md): how many new values an access to the stack frame needs at once. Measured without an LLM, for the entry "`add` at any distance from `sp`": 123 seconds without these rules, 193 with two of them. In another measurement, it was 95 without and 326 with four. With eight or more, it did not end while the coordinator waited, at most 6 minutes. There are four such entries. The search has a limit of 1,000,000 steps, so the check ends at some point, but perhaps only after hours.
-- Until then the run has 18 accepted changes and has used 45% of its budget. Waiting costs no tokens. No rule is wrong as far as we know.
+- **Corrected on 1 January 2027, 3:45:** the first version of this question said that one check blocks the run since 2:03. That check had ended by itself at 3:16, after 73 minutes, and its 16 rules were proved, measured and accepted. Since 3:18, the same agent has a second submission of 16 similar rules in the check.
+
+- Such a check is about one submission of 16 rules that load constants, each with another condition on the constant. Nearly all its time goes into one question of [the work list](work-list.md): how many new values an access to the stack frame needs at once. Measured without an LLM, for the entry "`add` at any distance from `sp`": 123 seconds without these rules, 193 with two of them. In another measurement, it was 95 without and 326 with four. With eight or more, it did not end while the coordinator waited, at most 6 minutes. There are four such entries. The second check has the 16 accepted rules too, so it can take longer than the first. Nobody has measured how long.
+- The run has 19 accepted changes and has used 46% of its budget. While everything waits for a check, the run costs almost nothing. No rule is wrong as far as we know.
 - An agent makes this calculation faster, without changing any answer. That gets a strict review. [The order for the run](progress.md#the-second-run-on-arm-and-the-first-on-lanai) allows to continue "after a reviewed correction, within the same budget". But [an optimization does not continue](decisions.md#starting-and-continuing-an-optimization) if the parts that generate the compiler changed (Q454), and `crates/rules` is one of them. The reason of Q454 is that old and new measurements would be mixed.
 - a) (recommended) Yes, once, for this run and this correction. The condition: the old and the new version generate exactly the same files of the compiler for the rules of this run, and all rules are proved again. Then no measurement can differ. The log names both versions. `--continue` needs a small option for this, which is part of the same review.
-- b) No. The run waits until the check ends by itself. If that is too late for Lanai, there is no run on Lanai under the present order.
+- b) No. The run goes on as it is, and waits for each such check. If that is too late for Lanai, there is no run on Lanai under the present order.
 - c) No, and the run is stopped for good. Its 18 changes count, with a note that it did not end normally. Then a condition for Lanai does not hold, and Lanai needs a new order.
-- Until the answer, the coordinator lets the run wait, because of Q550 a (point 1, "refuse or wait").
+- Until the answer, the coordinator lets the run go on, because of Q550 a (point 1, "refuse or wait").
 
 **Q579: does one check get a time limit?** The run on Lanai should have the answer before it starts. Today only the single questions to the solver have a limit, and the steps of one search, but not the whole check (read in the code). So another submission can block a run in the same way, even if this case gets fast.
 
-- a) (recommended) Yes, 10 minutes, as a setting. Then the submission is refused, and its agent hears that the check took too long and that fewer rules, or fewer different conditions on constants, can help. Nothing is accepted without a complete check. The 10 minutes are a guess: the longest wait for an answer in this run was 9 minutes, except for this case. On a busy computer, a right submission could be refused.
+- a) (recommended) Yes, 10 minutes, as a setting. Then the submission is refused, and its agent hears that the check took too long and that fewer rules, or fewer different conditions on constants, can help. Nothing is accepted without a complete check. The 10 minutes are a guess: the longest wait for an answer in this run was 9 minutes, except for this agent's. With this limit, its 16 rules, which were right and accepted, would have been refused, unless the faster calculation is in. On a busy computer, a right submission could be refused.
 - b) A limit for the number of questions to the solver. It does not depend on how busy the computer is, but nobody knows a good number yet.
 - c) No limit, only the faster calculation.
 
-**Q580: may the work list skip a question to the solver whose answer already follows from an earlier one?** The correction for the run on ARM (Q578) waits for this before it is merged.
+**Q580: may the work list skip a question to the solver whose answer already follows from an earlier one?** The correction of the slow checks (Q578) waits for this before it is merged.
 
 - The cause of the slow check, measured by its author for the entry "`add` at any distance from `sp`" without the 16 rules: 81 of 89 seconds are in the solver, for 152 questions. 141 of them ask about a condition that is already decided for the same constants. They come again because the list asks with more conditions the second time, so the whole question is another one, and [the kept answers](decisions.md#the-search-inside-a-run) (Q268) do not help.
 - The correction remembers what is decided for a group of constants. If the group gets smaller, that still holds. By logic, the answer is the one that the solver would give.
