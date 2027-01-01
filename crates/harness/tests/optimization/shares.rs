@@ -288,6 +288,23 @@ fn a_failure_leaves_no_numbers() {
     assert!(!lines_of(&shares(&run)).is_empty());
 }
 
+/// Shares are known, and then the accepted rules themselves make the measurement fail.
+#[test]
+fn a_failure_because_of_the_rules_hides_older_shares() {
+    let test = test("failed-rules");
+    let wrong = marked(RUNS - 5, OTHERS + 5, 0, &[(0, "nobody")]);
+    test.stand_in.write("marked/with/add_sub", wrong);
+    let run = start(&test);
+    submit(&run, "a", ADD_SUB, json!([])).unwrap();
+    assert_eq!(finish(&run, "a", 1)["state"], "measured");
+    work_until_nothing_is_left(&run);
+    assert!(!lines_of(&shares(&run)).is_empty());
+    assert_eq!(accept(&run, "a", 1).unwrap()["is_accepted"], true);
+    work_until_nothing_is_left(&run);
+    has_no_numbers(&run, FAILED);
+    assert_eq!(test.failures().len(), 1);
+}
+
 /// Both use the same accepted rules at the same time, in folders of their own. The shares give
 /// way as soon as they can, because the submission needs another build of LLVM.
 #[test]
