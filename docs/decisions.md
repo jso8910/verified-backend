@@ -492,6 +492,8 @@ Measured on 1 January 2027 on the server, in the visible half of the benchmark, 
 
 Lanai used the hand-written rules, and the others those of stage 4. On the four toy ISAs, the best of the three saves 0.5% to 1.7% of the cycles. No comparison had a wrong result. `mc` passed on RV32IM and ARM with DF, and did not run on the other six ISAs.
 
+**The second trial** (Q588, done on 1 January 2027): one variant, called DFk, is better than today's compiler on all eight ISAs, for example -1.7% of the cycles at `-O2` on RV32IM and -3.7% on ARM. It is the first trial's DF, but `Localizer` leaves constants that are loaded from memory where they are. What gets built is [an open question](questions.md) (Q610, Q611). The numbers of the other variants are there too.
+
 ### One value, one calculation
 
 Decided on 29 December 2026. Built for `rewrite`, and since 31 December 2026 for `combine`, but not yet in the random mixes. A proof gives each operand of a rule one value. But the compiler can calculate an operand that a `rewrite` uses twice in two ways, and [three proved rules gave a wrong program](trust.md#3-what-a-proof-assumes-about-the-compiler) because of that.
