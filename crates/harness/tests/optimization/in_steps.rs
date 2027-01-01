@@ -4,7 +4,7 @@ use harness::{Settings, log, rules_after};
 
 use super::{
     accepting::{accept, accept_and_work, measured_in_steps, together},
-    base::only_start,
+    base::one_start,
     leading::{LEADING, begin_with, end, place, two_agents, wait, wanted},
     measuring::{OTHERS, RUNS, SMALLER, Test},
     *,
@@ -66,7 +66,10 @@ fn only_seen_by(folder: &Path, authors: &[&str]) {
 }
 
 fn short() -> Settings {
-    Settings::new(Duration::from_secs(2))
+    Settings {
+        proof_limit: Duration::from_secs(2),
+        ..settings()
+    }
 }
 
 /// What the orchestrator and the agent of the report see of a submission.
@@ -186,7 +189,7 @@ fn nobody_else_sees_the_steps() {
     call(&run, "o", "end_run", json!({ "note": "n" })).unwrap();
     drop(run);
     let resume = || {
-        let _only = only_start();
+        let _starting = one_start();
         let finished = folder.join("rules");
         Optimization::resume(model, &folder, (RUN, NAME), &finished, short(), options()).unwrap()
     };
@@ -212,7 +215,7 @@ fn show_nothing(run: &Optimization, agent: &str) {
 #[test]
 fn a_submission_without_steps_says_nothing_about_them() {
     let model = model("toymin");
-    let folder = base("no-steps");
+    let folder = small_base("no-steps");
     let run = with_agents(model, &folder);
     note(&run, "a", "idea", "text");
     submit(&run, "a", ADD_SUB, json!([])).unwrap();
@@ -228,7 +231,7 @@ fn a_submission_without_steps_says_nothing_about_them() {
 #[test]
 fn the_proof_uses_the_steps() {
     let model = model("toymin");
-    let folder = base("uses-steps");
+    let folder = small_base("uses-steps");
     let run = with_agents(model, &folder);
     note(&run, "a", "idea", "text");
     let result = |rules: &str, proofs: &str| {

@@ -50,8 +50,8 @@ mod times;
 #[path = "optimization/waiting.rs"]
 mod waiting;
 use base::{
-    CLANG_AT_THE_LIMIT, COMMENT, RUN, base, finished_run, only_start, options, settings,
-    small_base, try_resume, try_start,
+    CLANG_AT_THE_LIMIT, COMMENT, RUN, base, finished_run, one_start, options, settings, small_base,
+    try_resume, try_start,
 };
 use common::{LIMIT, folder, model, versions};
 use times::time_in;
@@ -220,7 +220,7 @@ fn reasons(folder: &Path) -> (Vec<Reason>, Option<Limit>) {
 #[test]
 fn a_change_is_checked_and_proved() {
     let model = model("toymin");
-    let folder = base("proved");
+    let folder = small_base("proved");
     let run = with_agents(model, &folder);
     let rules = run.rules().unwrap();
     let error = submit(&run, "a", ADD_SUB, json!([])).unwrap_err();
@@ -287,7 +287,7 @@ fn a_change_is_checked_and_proved() {
 #[test]
 fn a_submission_that_cannot_be_read_gets_no_number() {
     let model = model("toymin");
-    let folder = base("not-read");
+    let folder = small_base("not-read");
     let run = with_agents(model, &folder);
     note(&run, "a", "idea", "text");
     let double = id(&run, "a", "add");
@@ -364,7 +364,7 @@ fn a_submission_that_cannot_be_read_gets_no_number() {
 #[test]
 fn nobody_sees_what_another_agent_does() {
     let model = model("toymin");
-    let folder = base("secrets");
+    let folder = small_base("secrets");
     let run = with_agents(model, &folder);
     note(&run, "a", "idea", "the secret of a");
     submit(&run, "a", ADD_SUB, json!([])).unwrap();
@@ -451,7 +451,7 @@ fn nobody_sees_what_another_agent_does() {
 #[test]
 fn only_required_entries_are_protected() {
     let model = model("toymin");
-    let folder = base("required");
+    let folder = small_base("required");
     let run = start(model, &folder);
     let all = area("all", &["(add _ _)", "(eq _ _)", "(sext8 _)", "(shl _ _)"]);
     run.change_areas(vec![all]).unwrap();
@@ -477,7 +477,7 @@ fn only_required_entries_are_protected() {
 #[test]
 fn the_orchestrator_decides_what_fits_no_list() {
     let model = model("toymin");
-    let folder = base("orchestrator");
+    let folder = small_base("orchestrator");
     let run = with_agents(model, &folder);
     note(&run, "a", "idea", "the note of a");
     let both = format!("{XOR_XOR}\n\n{OR_SAME}");
@@ -629,7 +629,7 @@ fn the_orchestrator_decides_what_fits_no_list() {
 #[test]
 fn another_agent_takes_over() {
     let model = model("toymin");
-    let folder = base("take-over");
+    let folder = small_base("take-over");
     let run = with_agents(model, &folder);
     note(&run, "a", "idea", "of a");
     submit(&run, "a", WRONG, json!([])).unwrap();
@@ -689,7 +689,7 @@ fn another_agent_takes_over() {
 #[test]
 fn several_threads_work_for_two_agents() {
     let model = model("toymin");
-    let folder = base("threads");
+    let folder = small_base("threads");
     let run = with_agents(model, &folder);
     let is_stopped = AtomicBool::new(false);
     thread::scope(|scope| {
@@ -774,7 +774,7 @@ fn play_everything(run: &Optimization) {
 #[test]
 fn continues_wherever_it_was_killed() {
     let model = model("toymin");
-    let folder = base("killed");
+    let folder = small_base("killed");
     let run = with_agents(model, &folder);
     play_everything(&run);
     drop(run);
@@ -915,7 +915,7 @@ fn continues_wherever_it_was_killed() {
 #[test]
 fn a_log_with_rules_that_cannot_be_read_does_not_continue() {
     let model = model("toymin");
-    let folder = base("not-readable");
+    let folder = small_base("not-readable");
     let run = with_agents(model, &folder);
     note(&run, "a", "idea", "text");
     // One replaces a rule, one is proved, the areas refuse one, and the orchestrator decides
@@ -982,7 +982,7 @@ fn a_log_with_rules_that_cannot_be_read_does_not_continue() {
 #[test]
 fn news_that_did_not_arrive_come_again() {
     let model = model("toymin");
-    let folder = base("news");
+    let folder = small_base("news");
     let run = with_agents(model, &folder);
     note(&run, "a", "idea", "text");
     submit(&run, "a", ADD_SUB, json!([])).unwrap();
@@ -1116,7 +1116,7 @@ fn the_first_rules_are_proved_with_their_steps() {
 #[test]
 fn works_without_areas() {
     let model = model("toymin");
-    let folder = base("without-areas");
+    let folder = small_base("without-areas");
     let mut options = options();
     options.has_areas = false;
     let run = try_start(model, &folder, (RUN, NAME), options).unwrap();
