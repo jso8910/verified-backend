@@ -25,6 +25,7 @@ pub use crate::shared::{LargerRules, Settings};
 use crate::{
     in_steps::{AllSteps, HIDDEN_STEPS, fact_list, hide_steps, proved_facts},
     log::{Event, Notes, Reason},
+    origins::{Source, no_source, source_of},
     proved::{Marked, NotChanged, NotProved, ProvedRule, Rules, nameless, preview, prove, set_of},
     review::{differences, endless, missing, objections, review},
     shared::{Harness, Shared, Step, current, fitting, fitting_by},
@@ -60,8 +61,8 @@ pub struct Entries {
     /// The rules in each `check` that an agent called, by the line of the call. As soon as
     /// there is an answer, only those that were proved.
     checks: BTreeMap<u64, Check>,
-    /// The lines of all searches.
-    searched: BTreeSet<u64>,
+    /// Who added rules, by the line that is the number of these rules.
+    sources: BTreeMap<u64, Source>,
     /// The entry that an agent gave up, with the reason, by the line of the call.
     given_up: BTreeMap<u64, (String, String)>,
     search: Progress,
@@ -130,7 +131,7 @@ impl<'m> Harness<'m> for Selection {
             since: BTreeMap::new(),
             submissions: BTreeMap::new(),
             checks: BTreeMap::new(),
-            searched: BTreeSet::new(),
+            sources: BTreeMap::new(),
             given_up: BTreeMap::new(),
             search: Progress::default(),
         })
@@ -779,16 +780,9 @@ impl Entries {
     /// Who added a rule to the run with this name. The number of the rule is the line of the
     /// call, or of the search.
     fn origin(&self, number: u64, run: &str) -> Result<Origin, String> {
-        if self.submissions.contains_key(&number) {
-            return Ok(Origin::Llm(run.into()));
-        }
-        match self.searched.contains(&number) {
-            true => Ok(Origin::Search(run.into())),
-            false => Err(format!(
-                "line {} of the log neither submits rules nor has a search",
-                number + 1
-            )),
-        }
+        let source = self.sources.get(&number);
+        let source = source.ok_or_else(|| no_source(number))?;
+        Ok(source(run.into()))
     }
 
     /// Whether an agent may see the steps of a submission for this rule: its own, and those
@@ -809,6 +803,9 @@ impl Entries {
     /// understand them in the same way.
     fn add(&mut self, model: &TargetModel, number: u64, event: &Event) {
         self.search.add(number, event);
+        if let Some(source) = source_of(event) {
+            self.sources.insert(number, source);
+        }
         match event {
             Event::Assigned { agent, entries } => {
                 let since = self.since.entry(agent.clone()).or_default();
@@ -870,7 +867,6 @@ impl Entries {
                 }
                 _ => {}
             },
-            Event::Searched(_) => _ = self.searched.insert(number),
             // What only the log says about proofs is not remembered, so that no tool can
             // show it by accident. Only which facts are proved is.
             Event::Answered {
