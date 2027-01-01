@@ -39,6 +39,7 @@ pub fn program(runs: usize, others: usize, status: i64) -> Vec<u8> {
 
 /// A program with a loop, which runs 2 instructions for each turn and 4 more. So it can run more
 /// than there is room for. It has 6 instructions, and as many others as in [`program`].
+#[allow(dead_code)] // Only the tests of `vb hidden-half` need it.
 pub fn looping(turns: i64, others: usize) -> Vec<u8> {
     let zero = [Number(13), Number(13), Number(13)];
     let start = [Number(2), Number(13), Number(turns)];
@@ -60,6 +61,7 @@ pub fn looping(turns: i64, others: usize) -> Vec<u8> {
 }
 
 /// A program that never ends.
+#[allow(dead_code)] // Only the tests of `vb hidden-half` need it.
 pub fn endless() -> Vec<u8> {
     elf(&[Label("start"), Inst("J", &[To("start")])])
 }
