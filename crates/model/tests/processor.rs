@@ -1,9 +1,12 @@
 //! What each ISA can add, compare and use as an address. The expected ranges are from the
 //! encodings that the ISAs' manuals and the comments of the toy ISAs describe.
+use std::cell::Cell;
+
 use isa_abi::Abi;
 use isa_spec::{
     instruction_semantics::{
-        Effect, and_expr, bool_const, derived_value, extract, read_register_field, register_field,
+        Effect, Expr, RegisterValue, and_expr, bool_const, constant, derived_value, equal, extract,
+        read_register_field, register_field,
     },
     isa_specification::{Instruction, InstructionField, field_in},
     machine::Machine,
@@ -272,6 +275,57 @@ fn flags_that_are_not_always_written() {
 fn a_result_that_is_not_always_written() {
     let processor = changed("toymin", &["addi"], |add| only_if_odd(add, "ra", |_| true));
     assert_eq!(processor.added, Numbers::default());
+}
+
+/// The values of this width that the instructions write are known only under this condition.
+fn known_if(name: &str, instructions: &[&str], width: u16, condition: &Expr) -> Processor {
+    let count = Cell::new(0);
+    let processor = changed(name, instructions, |instruction| {
+        for effect in &mut instruction.effects {
+            if let Effect::WriteRegister { value, .. } = effect
+                && value.width() == Some(width)
+            {
+                *value = RegisterValue::KnownIf {
+                    condition: condition.clone(),
+                    value: value.known().unwrap().clone(),
+                };
+                count.set(count.get() + 1);
+            }
+        }
+    });
+    assert!(count.get() > 0);
+    processor
+}
+
+/// Sometimes true, true for one value, and never true.
+fn conditions() -> [Expr; 3] {
+    let ra = || read_register_field("ra", 32);
+    [
+        extract(ra(), 0, 0),
+        equal(ra(), constant(0, 32)),
+        bool_const(false),
+    ]
+}
+
+#[test]
+fn unknown_flags_compare_nothing() {
+    let usual = toy("toyflags");
+    assert_ne!(usual.compared, Numbers::default());
+    for condition in conditions() {
+        let names = ["addi", "subi", "cmpi", "xori"];
+        let changed = known_if("toyflags", &names, 1, &condition);
+        assert_eq!(changed.compared, Numbers::default());
+        assert_eq!(changed.added, usual.added);
+    }
+}
+
+#[test]
+fn unknown_results_add_nothing() {
+    assert_ne!(toy("toymin").added, Numbers::default());
+    for condition in conditions() {
+        let changed = known_if("toymin", &["addi"], 32, &condition);
+        assert_eq!(changed.added, Numbers::default());
+    }
 }
 
 #[test]
