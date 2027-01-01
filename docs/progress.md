@@ -171,12 +171,9 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-- [Q609](questions.md): does a value between two rules count as overwritten? **The merge of Q591 (#170) waits for it,** and so does the new search.
-- [Q599 to Q603](questions.md): how are three models compared in the optimization harness? Only these runs wait for it, and each needs an order of the designer.
-- [Q604 to Q606](questions.md): three gaps when another optimization finds a rule contradicted. Nothing waits for them.
-- [Q607 and Q608](questions.md): the origin of the rules of the new search on Lanai and ARM, and which old rules they replace. Their use waits for it.
+None is open now.
 
-Q402 to Q532, Q534 to Q577 and Q579 to Q598 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q610.
+Q402 to Q532, Q534 to Q577 and Q579 to Q609 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q610.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
@@ -1048,6 +1045,16 @@ The designer's own message (31 December 2026, 23:43):
 > Yes, an agent may add the two comparison tests to work_list.rs in its own working copy,
 > then build the rules crate and run its tests, here with at most 2 GB of memory or on the server.
 
+### The nine runs that compare three models
+
+Given on 1 January 2027, about 13:35, in the coordinator's chat. [The plan](decisions.md#runs-of-the-optimization-harness) was approved before (Q599 to Q603).
+
+> Compare Haiku 5.5, Sonnet 5.6 and Opus 5.6 with the optimization harness on RV32IM: three runs each, one after the other, in three blocks of Haiku, Sonnet, Opus. All start from the 650 rules of stage4-rv32im and use the same commit of main, with medium effort, and the orchestrator has the model of its agents.
+>
+> Limits for each run: 12,000,000 weighted tokens, which is at most $1.20 for Haiku, $24 for Sonnet and $48 for Opus. 3 rounds, 4 agents at once, 8 in a round, 400,000 for each area, 1,000,000 for the orchestrator, 1,000,000 kept for the report, and a new round only with 1,200,000 left. All nine together: at most $220.
+>
+> Start when the changes of Q603 are merged, or on 2 January at 12:00 with what is merged by then. Before the start, the tests must have passed, a start with the fake client has passed on this commit, and I have seen all changed prompts. Start no run after 3 January, 12:00, and none if the week is above 90%. Start each run only once. If a mistake in the tool stops a run, you may continue it after a reviewed correction, within its budget. If the correction can change results, stop and ask me. Run GCC's complete tests after each run, and stop if a proved rule gives a wrong program. Report all runs, also failed ones. Do not open the hidden half.
+
 ## 4. Decisions
 
 In the order in which the designer made them, since this work began:
@@ -1392,6 +1399,11 @@ In the order in which the designer made them, since this work began:
   - Q597 a: [the prover forgets flags that the next instruction does not read](decisions.md#what-llvm-asks-about-the-processor). The designer sees the numbers first if proofs get clearly slower.
   - Q598 b: [one warning for many rules](decisions.md#details-of-the-pass-for-combine-rules). The designer sees the text before the next run.
   - A proposal for [comparing three models](decisions.md#runs-of-the-optimization-harness) in the optimization harness. Nothing is started.
+- 1 January 2027, recorded at 13:35, passed on by vb-advisor ("all sounds good" to "Should I tell vb-build to go with a for Q609, and with the recommendations for Q599 to Q608, without that starting any AI runs?"):
+  - Q609 a: [a value between two rules counts as overwritten](decisions.md#choosing-by-the-cost-of-whole-expressions), and the sentence of Q520 is corrected. So the merge of #170 waits for no answer any more.
+  - Q599 b, Q600 a, Q601 a, Q602 a, Q603 a: [the comparison of three models](decisions.md#runs-of-the-optimization-harness). This answer ordered no run. [The order](#the-nine-runs-that-compare-three-models) came a few minutes later from the designer.
+  - Q604 a, Q605 a, Q606 a: [contradictions that another optimization finds](decisions.md#starting-and-continuing-an-optimization). For Q605, the designer heard that the reviewer recommends b, and why.
+  - Q607 a, Q608 a: [the rules of the new search on Lanai and ARM](decisions.md#rules-that-change-less).
 
 ## 5. Merged pull requests
 
