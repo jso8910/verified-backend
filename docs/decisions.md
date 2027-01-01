@@ -1479,6 +1479,7 @@ Decided on 29 December 2026. Not built.
     - **`run` also refuses what the specification leaves out** (30 December 2026, Q259, passed on by vb-advisor): an instruction with an effect that is not described (`undescribed_effect`), and one that loses an access to memory with the given registers (`find_lost_access`), such as RISC-V's `lw` into `x0`. The answer says what is not described.
 - **If the solver never says whether a rule may move the stack pointer,** a run that continues stops only if an entry of the work list depends on the answer (30 December 2026, Q198, passed on by vb-advisor). The log says "timed out", and not "proved no". This changes Q184 for all other rules. Built.
 - **An agent never sees how long a proof took, or which way proved it** (30 December 2026, Q215, passed on by vb-advisor). Only the log has the method and both times. In the designer's words: "just make sure that log isn't accessible so it can't see the time". So no tool, answer or prompt may show an agent the log or the time of a proof, and a test checks the answers. Built.
+- **The LLVM build of `vb mcp selection` is deleted at its end** (chosen by Claude, 31 December 2026, in the daily list of 1 January 2027).
 
 ### The search inside a run
 
@@ -1616,6 +1617,7 @@ Decided on 30 December 2026, passed on by vb-advisor (Q294). [Built](harnesses.m
 - **Accepted rules for each million tokens** counts single rules and weighted tokens.
 - **Hidden programs:** a text of an agent that names any program or suite of the benchmark is left out, with its line in the log instead, because nobody may know which programs are hidden. Harmless texts are left out too, because some names are normal words. How many that is in a large run is not known.
 - **How the last run shows the hidden half and the unseen ISA** is decided when that run is prepared.
+- **An uncertain number of tokens names at most 10 reasons,** then "N more messages like these". If the exact number never arrives, the estimate counts (chosen by Claude, 31 December 2026, in the daily list of 1 January 2027).
 
 ### Facts and the proof helper
 
@@ -1956,6 +1958,18 @@ Decided on 31 December 2026, in the morning, passed on by vb-advisor. Nothing he
   - Waiting times leave out the time while the program was stopped, so that they show only what agents waited for the tool or the orchestrator.
   - A submission that a later agent continues counts for that agent. The report also names the agent who had the idea.
   - Edits that were allowed only because another rule needed them are counted only for accepted submissions.
+- **Small details** (chosen by Claude, 31 December 2026, in the daily list of 1 January 2027):
+  - `overview` names the new rules of each submission, and says `without a group` for those that have none.
+  - Several unread reports of one agent give one line of news, and so do the answers to one submission. The orchestrator's own reports give none.
+  - If the first rule of a question falls away, the question gets the next number, and the orchestrator hears of it again. After "yes" and then "no" to removing a rule, replacing it is asked again.
+  - The option `--open-questions` sets the limit for open questions, usually 5. The kind of report about areas is called `areas`.
+  - `list_rules` shows what both sides of a `combine` rule cost. It calculates for at most 10 seconds per answer and then says `not calculated yet`, and the next call goes on. It shows at most 4 kinds of constants for which the rule is not cheaper, and at most 4 others.
+  - In `find_instructions`, the field `conditions` names the conditions of an instruction. It writes names as a range only if there are three or more.
+  - `start_agent` refuses every other limit of tokens than the normal one, also a higher one.
+  - As long as proofs in steps are switched off, their arguments are also missing in the descriptions of the tools.
+  - The log line of a submission can name the rules that were needed.
+  - If nobody knows what a rule costs without another rule, it is not known whether it needs that rule.
+  - Comparing the costs of waiting submissions again has no limit. This is a known gap.
 
 ### Starting and continuing an optimization
 
@@ -1975,6 +1989,8 @@ Decided on 31 December 2026, in the morning, passed on by vb-advisor. [Built](ha
     - This holds only for answers of a prover with another version than the one that refused the rule. It holds in this optimization, if it is continued, and if a later start reads its log. An agent that tries the rule hears "wrong" with the reason.
     - The log of the run stays as it is. The log of the optimization says which old "proved" does not count, with the rule, both versions of the prover and the reason.
     - If today's prover contradicts itself about this rule, the run still ends. Nothing changes for all other rules and for the stack pointer.
+- Small details of `--search-again` (chosen by Claude, 1 January 2027): only "wrong" counts as a refusal. Every "proved" about the rule in the log must come from another version of the tool, and a log without a version stops the start. With `--continue`, the same rule is accepted and another one is an error.
+- `--continue` also refuses if the log of the run with the first rules cannot be read (chosen by Claude, 31 December 2026, in the daily list of 1 January 2027).
 
 ### The message board
 
@@ -2104,6 +2120,7 @@ After each run on a real ISA, the visible benchmark programs are compiled in fou
 - **No agent of a run sees these numbers,** also not in prompts or in answers of tools. They are for the analysis afterwards.
 - As for all numbers of the benchmark, those who develop the tool look at means ([which programs they may measure](#test-programs)).
 - [The comparison with GCC on the unseen ISA](#compared-with-gcc) stays as decided.
+- Small details (chosen by Claude, 31 December 2026, in the daily list of 1 January 2027): `vb compare-compilers` has no option `--clang`. If our own compiler reaches the limit of time, the comparison stops. `mc` tests programs without a frame pointer only at `-O2` and `-Os`.
 
 ### More programs for the benchmark
 
