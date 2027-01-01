@@ -412,7 +412,7 @@ pub fn check_unsupported(model: &TargetModel, tools: &Tools) {
     }
     let run = compile(&["-g", "-w"], &plain);
     assert!(run.success && run.errors.is_empty(), "{}", run.errors);
-    let unused = tools.write("unused.c", "int f(void) { int x; return 1; }");
+    let unused = tools.write("unused-variable.c", "int f(void) { int x; return 1; }");
     let run = compile(&["-g", "-Werror", "-Wall"], &unused);
     assert_clear_error(&run, "unused variable 'x'");
     // Clang does not warn for LLVM IR, so the backend does.
