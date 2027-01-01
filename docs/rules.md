@@ -50,10 +50,10 @@ combine mul_5
 
 A `rewrite` is for an operation that has no instructions of its own. A `combine` is for one that has them, where other operations are better, such as a shift and an addition instead of a multiplication ([decision](decisions.md#combining-)). [It applies](instruction-selection.md#combine-rules) before instructions are selected. Its replacement can calculate constants too, as in `#(c + 1)`.
 
-**A compiler has them if `vb generate` takes them.** They need a proof like all other rules. The other rules must cover everything without them, because the compiler applies them [only where that is cheaper](instruction-selection.md#combine-rules). LLVM replaces each operation that no selection rule covers for any registers (`RuleSet::check_combines`):
+**A compiler has them if `vb generate` takes them.** They need a proof like all other rules. The other rules must cover everything without them, because the compiler applies them [only where that is cheaper](instruction-selection.md#combine-rules). LLVM replaces each operation that no selection rule covers for any registers:
 
-- **An error if the replacement of a `combine` rule has such an operation** (Q363). A larger selection rule can cover it in some programs, but not in each one.
-- **A warning if the pattern has one,** such as `x * 5` on an ISA without a multiplication (Q362). LLVM has made a library call of it before `combine` rules apply, so the rule has no effect.
+- **An error if the replacement of a `combine` rule has such an operation** (Q363, `RuleSet::check_combines`). A larger selection rule can cover it in some programs, but not in each one.
+- **A warning if the pattern has one,** such as `x * 5` on an ISA without a multiplication (Q362). LLVM has made a library call of it before `combine` rules apply, so the rule has no effect. [The same warning](work-list.md#warnings) comes for the other kinds of rules.
 
 Nothing may use or skip a `combine` rule silently:
 

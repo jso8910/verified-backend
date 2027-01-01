@@ -128,12 +128,14 @@ fn only_with_operations_that_the_compiler_has() {
     // A rule that looks for one does no harm.
     fs::write(&file, format!("{}\n{FIVE}", complete())).unwrap();
     let (messages, table) = generate("replaced-pattern", &file, &hand_written);
-    let warning = "toymin: the rule `five`: it has no effect. LLVM replaces `mul`";
+    let warning = "toymin: the rule `five`: it is never used: LLVM replaces `mul` with";
     assert!(table.is_some() && messages.contains(warning), "{messages}");
     let (_, messages, is_done) = check();
     assert!(is_done, "{messages}");
     let warning = warning.trim_start_matches("toymin: ");
     assert!(messages.contains(warning), "{messages}");
+    let (list, ..) = run(&["work-list", "toymin", file.to_str().unwrap()]);
+    assert_eq!(list.matches(warning).count(), 1, "{list}");
 
     // A `rewrite` is enough for both.
     let sign = "combine sign\n  (shrs (shl $a 24) 24)\n  (sext8 $a)\n";

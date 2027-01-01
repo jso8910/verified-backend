@@ -2,6 +2,7 @@
 //!
 //! `docs/work-list.md` describes the list, also as JSON.
 use std::{
+    cell::OnceCell,
     collections::{BTreeMap, BTreeSet, HashSet},
     fmt,
     slice::from_ref,
@@ -280,6 +281,171 @@ fn is_replaced(operation: Operation) -> bool {
 fn is_legal<'r>(mut rules: impl Iterator<Item = &'r Rule>, operation: Operation) -> bool {
     let is_for = |rule: &Rule| matches!(&rule.pattern, Node::Operation(o, _) if *o == operation);
     !is_replaced(operation) || rules.any(|rule| rule.is_general() && is_for(rule))
+}
+
+/// The operations that programs have where the rules apply: those that LLVM leaves to them,
+/// and those that other rules make.
+#[derive(Clone)]
+struct Operations {
+    /// Those with a rule for any registers.
+    general: BTreeSet<Operation>,
+    made: BTreeSet<Operation>,
+}
+
+impl Operations {
+    /// Those that LLVM leaves to these selection rules.
+    fn of_llvm<'r>(selecting: impl Iterator<Item = &'r Rule>) -> Self {
+        let general = selecting.filter(|rule| rule.is_general());
+        let general = general.filter_map(|rule| match &rule.pattern {
+            Node::Operation(operation, _) => Some(*operation),
+            _ => None,
+        });
+        Self {
+            general: general.collect(),
+            made: BTreeSet::new(),
+        }
+    }
+
+    /// Adds what these rules make. A rule whose own pattern no program has makes nothing:
+    /// otherwise, one for `x * 10` that makes `x * 5` would be a reason for itself.
+    fn with_made_by<'r>(mut self, rules: impl Iterator<Item = &'r Rule>) -> Self {
+        let mut waiting: Vec<_> = rules
+            .filter_map(|rule| Some((&rule.pattern, replacement(rule)?)))
+            .collect();
+        loop {
+            let (ready, others): (Vec<_>, _) = waiting
+                .into_iter()
+                .partition(|(pattern, _)| self.first_missing(pattern).is_none());
+            if ready.is_empty() {
+                return self;
+            }
+            for (_, replacement) in ready {
+                self.made.extend(operations_in(replacement));
+            }
+            waiting = others;
+        }
+    }
+
+    /// The same, as if the pattern of each rule could be in a program.
+    fn with_all_made_by<'r>(mut self, rules: impl Iterator<Item = &'r Rule>) -> Self {
+        let made = rules.filter_map(replacement).flat_map(operations_in);
+        self.made.extend(made);
+        self
+    }
+
+    fn has(&self, operation: Operation) -> bool {
+        let is_left = !is_replaced(operation) || self.general.contains(&operation);
+        self.made.contains(&operation) || (is_left && operation.is_made_by_llvm())
+    }
+
+    fn first_missing(&self, tree: &Node) -> Option<Operation> {
+        operations_in(tree).into_iter().find(|o| !self.has(*o))
+    }
+
+    /// Why no program has this operation where the rules apply, if that is so, and what
+    /// would help.
+    fn why_missing(&self, operation: Operation) -> Option<String> {
+        if self.has(operation) {
+            return None;
+        }
+        let name = operation.name();
+        if !operation.is_made_by_llvm() {
+            return Some(format!("LLVM never makes `{name}`"));
+        }
+        let what = match needs_rule_to_exist(operation) {
+            true => format!("LLVM does not use `{name}`"),
+            false => format!("LLVM replaces `{name}` with other operations or a library call"),
+        };
+        Some(format!(
+            "{what}, because no `select` or `rewrite` rule covers `{}` for any registers. Only \
+             with such a rule can this one have an effect",
+            general(operation)
+        ))
+    }
+
+    /// Why no program has what this pattern of a selection rule describes, if that is so.
+    fn why_never_selected(&self, pattern: &Node, is_root: bool) -> Option<String> {
+        let Node::Operation(operation, operands) = pattern else {
+            let is_symbol = matches!(pattern, Node::Symbol(_));
+            return is_symbol
+                .then(|| "the compiler puts the address of a symbol into a register first".into());
+        };
+        // `InstructionSelector.cpp` looks into operands only for operations that
+        // calculate something.
+        let stays_apart = matches!(
+            operation,
+            Operation::Value | Operation::Copy | Operation::Load { .. }
+        );
+        let own = self.why_missing(*operation).or_else(|| {
+            let is_apart = !is_root && stays_apart && !self.made.contains(operation);
+            is_apart.then(|| {
+                format!(
+                    "the compiler never offers `{}` as a part of another operation",
+                    operation.name()
+                )
+            })
+        });
+        let mut operands = operands.iter();
+        own.or_else(|| match operation {
+            Operation::Value if is_root => None,
+            _ => operands.find_map(|operand| self.why_never_selected(operand, false)),
+        })
+    }
+}
+
+/// Finds rules whose pattern no program has. It asks the solver nothing.
+struct Patterns {
+    /// Before instructions are selected, where `combine` rules apply.
+    combined: Operations,
+    selected: Operations,
+}
+
+impl Patterns {
+    fn new<'r>(
+        selecting: impl Iterator<Item = &'r Rule>,
+        combines: impl Iterator<Item = &'r Rule>,
+    ) -> Self {
+        let selecting: Vec<_> = selecting.collect();
+        let combined = Operations::of_llvm(selecting.iter().copied()).with_made_by(combines);
+        let selected = combined.clone().with_made_by(selecting.into_iter());
+        Self { combined, selected }
+    }
+
+    /// Why no program has the pattern of this rule, if that is so.
+    fn why_never_made(&self, rule: &Rule) -> Option<String> {
+        match rule.action {
+            Action::Combine(_) => {
+                let mut operations = operations_in(&rule.pattern).into_iter();
+                operations.find_map(|operation| self.combined.why_missing(operation))
+            }
+            Action::Select(_) | Action::Rewrite(_) => {
+                self.selected.why_never_selected(&rule.pattern, true)
+            }
+        }
+    }
+
+    fn warning(&self, rule: &Rule) -> Option<Warning> {
+        Some(Warning::never_used(rule, &self.why_never_made(rule)?))
+    }
+}
+
+/// What a `rewrite` or `combine` rule makes of its pattern.
+fn replacement(rule: &Rule) -> Option<&Node> {
+    match &rule.action {
+        Action::Rewrite(node) | Action::Combine(node) => Some(node),
+        Action::Select(_) => None,
+    }
+}
+
+/// From the outermost one inwards.
+fn operations_in(tree: &Node) -> Vec<Operation> {
+    let mut found = vec![];
+    tree.visit(&mut |node| {
+        if let Node::Operation(operation, _) = node {
+            found.push(*operation);
+        }
+    });
+    found
 }
 
 /// Whether LLVM makes this operation only if there is a rule for it.
@@ -870,9 +1036,20 @@ struct Review<'a> {
     /// They cover nothing, but make operations that other rules can be for.
     combines: &'a [Rule],
     is_used: &'a [bool],
+    /// See [`Review::possible`].
+    possible: OnceCell<Operations>,
 }
 
 impl<'a> Review<'a> {
+    fn new(compiler: &'a Compiler<'a>, combines: &'a [Rule], is_used: &'a [bool]) -> Self {
+        Self {
+            compiler,
+            combines,
+            is_used,
+            possible: OnceCell::new(),
+        }
+    }
+
     fn rules(&self) -> impl Iterator<Item = (usize, &'a Rule)> {
         let rules = self.compiler.rules().enumerate();
         rules.filter(|(index, _)| self.is_used[*index])
@@ -883,54 +1060,14 @@ impl<'a> Review<'a> {
         is_legal(self.rules().map(|(_, rule)| rule), operation)
     }
 
-    /// Whether a replacement has this operation.
-    fn is_made_by_rule(&self, wanted: Operation) -> bool {
-        let selecting = self.rules().map(|(_, rule)| rule);
-        selecting.chain(self.combines).any(|rule| {
-            let replacement = match &rule.action {
-                Action::Rewrite(node) | Action::Combine(node) => node,
-                Action::Select(_) => return false,
-            };
-            let mut found = false;
-            replacement.visit(&mut |n| found |= matches!(n, Node::Operation(o, _) if *o == wanted));
-            found
-        })
-    }
-
-    /// Why no program has what this pattern describes, if that is so.
-    fn why_never_made(&self, pattern: &Node, is_root: bool) -> Option<String> {
-        let Node::Operation(operation, operands) = pattern else {
-            let is_symbol = matches!(pattern, Node::Symbol(_));
-            return is_symbol
-                .then(|| "the compiler puts the address of a symbol into a register first".into());
-        };
-        let name = operation.name();
-        // `InstructionSelector.cpp` looks into operands only for operations that
-        // calculate something.
-        let stays_apart = matches!(
-            operation,
-            Operation::Value | Operation::Copy | Operation::Load { .. }
-        );
-        let own = if !operation.is_made_by_llvm() {
-            Some(format!("LLVM never makes `{name}`"))
-        } else if is_root {
-            None
-        } else if stays_apart {
-            Some(format!(
-                "the compiler never offers `{name}` as a part of another operation"
-            ))
-        } else if !self.is_legal(*operation) {
-            Some(format!(
-                "LLVM replaces `{name}`, because no rule covers it for any registers"
-            ))
-        } else {
-            None
-        };
-        let own = own.filter(|_| !self.is_made_by_rule(*operation));
-        let mut operands = operands.iter();
-        own.or_else(|| match operation {
-            Operation::Value if is_root => None,
-            _ => operands.find_map(|operand| self.why_never_made(operand, false)),
+    /// The operations that a pattern may have. A rule that makes one counts also if it can
+    /// never be used itself. So no check is left out if the tool does not know all rules here:
+    /// the harness makes its list without the `combine` rules.
+    fn possible(&self) -> &Operations {
+        self.possible.get_or_init(|| {
+            let selecting = || self.rules().map(|(_, rule)| rule);
+            let operations = Operations::of_llvm(selecting());
+            operations.with_all_made_by(selecting().chain(self.combines))
         })
     }
 
@@ -1036,7 +1173,7 @@ impl<'a> Review<'a> {
             };
             is_rewrite
                 && need.is_about(&rule.pattern)
-                && self.why_never_made(&rule.pattern, true).is_none()
+                && (self.possible().why_never_selected(&rule.pattern, true)).is_none()
         });
         for (index, _) in rewrites {
             if let Err(problem) = self.compiler.check_numbers(index) {
@@ -1107,16 +1244,20 @@ impl<'a> Review<'a> {
     /// Rules without any effect.
     fn warnings(&self) -> Result<Vec<Warning>, String> {
         let mut warnings = vec![];
+        let selecting = self.rules().map(|(_, rule)| rule);
+        let patterns = Patterns::new(selecting, self.combines.iter());
         for (index, rule) in self.rules() {
-            let hidden = self.compiler.why_hidden(index)?;
-            let Some(text) = hidden.or_else(|| self.why_never_made(&rule.pattern, true)) else {
-                continue;
-            };
-            warnings.push(Warning {
-                rule: rule.name.clone(),
-                text: format!("it is never used: {text}"),
+            // First what needs no solver. It also says what would help.
+            warnings.extend(match patterns.warning(rule) {
+                None => {
+                    let why = self.compiler.why_hidden(index)?;
+                    why.map(|why| Warning::never_used(rule, &why))
+                }
+                warning => warning,
             });
         }
+        let combines = self.combines.iter();
+        warnings.extend(combines.filter_map(|rule| patterns.warning(rule)));
         Ok(warnings)
     }
 
@@ -1287,11 +1428,8 @@ impl WorkList {
 
     fn of(compiler: &Compiler, combines: &[Rule]) -> Result<Self, String> {
         let model = compiler.model;
-        let review = Review {
-            compiler,
-            combines,
-            is_used: &vec![true; compiler.rules().count()],
-        };
+        let is_used = vec![true; compiler.rules().count()];
+        let review = Review::new(compiler, combines, &is_used);
         let mut unknown = Unknown::default();
         let mut entries = vec![];
         for wanted in Wants::all(compiler)? {
@@ -1527,34 +1665,43 @@ fn grouped<'a, K: PartialEq>(names: impl Iterator<Item = (K, &'a str)>) -> Vec<(
     groups
 }
 
+impl Warning {
+    fn never_used(rule: &Rule, why: &str) -> Self {
+        Self {
+            rule: rule.name.clone(),
+            text: format!("it is never used: {why}"),
+        }
+    }
+}
+
 impl fmt::Display for Warning {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         write!(f, "the rule `{}`: {}", self.rule, self.text)
     }
 }
 
+/// The rules of a compiler, also `combine` rules, whose pattern no program has. A [`WorkList`]
+/// has the same warnings and more, but this asks the solver nothing.
+pub fn never_made<'r>(rules: impl Iterator<Item = &'r Rule> + Clone) -> Vec<Warning> {
+    let is_combine = |rule: &&Rule| matches!(rule.action, Action::Combine(_));
+    let selecting = rules.clone().filter(|rule| !is_combine(rule));
+    let patterns = Patterns::new(selecting, rules.clone().filter(is_combine));
+    rules.filter_map(|rule| patterns.warning(rule)).collect()
+}
+
 /// The first operation of a tree that LLVM replaces before the rules see it. It becomes
 /// other operations, or a library call.
 pub fn replaced_operation(tree: &Node, selecting: &RuleSet) -> Option<Operation> {
-    let mut found = None;
-    tree.visit(&mut |node| {
-        if let Node::Operation(operation, _) = node
-            && found.is_none()
-            && !is_legal(selecting.rules.iter(), *operation)
-        {
-            found = Some(*operation);
-        }
-    });
-    found
+    let mut operations = operations_in(tree).into_iter();
+    operations.find(|operation| !is_legal(selecting.rules.iter(), *operation))
 }
 
 impl RuleSet {
     /// Whether the compiler with the selection rules of this set can have these `combine`
     /// rules, which [`RuleSet::split_combines`] gives. It is an error if a replacement has
     /// an operation that no selection rule covers for any registers: a larger rule can
-    /// cover it, but not in each program. The warnings name the rules without an effect.
-    pub fn check_combines(&self, combines: &[Rule]) -> Result<Vec<Warning>, String> {
-        let mut warnings = vec![];
+    /// cover it, but not in each program.
+    pub fn check_combines(&self, combines: &[Rule]) -> Result<(), String> {
         let mut errors = vec![];
         for rule in combines {
             let Action::Combine(replacement) = &rule.action else {
@@ -1568,19 +1715,9 @@ impl RuleSet {
                     operation.name()
                 ));
             }
-            if let Some(operation) = replaced_operation(&rule.pattern, self) {
-                warnings.push(Warning {
-                    rule: rule.name.clone(),
-                    text: format!(
-                        "it has no effect. LLVM replaces `{}` before `combine` rules apply, \
-                         because no selection rule covers it for any registers",
-                        operation.name()
-                    ),
-                });
-            }
         }
         match errors.is_empty() {
-            true => Ok(warnings),
+            true => Ok(()),
             false => Err(errors.join("\n")),
         }
     }
@@ -1609,11 +1746,7 @@ fn needed(compiler: &Compiler) -> Result<Vec<bool>, String> {
     let wanted = Wants::all(compiler)?;
     let mut is_used = vec![true; compiler.rules().count()];
     let is_complete = |is_used: &[bool]| {
-        let review = Review {
-            compiler,
-            combines: &[],
-            is_used,
-        };
+        let review = Review::new(compiler, &[], is_used);
         let mut unknown = Unknown::default();
         let is_complete = wanted.iter().all(|wanted| {
             let (state, _) = review.state(wanted, &mut unknown);
@@ -1764,11 +1897,7 @@ mod tests {
 
         // The solver keeps the answers for all rules, so only the later questions fail.
         let mut compiler = Compiler::new(&model, &rules).unwrap();
-        let review = Review {
-            compiler: &compiler,
-            combines: &[],
-            is_used: &vec![true; rules.rules.len()],
-        };
+        let review = Review::new(&compiler, &[], &vec![true; rules.rules.len()]);
         for wanted in Wants::all(&compiler).unwrap() {
             review.state(&wanted, &mut Unknown::default());
         }
@@ -1846,11 +1975,7 @@ mod tests {
         assert_eq!(list.errors().count(), 0);
 
         let mut compiler = Compiler::new(&model, &rules).unwrap();
-        let review = Review {
-            compiler: &compiler,
-            combines: &[],
-            is_used: &vec![true; rules.rules.len()],
-        };
+        let review = Review::new(&compiler, &[], &vec![true; rules.rules.len()]);
         review.warnings().unwrap();
         compiler.set_question_limit(Duration::ZERO);
         let list = WorkList::of(&compiler, &[]).unwrap();

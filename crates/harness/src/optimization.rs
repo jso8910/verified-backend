@@ -22,7 +22,13 @@ use std::{
 
 use model::TargetModel;
 use proofs::Origin;
-use rules::{Rule, RuleSet, cases::KnownCases, outline::Outline, steps, work_list::WorkList};
+use rules::{
+    Rule, RuleSet,
+    cases::KnownCases,
+    outline::Outline,
+    steps,
+    work_list::{Warning, WorkList, never_made},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -2158,6 +2164,7 @@ impl<'m> Optimization<'m> {
             question: state.own.lost_question(call),
             refused,
             not_worthwhile,
+            warnings: submission.never_used(&state.rules.marked()),
             not_measured,
             failed,
             measured,
@@ -5005,6 +5012,25 @@ impl Submission {
     fn removed(&self) -> Vec<String> {
         let removed = self.replaced.iter().map(|old| old.name.clone());
         removed.collect()
+    }
+
+    /// The new rules whose pattern no program has with the accepted rules and these. A rule that
+    /// waits because of its costs is not among them, because its reason says it.
+    fn never_used(&self, accepted: &[Marked]) -> Vec<Warning> {
+        let waits = |name: &String| match &self.state {
+            Progress::Waiting { costs, .. } => costs.iter().any(|one| one.rule == *name),
+            _ => false,
+        };
+        let is_new = |name: &String| self.new.iter().any(|(_, rule)| rule.name == *name);
+        if self.new.is_empty() || matches!(self.state, Progress::Refused { .. }) {
+            return vec![];
+        }
+        let removed = self.removed();
+        let others = accepted.iter().map(Marked::rule);
+        let others = others.filter(|rule| !removed.contains(&rule.name) && !is_new(&rule.name));
+        let mut warnings = never_made(others.chain(self.new.iter().map(|(_, rule)| rule)));
+        warnings.retain(|warning| is_new(&warning.rule) && !waits(&warning.rule));
+        warnings
     }
 
     /// As the areas see it. The new rules come first, then the old ones that are only removed.

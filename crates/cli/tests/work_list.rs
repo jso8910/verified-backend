@@ -791,8 +791,17 @@ fn warnings_about_unused_rules() {
         // Neither LLVM nor a replacement makes these.
         let clmul = "rewrite clmul\n (clmul $a $b)\n (xor $a $b)\n";
         assert!(warning(clmul, "clmul").unwrap().contains("never makes"));
-        let user = "rewrite user\n (fshl $a $a 3)\n (clmul $a $a)\n";
+        let user = "rewrite user\n (sub $a $a)\n (clmul $a 0)\n";
         assert_eq!(warning(&format!("{clmul}\n{user}"), "clmul"), None);
+        // No program has this pattern, because no rule covers `fshl`. So it makes nothing.
+        let user = "rewrite user\n (fshl $a $a 3)\n (clmul $a $a)\n";
+        let both = format!("{clmul}\n{user}");
+        assert!(
+            warning(&both, "user")
+                .unwrap()
+                .contains("`(fshl $a $b $c)`")
+        );
+        assert!(warning(&both, "clmul").unwrap().contains("never makes"));
         let inside = "rewrite inside\n (add (load32 $a) $b)\n (add $b $a)\n";
         assert!(warning(inside, "inside").unwrap().contains("`load32`"));
         let inside = "rewrite inside\n (add (rotl $a 3) $b)\n (add $b $a)\n";
