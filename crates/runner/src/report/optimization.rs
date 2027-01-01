@@ -537,6 +537,7 @@ impl<'a> OptimizationReport<'a> {
             | RunnerEvent::Place { .. }
             | RunnerEvent::RoundClosed { .. }
             | RunnerEvent::Session { .. }
+            | RunnerEvent::CountUncertain { .. }
             | RunnerEvent::Wait { .. }
             | RunnerEvent::Paused { .. }
             | RunnerEvent::Unpaused

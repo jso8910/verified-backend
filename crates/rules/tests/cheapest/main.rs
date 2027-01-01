@@ -1044,6 +1044,32 @@ fn two_operations_are_in_different_registers() {
     }
 }
 
+/// `spread` names $c twice, so it is calculated first, or is already in a register. After it, the
+/// `xor` is this register at one place, and is still inside $p at the other one. `twice` names
+/// both the same. The work list gave $c a new register once, and did not find `twice`.
+#[test]
+fn a_value_that_a_rewrite_names_twice_keeps_its_register() {
+    let twice = "select twice\n(avgflooru (and $a $b) $a)\nOR rd=$dst ra=$a rb=$b\n\n";
+    let both = "select both\n(and $a $b)\nAND rd=$dst ra=$a rb=$b\n\n";
+    let spread = "rewrite spread\n(sub (sub $p $c) (sub $q $c))\n\
+                  (xor (avgflooru $p $c) (avgflooru $q $c))\n\n";
+    let rules = [SUBTRACTION, EXCLUSIVE, AVERAGE, both, twice, spread].concat();
+    let [r0, r1, r2, r3] = [0, 1, 2, 3].map(|number| Rc::new(register(number)));
+    let shared = node(XOR, &[&r2, &r3]);
+    let term = |first| node(SUB, &[&node(AND, &[first, &r1]), &shared]);
+    let terms = [term(&shared), term(&r0)];
+    for [left, right] in [[0, 1], [1, 0]] {
+        let tree = node(SUB, &[&terms[left], &terms[right]]);
+        with(&[("SUB", 9)], &rules, |model, rules| {
+            let chosen = chosen_with(model, rules, &tree, &[shared.clone()]);
+            let mut names = vec!["both", "average"];
+            names.insert(if left == 0 { 0 } else { 2 }, "twice");
+            names.push("xor");
+            assert_eq!(chosen, found(&names, 5));
+        });
+    }
+}
+
 /// The compiler reads the same `and` at three places, and at the last one, $v, with registers as
 /// operands. So after `spread`, `inner` fits the second operand of one average and only the first
 /// one of the other. The compiler took both averages for the same operation once, and stopped

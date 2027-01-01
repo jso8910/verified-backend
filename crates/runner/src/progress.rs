@@ -315,7 +315,9 @@ impl Progress {
                 self.budget_stopped = true;
                 self.reserve_used = true;
             }
-            RunnerEvent::Message { .. } | RunnerEvent::Stopped { .. } => {}
+            RunnerEvent::Message { .. }
+            | RunnerEvent::CountUncertain { .. }
+            | RunnerEvent::Stopped { .. } => {}
         }
     }
 

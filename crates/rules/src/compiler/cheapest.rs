@@ -84,11 +84,12 @@ struct Open {
 }
 
 /// The parts of the program that an expression has, by their address, and whether something
-/// else uses them too. Everything else is made by the compiler.
+/// else uses them too. Everything else is made by the compiler. Each part has a register, and a
+/// rule can name the part and this register the same.
 ///
 /// The caller keeps the expression, so nothing new can have one of these addresses.
 #[derive(Default)]
-pub(super) struct Program(HashMap<*const Tree, bool>);
+pub(super) struct Program(HashMap<*const Tree, (bool, Register)>);
 
 /// Ways that did not count only because of what is around an operation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -181,6 +182,9 @@ enum Part {
     /// The same node as the operation with this number. An equal one is not enough, because
     /// a rule can name a value twice only if it is the same one.
     Again(u32),
+    /// The operation at this place of the parts is in the register that follows. Only for
+    /// one that is a value elsewhere in the expression, because a rule can name both the same.
+    WithRegister(u32),
     /// Something else uses the next part too, whatever it is.
     Shared,
     /// The next part is an addition of a constant in the program. If the constant is 0, the
@@ -485,7 +489,11 @@ impl Program {
             // The expression itself has to be calculated here, whoever uses it.
             let is_shared =
                 !Rc::ptr_eq(part, tree) && shared.iter().any(|shared| Rc::ptr_eq(shared, part));
-            parts.insert(Rc::as_ptr(part), is_shared);
+            // New registers count from below.
+            let register = Register::Virtual(u32::MAX - parts.len() as u32);
+            parts
+                .entry(Rc::as_ptr(part))
+                .or_insert((is_shared, register));
             if let Tree::Operation(_, operands) = &**part {
                 open.extend(operands);
             }
@@ -498,7 +506,22 @@ impl Program {
     }
 
     fn is_shared(&self, tree: &Rc<Tree>) -> bool {
-        self.0.get(&Rc::as_ptr(tree)) == Some(&true)
+        self.0.get(&Rc::as_ptr(tree)).is_some_and(|known| known.0)
+    }
+
+    /// The register that has the value of a tree already, or gets it.
+    pub(super) fn register_of(&self, tree: &Rc<Tree>) -> Option<Register> {
+        match **tree {
+            Tree::Value(register) => Some(register),
+            Tree::Operation(..) => self.0.get(&Rc::as_ptr(tree)).map(|known| known.1),
+            _ => None,
+        }
+    }
+
+    /// An equal node is not enough, see [`Part::Again`] and [`Part::Shared`].
+    pub(super) fn is_same_node(&self, a: &Rc<Tree>, b: &Rc<Tree>) -> bool {
+        let register = || self.register_of(a);
+        Rc::ptr_eq(a, b) || self.register_of(b).is_some_and(|b| register() == Some(b))
     }
 }
 
@@ -570,12 +593,28 @@ impl Described {
 
 impl Part {
     fn all(root: &Rc<Tree>, result: Option<Register>, program: &Program) -> Vec<Self> {
-        let (mut parts, mut registers) = (vec![], vec![]);
+        let (mut parts, mut registers, mut operations) = (vec![], vec![], vec![]);
         parts.push(match result {
             Some(result) => Self::register(result, &mut registers),
             None => Self::NoResult,
         });
-        Self::add(root, program, &mut vec![], &mut registers, &mut parts);
+        Self::add(root, program, &mut operations, &mut registers, &mut parts);
+        // Usually, no part of the program is a value elsewhere.
+        let first = u32::MAX - program.0.len() as u32;
+        if registers.iter().all(|number| *number <= first) {
+            return parts;
+        }
+        // Only the root has no register yet.
+        let places = (0..parts.len()).filter(|at| matches!(parts[*at], Self::Operation(_)));
+        let places: Vec<_> = places.zip(operations).skip(1).collect();
+        for (place, operation) in places {
+            if let Some(Register::Virtual(number)) = program.register_of(operation)
+                && registers.contains(&number)
+            {
+                parts.push(Self::WithRegister(place as u32));
+                parts.push(Self::register(Register::Virtual(number), &mut registers));
+            }
+        }
         parts
     }
 
@@ -1216,7 +1255,7 @@ impl Selector<'_> {
                 _ => None,
             };
             if let Some(replacement) = replacement {
-                matches = without_swapped(replacement, matches);
+                matches = without_swapped(&self.search.program, replacement, matches);
             }
             for (number, found) in matches.into_iter().enumerate() {
                 let chosen = Chosen {
@@ -1376,16 +1415,16 @@ impl Question {
 /// `(xor $b $a)` for `(xor $a $b)`. Rules match both orders, so the costs are the same, and
 /// the first one wins. But a rewrite that can follow itself, such as
 /// `(eq $a $b)` to `(eq (xor $a $b) 0)`, would have twice as many results each time.
-fn without_swapped(replacement: &Node, matches: Vec<Match>) -> Vec<Match> {
+fn without_swapped(program: &Program, replacement: &Node, matches: Vec<Match>) -> Vec<Match> {
     let mut kept: Vec<Match> = vec![];
     for found in matches {
         let is_known = |old: &Match| {
             old.constants == found.constants
                 && old.conditions == found.conditions
-                && (has_same_nodes(old, &found)
-                    || names_are_different(old)
-                        && names_are_different(&found)
-                        && gives_same([replacement, replacement], [old, &found]))
+                && (has_same_nodes(program, old, &found)
+                    || names_are_different(program, old)
+                        && names_are_different(program, &found)
+                        && gives_same(program, [replacement, replacement], [old, &found]))
         };
         if !kept.iter().any(is_known) {
             kept.push(found);
@@ -1395,38 +1434,36 @@ fn without_swapped(replacement: &Node, matches: Vec<Match>) -> Vec<Match> {
 }
 
 /// Whether each name stands for the same node in both.
-fn has_same_nodes(a: &Match, b: &Match) -> bool {
+fn has_same_nodes(program: &Program, a: &Match, b: &Match) -> bool {
     let mut values = a.values.iter().zip(&b.values);
-    values.all(|((_, a), (_, b))| is_same_node(a, b))
-}
-
-/// An equal node is not enough, see [`Part::Again`] and [`Part::Shared`]. Registers have
-/// neither.
-fn is_same_node(a: &Rc<Tree>, b: &Rc<Tree>) -> bool {
-    Rc::ptr_eq(a, b) || matches!((&**a, &**b), (Tree::Value(a), Tree::Value(b)) if a == b)
+    values.all(|((_, a), (_, b))| program.is_same_node(a, b))
 }
 
 /// Whether no two names stand for the same node. Then the names that a rewrite uses twice,
 /// whose values are calculated first, also stand for the same nodes in two matches with the
 /// same result.
-fn names_are_different(found: &Match) -> bool {
+fn names_are_different(program: &Program, found: &Match) -> bool {
     let values: Vec<_> = found.values.values().collect();
     let others = |place: usize| &values[place + 1..];
     let mut all = values.iter().enumerate();
-    all.all(|(place, value)| !others(place).iter().any(|other| is_same_node(value, other)))
+    all.all(|(place, value)| {
+        !others(place)
+            .iter()
+            .any(|other| program.is_same_node(value, other))
+    })
 }
 
 /// Whether two results are the same, except for the order of operands that can be swapped.
-fn gives_same(nodes: [&Node; 2], found: [&Match; 2]) -> bool {
+fn gives_same(program: &Program, nodes: [&Node; 2], found: [&Match; 2]) -> bool {
     match nodes {
         [Node::Register(a), Node::Register(b)] => {
-            is_same_node(&found[0].values[a], &found[1].values[b])
+            program.is_same_node(&found[0].values[a], &found[1].values[b])
         }
         [Node::Operation(operation, a), Node::Operation(other, b)] => {
             let is_same = |swap: usize| {
                 let pairs = a.iter().enumerate();
                 let mut pairs = pairs.map(|(place, a)| [a, &b[place ^ swap]]);
-                pairs.all(|pair| gives_same(pair, found))
+                pairs.all(|pair| gives_same(program, pair, found))
             };
             // Only an offset of 0 that is the second operand is left out.
             let is_constant = |node: &Node| match node {

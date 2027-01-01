@@ -416,7 +416,9 @@ Decided on 29 December 2026. Not built. It comes after phase A, and before anybo
 - **If a manual leaves open what else happens, such as a trap, or if it is unclear which of the two it means,** a proof must still show that the case never happens. So Lanai's shifts and OpenRISC's division stay as they are.
 - Tests: a rule that ignores the flag must be proved, and one that reads it refused.
 - **A second new effect: "read memory and throw the value away",** for loads into a register that is always 0. The check that refuses these loads then goes away, but its wrong rules stay as tests.
-- **Lanai's flags after a false condition are unknown** (Q409, 31 December 2026, passed on by vb-advisor). This is about instructions with a condition that set flags, such as `and.f.eq`. LLVM's description does not say what holds for the flags then. A proof then holds for both readings: that they change, and that they stay. Our specification still lets them change. It is a small change in `isa-spec`, and Lanai's rules are proved again after it. It comes before a run on Lanai whose results count. Not built.
+- **Lanai's flags after a false condition are unknown** (Q409, 31 December 2026, passed on by vb-advisor). This is about instructions with a condition that set flags, such as `and.f.eq`. LLVM's description does not say what holds for the flags then. A proof then holds for both readings: that they change, and that they stay. Our specification still lets them change. It needs the first effect above, and Lanai's rules are proved again after it. It comes before a run on Lanai whose results count. Not built.
+  - **The effect is built now** (Q562, option 1a, 31 December 2026, passed on by vb-advisor), and merged after the ordered runs. The estimate is about 300 lines in `isa-spec` and 350 here.
+  - **Only the flags that the instruction would write become unknown** (Q562, option 2a, same day). `and`, `or` and `xor` between registers never change the carry flag, so it stays known there.
 
 ### May LLVM move such instructions?
 
@@ -604,6 +606,29 @@ Chosen by Claude, and open to change.
 - In the rest of the function, LLVM's register scavenger finds registers for large offsets. It gets three stack slots of its own if any access might need a register.
 - A stack object that needs more alignment than the stack has is an error.
 - Delay slots get the instructions from right before the branch, if they are independent of it. An instruction from the target of the branch or after it is never used. Instructions that read the PC, transfer control or are not the size of a no-operation stay out.
+
+### What LLVM asks about the processor
+
+LLVM asks each backend questions about its processor, for example which addresses a load can use. Its general passes choose by the answers, above all for loops, before any rule is applied. The generated compilers give LLVM's default answers, and some are wrong for them.
+
+- **The generator works these answers out from the ISA description** (31 December 2026, passed on by vb-advisor: "let's do 2 right now"). Nothing is written by hand for one ISA, and no LLM is needed. The first four are the addresses of loads and stores, the constants of additions and of comparisons, and the number of registers. A plan for the order of instructions (scheduling) follows later.
+- **The answers come from the ISA description and the ABI,** not from the rules of a compiler (Q556, 31 December 2026, passed on by vb-advisor). So they are the same for every set of rules. If a rule is missing for an address that LLVM chooses, the program needs one more instruction.
+- **A comparison can use every constant for which one more instruction is enough,** also if the branches of an ISA only compare two registers (Q558 a, same day). On RV32IM, these are -2048 to 2048.
+- **An instruction counts if its operands can name at least half of the registers that programs may use** (chosen by Claude on 31 December 2026). This matters only for toyshort, whose short instructions cannot name all registers. Otherwise it would have no legal offset at all.
+- **For loops, fewer instructions count first and then fewer registers,** for all ISAs (Q555, same day). Both orders are measured on all four real ISAs. If this one is slower on average than LLVM's default on any of them, the designer hears about it before the merge.
+  - **This stays so for all ISAs** (Q560, option a, same day). The designer knows that programs for OpenRISC have 0.4% more bytes at `-Os` than before, and that Lanai needs 0.1% more cycles than with LLVM's order if all its loads count.
+- **An instruction does not count if its description reads a flag for any of its operators** (Q559, option b, same day). The check of the rules does not see that only some of these operators read it, and so refuses every rule with such a load. Of the eight ISAs, only Lanai's answers change. Later, the check learns that the operator decides whether a flag is read (option c), as a strict piece of its own. Then this exception goes away. Not built, both.
+- **LLVM's pass LoopTermFold is switched on for all ISAs** if the benchmark gets faster on average with it, and on none of the four real ISAs slower (Q557, same day). It removes the counter of a loop and compares with the address of the end instead.
+- **It is not in the version of the first real runs.** It is merged after them.
+- The answers and the pass only choose between equivalent programs, so no proof depends on them. But they change the code of every program.
+
+### LLVM's other steps
+
+Decided on 31 December 2026 (passed on by vb-advisor: "yes" to "Should I tell vb-build to build the first two steps after the current work on LLVM's questions, leave tail calls for later, and measure now how much of our gap comes from LLVM's newer way of picking instructions?"). Before, the steps of LLVM's own backends for RV32IM and ARM were switched off one at a time, to see what each is worth.
+
+- **Merging globals and type promotion are built,** after the answers about the processor. Both are passes of LLVM. The numbers that they need are worked out from the ISA description. Not built.
+- **Tail calls come later.** Until then, `musttail` is refused and all other calls are normal calls.
+- **How much of our distance to Clang comes from GlobalISel is measured now,** by comparing Clang with itself, with and without `-fglobal-isel`.
 
 ## A number inside a name
 
@@ -1030,6 +1055,7 @@ Every exception goes here: who saw what, when, and whether the tool changed afte
 | 31 December 2026, 10:08 | The chat "vb-advisor" | Not about the unseen ISA, but about the hidden half of the benchmark: it ran the command that opens the secret file and writes the visible names, although only the designer runs it. The designer had typed the command into that chat, where it was not executed, and allowed this one run: "I'll let you run it. just don't open the file". It says that it ran it once, that only the line about the written file was printed, and that it opened neither the secret file nor its folder. The permission is used up. | No |
 | 31 December 2026, 12:13 | The coordinator | An error of the Rust compiler showed one line of `crates/cli/tests/unseen.rs`, while a test helper was being changed. The line calls this helper, and has no detail about the ISA. The coordinator did not open the file, and took the change of the helper back. | No |
 | 31 December 2026, reported at 12:57 | The agent that builds costs of whole expressions (`costs-3`) | `cargo clippy` with `--all-targets` on the crate `cli` printed one line of `crates/cli/tests/unseen.rs`, a general check without any detail of the ISA. The agent did not open the file, and deleted its log. The rules for agents now say to name the targets. | No |
+| 31 December 2026, 18:26 | The agent that reviews how the work list judges a value used twice (`share-values`) | A search for one file found nothing, so the `grep` after it read the agent's whole folder, with the protected files. The agent saw about 25 lines, none of them from a protected file. The complete output was saved in a file, and the agent did not open it. The coordinator only counted its lines that name a protected file, without showing them: one. Then the coordinator deleted the file. | No |
 
 ## Stand-in rules †
 
@@ -1060,7 +1086,7 @@ Combining replaces operations by better ones before instructions are chosen. For
 | What for | Improvements for any ISA | Improvements that depend on the ISA, or that LLVM lacks |
 | Written in | LLVM's `Combine.td` | Rule files |
 | Trust | Trusted and tested, not proved | Used only after a proof |
-| State | **Built** | **Only in a compiler for tests** |
+| State | **Built** | **Built** |
 
 **LLVM's rules.** Two passes apply them, one before the legalizer and one after it. The details are chosen by Claude, and open to change. `Combiner.td` lists the rules, which are the same for every ISA:
 
@@ -1951,6 +1977,8 @@ Two limits against long and many questions to the orchestrator (Q421 and Q425, 3
   - **Rules of one idea with the same outermost operation are one question** (Q523, option a, 31 December 2026, passed on by vb-advisor). They count once for the limit, and the orchestrator sees them together, because it decides about them together anyway. What needs an answer, and who gives it, does not change. Built.
     - **A rule that joins an open question gives no new message** (Q529, option a, 31 December 2026, passed on by vb-advisor). `overview` shows the question with all its rules, and the answer holds for all of them, also for one that the orchestrator has not seen. Built.
   - **A question that alone is longer than that is refused,** and the answer says so. The agent can split its submission (chosen by Claude, 31 December 2026).
+  - **`list_rules` gets an argument for the next part of the list, and its note names it** (Q561, option b, 31 December 2026, passed on by vb-advisor). The argument is `after`, with the name of the last rule that was shown (name and texts chosen by Claude, same day): a new version of a rule keeps the place of the old one, so numbers would not work. An answer always has at least one rule, even one that is too long alone. The run on ARM waits for it.
+  - **`list_rules` shows at most 30,000 characters,** and its note then first asks for a `pattern`, and says how to see the next ones (chosen by Claude, 31 December 2026, recommended by the reviewer too). With 100,000, the list filled the conversations of eight agents in [the first real run](harnesses.md#the-first-real-run-rv32im).
   - At the limit of open questions, a question is refused with the sentence of Q468 if no orchestrator works any more (chosen by Claude, 31 December 2026).
 
 ## Test programs
@@ -2100,8 +2128,9 @@ Decided on 30 December 2026, passed on by vb-advisor. The designer's reason: suc
 
 ### One full run
 
-Decided on 29 December 2026. Not run yet. All the files above are checked once with cargo-mutants, for at most 10 hours of running time.
+Decided on 29 December 2026. Started on 31 December 2026 at 16:51, in two background jobs on the server. All the files above are checked once with cargo-mutants.
 
+- **It may go on until all mistakes are tried** (31 December 2026, passed on by vb-advisor; before, at most 10 hours of running time). The designer's words: "we can allow the deliberate mistakes to run indefinitely as long as they don't block any work and they don't take all the compute on the server". So it stops for a while if other work has to wait because of it. The limits for the server stay as they are.
 - **It starts as soon as the prover is final,** which means reviewed and with all fixes in. It blocks nothing: no merge, no other work, and not the start of phase B. Only the first full run with an LLM waits for [its important part](#order-of-the-work-and-long-tests).
 - **Before it starts,** Claude lists the mistakes, times a few, and tells the designer how long all of them would take.
 - **It runs in the background,** with low priority, few jobs at once and the normal memory limits. It has a small fixed share of the computer, or is paused, so that it never blocks the queue for heavy jobs.
