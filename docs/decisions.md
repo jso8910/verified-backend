@@ -175,7 +175,9 @@ Decided on 29 December 2026:
 
 **Hand-written rules are never used for a real backend.** They may only test the tool, be compared with the results after a run, and show the format in a prompt for another ISA.
 - **A file of rules comes from one run at most** (30 December 2026, Q221, passed on by vb-advisor). If the origins name more than one run, that is an error that names both, wherever rules of a run are written or used, also with `--allow-hand-written`. `search` and `llm` of the same run may be together. [Built](prover.md#stored-proofs) for files with proofs.
-- **If the origin of a rule does not match the log of its run, that is an error, and the result of the run does not count** (30 December 2026, Q220, passed on by vb-advisor). The evaluation of a run checks it. The reason: `vb generate` tells hand-written rules apart only by this word, so a wrong word could bring one into a real backend. Not built.
+- **If the origin of a rule does not match the log of its run, that is an error, and the result of the run does not count** (30 December 2026, Q220, passed on by vb-advisor). The evaluation of a run checks it. The reason: `vb generate` tells hand-written rules apart only by this word, so a wrong word could bring one into a real backend. [Built](harnesses.md#the-breakdown-of-a-run) in `vb breakdown`, for selection runs. Optimization runs write no final rules into `rules/` yet, so nothing is compared for them.
+  - **It looks for the files in `rules/` of the current folder,** as `vb run` writes them, or in the folder of `--rules FOLDER` (chosen by Claude, 31 December 2026).
+  - **Open (Q567):** what it means if the run is not finished, if its files are not there, or if they have changed since the run wrote them but the origins are still the same. Until this is decided, `vb breakdown` says so and ends with an error code.
 
 ### A wrong combining rule in LLVM
 
