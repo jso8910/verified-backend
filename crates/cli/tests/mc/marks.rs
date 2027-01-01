@@ -193,8 +193,17 @@ fn marks_of(
     let mark = option(model);
     let options = [&["-O2", &mark], options, &output[..]].concat();
     tools.llc(&options, &file).succeeded();
-    let marks = marks(&fs::read(&object).unwrap()).unwrap();
-    names.check(model, &object, &marks);
+    // Before this, an instruction with an address can be one that does not exist.
+    let program = programs::link(
+        tools,
+        &format!("marks-{name}"),
+        &[object],
+        &[],
+        &["-e", "f"],
+    );
+    let program = program.unwrap_or_else(|error| panic!("{name}: {error}"));
+    let marks = marks(&fs::read(&program).unwrap()).unwrap();
+    names.check(model, &program, &marks);
 
     let idioms = &model.idioms;
     let steps = [
@@ -212,15 +221,16 @@ fn marks_of(
         .chain(calls)
         .map(|step| step.form)
         .collect();
-    let text = ElfFile::read(&object).unwrap().text;
-    let mut address = 0;
-    while !has_words && address < text.len() {
-        let (found, size) = decode(model, &text[address..]).expect("an instruction");
+    let elf = ElfFile::read(&program).unwrap();
+    let mut start = 0;
+    while !has_words && start < elf.text.len() {
+        let (found, size) = decode(model, &elf.text[start..]).expect("an instruction");
+        let address = elf.text_address + start as u32;
         assert!(
-            marks.contains_key(&(address as u32)) || without.contains(&found.form),
+            marks.contains_key(&address) || without.contains(&found.form),
             "{name}, {address:#x}: no mark"
         );
-        address += size;
+        start += size;
     }
     marks.into_values().collect()
 }
@@ -235,7 +245,10 @@ pub fn check_kinds(isa: &str, model: &TargetModel, tools: &Tools) {
     let is_branch = |mark: &Mark| operation(mark) == Some(Operation::Branch);
     let has = |purpose| move |mark: &Mark| mark.purposes.contains(&purpose);
 
-    let swapped = "declare i32 @g(i32, i32)
+    let swapped = "define i32 @g(i32 %a, i32 %b) noinline {
+          %x = sub i32 %a, %b
+          ret i32 %x
+        }
         define i32 @f(i32 %a, i32 %b) {
           %x = call i32 @g(i32 %b, i32 %a)
           %y = add i32 %x, 1
