@@ -23,7 +23,7 @@ use serde_json::Value;
 use crate::{
     areas::{Area, Decision, Part},
     proved::{Change, NotProved},
-    tools::{Call, Note},
+    tools::{Call, Note, RuleWarning},
     worthwhile::ComparedSides,
 };
 
@@ -137,6 +137,13 @@ pub enum Event {
         refused: BTreeSet<Reason>,
         /// If the call is over a limit that only its rules show, also of `check`.
         limit: Option<Limit>,
+    },
+    /// The warnings that no tool shows: they say that a rule is never used, but without it, the
+    /// work list would be worse. Each was checked when it was new, so another change can make
+    /// this outdated. It replaces the last such line, and comes just before the change of the
+    /// rules. An older log has none, and then all warnings are shown.
+    NeededRules {
+        warnings: Vec<RuleWarning>,
     },
     /// Why `compile` did not work, although the agent did nothing wrong. No tool shows it,
     /// because it can have paths of this computer. The agent only hears that it is so.
