@@ -38,8 +38,8 @@ use crate::{
     log::{
         self, Asked, BrokenFunction, ComparedRules, Contradiction, DecidedAbout, Event, Heir, Held,
         Limit, Line, Log, Measurement, Needed, Notes, OptimizationEvent as Happened, Optimizes,
-        ProgramFailure, ProgramProblem, Progress, Questions, Reason, RoundEndedBy, StartRule,
-        Version,
+        ProgramFailure, ProgramProblem, Progress, Questions, Reason, RoundEndedBy, SearchedAgain,
+        StartRule, Version,
     },
     measuring::{self, Measurer, Measuring},
     proved::{
