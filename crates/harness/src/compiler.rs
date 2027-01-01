@@ -538,9 +538,14 @@ impl<'m> Trials<'m> {
 
     /// The rules of this side without and with marks, for the shares of the rules. Both have
     /// folders of their own, because a measurement can use the same side at the same time.
-    /// Compiles the library functions, and nobody has to wait for that: no lock is needed. Only
-    /// one call at a time may use the same side.
-    pub fn for_shares(&self, side: &Side) -> Result<SharesOf, String> {
+    /// Compiles the library functions without a lock. But while `side` exists, no build of LLVM
+    /// starts, so this returns None as soon as `is_stopped`, after the functions that are being
+    /// compiled then. Only one call at a time may use the same side.
+    pub fn for_shares(
+        &self,
+        side: &Side,
+        is_stopped: impl Fn() -> bool + Sync,
+    ) -> Result<Option<SharesOf>, String> {
         let folder = side.made.folder.join("shares");
         let normal = measure::Rules {
             tools: self.tools(folder.join("normal"))?,
@@ -550,7 +555,10 @@ impl<'m> Trials<'m> {
         let mut options = normal.options.clone();
         let marks = format!("-{}-test-rule-marks", tools.triple());
         options.extend(["-mllvm".to_owned(), marks]);
-        let library = measure::library(&self.compiler.source, &tools, &options)?;
+        let source = &self.compiler.source;
+        let Some(library) = measure::library_until(source, &tools, &options, is_stopped)? else {
+            return Ok(None);
+        };
         // Any other error was there without marks too. Otherwise a program does not link.
         let mut errors = library.failed.iter();
         if let Some((name, error)) = errors.find(|(_, error)| is_from_outside(error)) {
@@ -561,7 +569,7 @@ impl<'m> Trials<'m> {
             options,
             library: library.objects,
         };
-        Ok(SharesOf { normal, marked })
+        Ok(Some(SharesOf { normal, marked }))
     }
 
     /// Deletes the build of LLVM, after the run has ended for good. The generated files and

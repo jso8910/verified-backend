@@ -263,7 +263,7 @@ less than 0.1%
 
 ### share, none
 
-0% of the cycles, because none of its instructions ran
+0% of the cycles, because none of its instructions ran in a group
 
 ### share, new
 

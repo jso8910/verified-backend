@@ -2217,7 +2217,7 @@ impl<'m> Optimization<'m> {
             (_, Call::Report(_)) if !is_reporter => Answer::Done(Done { is_done: true }),
             (true, Call::Overview(arguments)) => self.overview(agent, is_reporter, &arguments)?,
             (true, Call::ListAllRules(ListAllRulesArguments { pattern, after })) => {
-                self.list_rules(None, pattern.as_deref(), after.as_deref())?
+                self.list_rules(None, pattern.as_deref(), after.as_deref(), is_reporter)?
             }
             (_, Call::TimeShares(arguments))
                 if !is_reporter && self.harness.options().shows_shares =>
@@ -2247,7 +2247,7 @@ impl<'m> Optimization<'m> {
                     others,
                 } = arguments;
                 let agent = Some((agent, others));
-                self.list_rules(agent, pattern.as_deref(), after.as_deref())?
+                self.list_rules(agent, pattern.as_deref(), after.as_deref(), false)?
             }
             (false, Call::Check(arguments)) => self.check_or_run(arguments, notes)?,
             (false, Call::Compile(arguments)) => self.compile(number, &arguments)?,
@@ -2489,6 +2489,7 @@ impl<'m> Optimization<'m> {
         agent: Option<(&str, bool)>,
         pattern: Option<&str>,
         after: Option<&str>,
+        is_reporter: bool,
     ) -> Result<Answer, String> {
         let pattern = pattern.map(|text| Outline::parse(self.model, text));
         let pattern = pattern.transpose()?;
@@ -2547,7 +2548,7 @@ impl<'m> Optimization<'m> {
         let rules = first_part(wanted.into_iter(), self.settings.listed_characters);
         let left_out = count - rules.len();
         let uses = match shows_shares {
-            true => shares::in_a_list(&shares, state.rules.version()),
+            true => shares::in_a_list(&shares, state.rules.version(), is_reporter),
             false => text("no uses").into(),
         };
         let note = match rules.last() {

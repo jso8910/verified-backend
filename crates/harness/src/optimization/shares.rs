@@ -104,7 +104,10 @@ impl Newest {
             }
             Err(End::Failed(SharesFailed::Tool(_))) if inner.failed_once != Some(version) => {
                 inner.failed_once = Some(version);
-                inner.shown = Shown::Unknown;
+                // After a failure with earlier rules, agents still read that it failed.
+                if !matches!(inner.shown, Shown::Failed) {
+                    inner.shown = Shown::Unknown;
+                }
                 return;
             }
             Err(End::Failed(_)) => Shown::Failed,
@@ -178,9 +181,14 @@ impl Known {
     }
 }
 
-/// The note of `list_rules`.
-pub(super) fn in_a_list(shares: &Result<Arc<Known>, &'static str>, version: u64) -> String {
+/// The note of `list_rules`. It names `time_shares` only for those who have that tool.
+pub(super) fn in_a_list(
+    shares: &Result<Arc<Known>, &'static str>,
+    version: u64,
+    is_reporter: bool,
+) -> String {
     match shares {
+        Ok(known) if is_reporter => known.age(version),
         Ok(known) => format!("{}. {}", known.age(version), text("shares, in a list")),
         Err(why) => (*why).into(),
     }

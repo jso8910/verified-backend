@@ -98,6 +98,10 @@ leave the idea and write down what you tried
 
 `time_shares` shows which share of the benchmark's cycles each accepted rule takes.
 
+### with time, missing
+
+- `time shares`: a tool that shows which share of the cycles of the benchmark a pattern takes. For accepted rules, `time_shares` shows it.
+
 ### without time, orchestrator
 
 No tool shows yet how many cycles each rule takes in the programs.

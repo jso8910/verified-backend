@@ -280,7 +280,8 @@ impl<'m> Measurer<'m> {
     }
 
     /// The shares of the accepted rules, or None if `is_stopped` said so before the end.
-    /// Nothing is stored, and no measurement waits for this.
+    /// Nothing is stored. What waits for the end of this waits at most for the files and programs
+    /// that are being compiled or run when `is_stopped` changes.
     pub fn shares(
         &self,
         trials: &Trials,
@@ -290,7 +291,10 @@ impl<'m> Measurer<'m> {
         if is_stopped() {
             return Ok(None);
         }
-        let SharesOf { normal, marked } = trials.for_shares(side).map_err(SharesFailed::Tool)?;
+        let sides = trials.for_shares(side, &is_stopped);
+        let Some(SharesOf { normal, marked }) = sides.map_err(SharesFailed::Tool)? else {
+            return Ok(None);
+        };
         let timed = self.measure.times(&self.list, &normal, &marked, is_stopped);
         let Some(timed) = timed.map_err(SharesFailed::Rules)? else {
             return Ok(None);

@@ -34,7 +34,7 @@ struct Built {
     costs: bool,
     /// Submitting `combine` rules.
     combine: bool,
-    /// Showing which share of the time a rule or a pattern takes.
+    /// Showing which share of the time a rule takes.
     time: bool,
     /// Switching off a rule of LLVM.
     switching_off: bool,
@@ -300,9 +300,11 @@ fn agent(built: Built, rules: StartingRules) -> Result<String, String> {
     if !built.combine {
         missing.push(part("without combine")?);
     }
-    if !built.time {
-        missing.push(part("without time")?);
-    }
+    // Nothing shows the share of a pattern yet.
+    missing.push(part(match built.time {
+        true => "with time, missing",
+        false => "without time",
+    })?);
     if !built.switching_off {
         missing.push(part("without switching off")?);
     }
@@ -481,7 +483,8 @@ mod tests {
         for (part, is_now, is_later) in [
             ("the tool compares only one thing", false, false),
             ("- `proof steps`", false, false),
-            ("- `time shares`", true, false),
+            ("of the benchmark a rule or a pattern takes", true, false),
+            ("of the benchmark a pattern takes", false, true),
             ("`time_shares` shows which share", false, true),
             ("- `switch off`", true, false),
             ("- **A `combine` rule** goes on if", true, true),

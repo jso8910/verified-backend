@@ -121,7 +121,8 @@ fn every_cycle_belongs_to_a_rule_or_to_none() {
         ]
     );
     // All others, by their names, and then the rules that write no instruction.
-    let none = "0% of the cycles, because none of its instructions ran";
+    // `xor` runs only in the program without a group.
+    let none = "0% of the cycles, because none of its instructions ran in a group";
     let count = lines.iter().filter(|line| line.ends_with(none)).count();
     let (without, rest) = lines[2..].split_at(count);
     assert!(without.iter().all(|line| line.ends_with(none)));
@@ -277,6 +278,12 @@ fn a_failure_leaves_no_numbers() {
     assert_eq!(finish(&run, "a", 2)["state"], "measured");
     has_no_numbers(&run, FAILED);
     assert_eq!(accept(&run, "a", 2).unwrap()["is_accepted"], true);
+    // Until then, the text says that it failed, also after the first try with these rules.
+    test.stand_in.write("killed-shares-1-O2", "");
+    assert!(run.work().unwrap());
+    assert_eq!(test.failures().len(), 5);
+    has_no_numbers(&run, FAILED);
+    test.stand_in.remove("killed-shares-1-O2");
     work_until_nothing_is_left(&run);
     assert!(!lines_of(&shares(&run)).is_empty());
 }
@@ -346,6 +353,105 @@ fn a_submission_ends_the_measurement() {
     assert_eq!(test.failures(), [""; 0]);
 }
 
+/// The library functions come before all programs, and no build of LLVM starts meanwhile.
+#[test]
+fn a_submission_does_not_wait_for_the_whole_library() {
+    let test = test("library");
+    let run = start(&test);
+    test.stand_in.write("hold-shares-library", "");
+    let stop = AtomicBool::new(false);
+    let compiled = || {
+        let files = fs::read_to_string(test.stand_in.place.join("shared-library"));
+        files.unwrap_or_default().lines().count()
+    };
+    thread::scope(|scope| {
+        let _stop = Stop(&stop);
+        for _ in 0..2 {
+            scope.spawn(|| run.keep_working(|| stop.load(Ordering::Relaxed)).unwrap());
+        }
+        wait_for("the library", || compiled() > 0);
+        let builds = test.stand_in.builds().len();
+        submit(&run, "a", BRANCH, json!([])).unwrap();
+        wait_for("the proof", || {
+            show(&run, "a", 1)["state"] == "waits_for_measurement"
+        });
+        assert_eq!(test.stand_in.builds().len(), builds);
+        // While LLVM is being built, the shares do not start again.
+        test.stand_in.write("hold", "");
+        test.stand_in.remove("hold-shares-library");
+        wait_for("the build", || test.stand_in.builds().len() == builds + 1);
+        // Only those that had begun, on four threads.
+        let before = compiled();
+        assert!(before <= 4, "{before}");
+        has_no_numbers(&run, UNKNOWN);
+        test.stand_in.remove("hold");
+        wait_for("the result", || show(&run, "a", 1)["state"] == "measured");
+        wait_for("the shares", || share_of(&run, "add").is_some());
+        assert!(compiled() > before + 4, "the whole library");
+    });
+    assert_eq!(test.failures(), [""; 0]);
+}
+
+/// A second worker finds nothing to do while the first one measures the shares.
+#[test]
+fn only_one_measurement_runs_at_a_time() {
+    let test = test("one");
+    let run = start(&test);
+    test.stand_in.write("hold-shares", "");
+    thread::scope(|scope| {
+        scope.spawn(|| run.work().unwrap());
+        wait_for("the shares", || {
+            test.stand_in.place.join("sharing").exists()
+        });
+        let has_worked = during_a_measurement(&test, || run.work().unwrap());
+        test.stand_in.remove("hold-shares");
+        assert!(!has_worked);
+    });
+    assert!(!lines_of(&shares(&run)).is_empty());
+}
+
+/// Otherwise they would take the computer's time from the measurement of a submission.
+#[test]
+fn the_shares_wait_while_a_submission_is_measured() {
+    let test = test("beside");
+    let run = start(&test);
+    submit(&run, "a", ADD_SUB, json!([])).unwrap();
+    test.stand_in.write("hold-measured", "");
+    thread::scope(|scope| {
+        scope.spawn(|| finish(&run, "a", 1));
+        wait_for("the measurement", || {
+            test.stand_in.place.join("measuring").exists()
+        });
+        let has_worked = during_a_measurement(&test, || run.work().unwrap());
+        test.stand_in.remove("hold-measured");
+        assert!(!has_worked);
+    });
+    work_until_nothing_is_left(&run);
+    assert!(!lines_of(&shares(&run)).is_empty());
+}
+
+/// Nobody stops the worker here. The orchestrator ends the run.
+#[test]
+fn the_end_of_the_run_ends_the_measurement() {
+    let test = test("end-of-run");
+    // If the measurement went on until its end, this would be a failure in the log.
+    let wrong = marked(RUNS, OTHERS, 0, &[(0, "nobody")]);
+    test.stand_in.write("marked/program", wrong);
+    let run = start(&test);
+    test.stand_in.write("hold-shares", "");
+    thread::scope(|scope| {
+        scope.spawn(|| run.work().unwrap());
+        wait_for("the shares", || {
+            test.stand_in.place.join("sharing").exists()
+        });
+        during_a_measurement(&test, || {
+            call(&run, "o", "end_run", json!({ "note": "n" })).unwrap()
+        });
+        test.stand_in.remove("hold-shares");
+    });
+    assert_eq!(test.failures(), [""; 0]);
+}
+
 /// They would otherwise keep the whole program from ending.
 #[test]
 fn the_end_of_the_work_ends_the_measurement() {
@@ -396,6 +502,25 @@ fn each_kind_of_rule_and_each_role_has_its_answer() {
     let error = ask(&run, "r", "time_shares", json!({})).unwrap_err();
     let (_, offered) = error.split_once("expected one of").unwrap();
     assert!(!offered.contains("time_shares"), "{error}");
+}
+
+/// The agent of the final report does not have `time_shares`, so its list must not name it.
+#[test]
+fn the_final_report_hears_of_no_missing_tool() {
+    let test = test("reporter");
+    let run = start(&test);
+    work_until_nothing_is_left(&run);
+    let note = |run: &Optimization, agent: &str| {
+        let listed = ask(run, agent, "list_rules", json!({ "others": true }));
+        let note = listed.unwrap()["note"].clone();
+        note.as_str().unwrap().to_owned()
+    };
+    assert!(note(&run, "a").contains("time_shares"));
+    call(&run, "o", "end_run", json!({ "note": "n" })).unwrap();
+    run.begin_report("r").unwrap();
+    let age = "Measured with the rules that are accepted now";
+    let listed = ask(&run, "r", "list_rules", json!({})).unwrap();
+    assert_eq!(listed["note"], age);
 }
 
 /// The name in the note leads to the next part. The parts together are the whole list.

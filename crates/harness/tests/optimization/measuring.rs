@@ -109,8 +109,9 @@ pub fn wait_for(what: &str, is_done: impl Fn() -> bool) {
     }
 }
 
-/// Does this while a measurement waits because of `hold-measured` or `hold-shares`. If the state is locked, the
-/// measurement goes on after 10 seconds, so that the test fails instead of hanging.
+/// Does this while a measurement waits because of `hold-measured` or `hold-shares`. If the
+/// state is locked, the measurement goes on after 10 seconds, so that the test fails instead
+/// of hanging.
 pub fn during_a_measurement<T: Send>(test: &Test, what: impl FnOnce() -> T + Send) -> T {
     let (send, done) = mpsc::channel();
     thread::scope(|scope| {

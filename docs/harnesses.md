@@ -984,8 +984,8 @@ With a generated compiler, `scripts/e2e.sh ISA mc` has three tests:
 
 **When it is measured, and who sees it,** is [decided](decisions.md#harnesses-for-the-llm) (Q615 to Q618):
 
-- It starts only if no submission waits for a thread and none is being measured. As soon as one does, it stops, after the files and programs that are running at that moment.
-- After a failure, there are no numbers at all, also no old ones, until a later measurement works. If the tool fails, it is tried once more, and otherwise only after the next accepted change.
+- It starts only if no submission waits for a thread and none is being measured. As soon as one does, it stops, also while it compiles the library functions. Only what is being compiled or run at that moment still ends, and a program can run until its own time limit. Until then, no build of LLVM starts.
+- After a failure, there are no numbers at all, also no old ones, and the answer says so until a later measurement works. If the tool fails, it is tried once more, and otherwise only after the next accepted change.
 - The agent of the final report does not have `time_shares`, only the field in `list_rules`.
 - The shares are only in memory, and are measured again when an optimization continues.
 

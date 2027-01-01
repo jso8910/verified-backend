@@ -30,6 +30,8 @@
 #           had to write marks
 # hold-shares, sharing, killed-shares, killed-shares-INDEX-LEVEL  as hold-measured, measuring,
 #           killed and killed-INDEX-LEVEL, for the programs of the shares of the rules
+# hold-shares-library  the same for the library functions of the shares
+# shared-library  a line for each of these functions whose compiler has begun
 set -eu
 place=$(dirname "$(realpath "$0")")
 
@@ -104,6 +106,12 @@ clang)
     which=$(basename "$to" | sed -E 's/^([0-9]+-O.).*/\1/')
     case $to in
     */library-*)
+        case $to in
+        */shares/*)
+            echo "$to" >>"$place/shared-library"
+            while [ -e "$place/hold-shares-library" ]; do sleep 0.02; done
+            ;;
+        esac
         if [ -e "$place/killed-library" ]; then kill -KILL $$; fi
         internal_error internal-error-library
         if [ -e "$place/library-errors" ]; then

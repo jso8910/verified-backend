@@ -94,12 +94,28 @@ impl Failure {
 /// Compiles the functions that programs can call for [`Rules::library`]. `llvm` is the source of
 /// LLVM. Fails only if the list of functions cannot be read.
 pub fn library(llvm: &Path, tools: &Tools, options: &[String]) -> Result<Library, String> {
+    let library = library_until(llvm, tools, options, || false)?;
+    Ok(library.expect("nobody stops it"))
+}
+
+/// The same, or None if `is_stopped` said so before the end. Several threads ask it before each
+/// function.
+pub fn library_until(
+    llvm: &Path,
+    tools: &Tools,
+    options: &[String],
+    is_stopped: impl Fn() -> bool + Sync,
+) -> Result<Option<Library>, String> {
     let files = library_files(llvm)?;
     let options = options.iter().map(|option| &**option);
     let options: Vec<_> = options.chain(["-O2", OMIT_FRAME_POINTER]).collect();
     let compiled = in_parallel(&files, |file| {
-        compile_file(tools, "library-", file, Output::Object, &options)
+        let compile = || compile_file(tools, "library-", file, Output::Object, &options);
+        (!is_stopped()).then(compile)
     });
+    let Some(compiled) = compiled.into_iter().collect::<Option<Vec<_>>>() else {
+        return Ok(None);
+    };
     let mut library = Library::default();
     for (file, compiled) in files.iter().zip(compiled) {
         match compiled {
@@ -107,7 +123,7 @@ pub fn library(llvm: &Path, tools: &Tools, options: &[String]) -> Result<Library
             Err(error) => library.failed.push((stem(file).to_owned(), error)),
         }
     }
-    Ok(library)
+    Ok(Some(library))
 }
 
 impl Measure<'_> {
