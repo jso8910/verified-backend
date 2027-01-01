@@ -355,6 +355,32 @@ It writes the names of the visible groups to `tests/visible-half.txt`, sorted, o
 
 **Nobody runs this command again, also not to see an error.** `cargo test -p cli --test hidden_half` tests it with invented groups. By hand, it runs with `--test-folder FOLDER` instead of `once`, and then it uses only files in this folder.
 
+#### The measurement of the hidden half
+
+**State: built, and never used.** Only the designer starts it ([decided](decisions.md#test-programs)). The details in Q631 to Q635 are proposals that wait for an answer, and the code follows the recommended ones. It compares the rules of several runs with those of the start:
+
+```sh
+cargo run --package cli --bin vb -- hidden-half rv32im \
+    start=FOLDER first=FOLDER second=FOLDER
+```
+
+It prints one table, with a row for all, integer and floating-point groups of each run. The numbers are geometric means of new divided by old cycles and bytes, at `-O2` and `-Os`. **Everything else stays hidden:** names and numbers of single programs or groups, and what somebody could work them out from. So the order matters:
+
+1. **Everything that can fail comes before the secret file is open.** `vb` must be built from committed files, the secret file must have no permissions, and each rule needs a valid proof, as for `vb generate`. Then the command builds the compilers, and compiles and runs **all** programs of the benchmark, visible and hidden. So no file, process, error or time shows which ones are hidden.
+2. **All files with programs are in a folder in memory** that no other process can see. It is never in swap, and it disappears with the command, also if something kills it. The results are only in the memory of the command.
+3. **Then it waits** until somebody types the line that it prints, `chmod 400` with the path of the secret file.
+4. **It writes a line to [the public list of openings](hidden-half-openings.txt):** the time, the commit, the ISA, and the name and the SHA-256 of each set of rules. Somebody commits this file afterwards. It is in `docs`, because a change in `tests` would count as a changed source of `vb`.
+5. **It opens the file once,** and takes the permissions away before it reads anything. It checks the public hash, the pairs, and that the visible half is the one of the public list. From here on it only calculates, and all errors are fixed texts.
+
+- **If any program fails with the rules of a run,** visible or hidden, the command says so without its name, and this run has no means. If it fails with the rules of the start or of all runs, or if a time limit or something else stopped a program, nothing is opened.
+- **With fewer than three integer or floating-point groups,** only the row for all groups is there. With fewer than three in total, there is no table.
+- **If the command is killed between steps 3 and 5,** the owner can still read the secret file. The next start notices this and stops, as above.
+- **It needs** `unshare`, `mount`, `setpriv` and `prlimit` of util-linux, and the right to make a user namespace, but not root.
+
+**What is trusted.** Nothing here protects against somebody who reads the memory of the process, or who looks for the half that gives the printed means. Three digits make the second one harder, but not impossible.
+
+**How to test.** `cargo test -p cli --bin vb hidden` runs the complete command with invented groups and programs, and scripts in place of LLVM. It compares everything that is printed, and looks for each name and number in all files that are left. Programs fail, give a wrong result and never end, and the command is killed while it measures and while it waits. By hand, `--test-folder FOLDER` after the ISA uses only the files in this folder. **Nobody tries it with the real files,** also not only the part before the opening.
+
 ### Speed and size
 
 For each successful simulator run, the tests write one line to `target/tmp/VB<ISA>/*.quality`: the name of the program, the number of executed instructions, the size of the ELF `.text` section in bytes, the [cycles](instruction-costs.md), and the seconds that the simulator needed. `scripts/compare-quality.sh BEFORE AFTER` compares the first three numbers of two runs. The cycles are an estimate, and the toy ISAs have no costs of their own: there, each instruction counts as one. The full messages of programs that fail are in `*.problems`.

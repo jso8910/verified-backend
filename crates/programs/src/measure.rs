@@ -167,7 +167,7 @@ impl<'a> Measure<'a> {
     ///
     /// **Never call this for the hidden half of the benchmark.** The file has the cycles of
     /// single programs, and these must not exist anywhere before the last run (Q284). **Not
-    /// calling it is not enough:**
+    /// calling it is not enough,** so `vb hidden-half` does more:
     /// - The folders of [`Rules::tools`] keep object files and linked files, and their names
     ///   have those of the programs. So does the folder that [`named`] gets, with the programs
     ///   that it runs on this machine. They must be deleted, also after an error or a panic.
