@@ -369,20 +369,27 @@ fn a_contradiction_that_the_run_finds_is_in_the_files_too() {
         test
     };
     // Another prover has proved a wrong rule, which these files have too.
-    let test = written("files-start-contradicted");
-    let wrong = RuleSet::parse(model("toymin"), base::WRONG_ADD).unwrap();
-    let file = files_of(&finished(&test), "toymin", &full(NAME)).join("toymin.proofs");
-    let mut proofs = ProofFile::read(&fs::read_to_string(&file).unwrap()).unwrap();
-    let mut entries = proofs.entries.iter_mut();
-    let add = entries.find(|entry| entry.name == "add").unwrap();
-    add.hash = rule_hash(model("toymin"), &wrong.rules[0], None).unwrap();
-    fs::write(&file, proofs.to_string()).unwrap();
-    base::proved_by_another_prover(&test.folder, &[(base::ADD, base::WRONG_ADD)]);
-    let names = (RUN, SECOND);
-    let new = try_start(model("toymin"), &test.folder, names, test.options.clone());
-    let error = new.map(drop).unwrap_err();
-    assert!(error.contains("SERIOUS MISTAKE"), "{error}");
-    assert_eq!(marked(&test, NAME), 1);
+    for is_locked in [false, true] {
+        let test = written(&format!("files-start-contradicted-{is_locked}"));
+        let wrong = RuleSet::parse(model("toymin"), base::WRONG_ADD).unwrap();
+        let file = files_of(&finished(&test), "toymin", &full(NAME)).join("toymin.proofs");
+        let mut proofs = ProofFile::read(&fs::read_to_string(&file).unwrap()).unwrap();
+        let mut entries = proofs.entries.iter_mut();
+        let add = entries.find(|entry| entry.name == "add").unwrap();
+        add.hash = rule_hash(model("toymin"), &wrong.rules[0], None).unwrap();
+        fs::write(&file, proofs.to_string()).unwrap();
+        base::proved_by_another_prover(&test.folder, &[(base::ADD, base::WRONG_ADD)]);
+        // Then they cannot be marked, and whoever started this must hear it.
+        let lock = is_locked.then(|| Lock::of(&file.with_extension("rules")).unwrap());
+        let names = (RUN, SECOND);
+        let new = try_start(model("toymin"), &test.folder, names, test.options.clone());
+        let error = new.map(drop).unwrap_err();
+        assert!(error.contains("SERIOUS MISTAKE"), "{error}");
+        let not_marked = "the files of the optimization faster may not say this";
+        assert_eq!(error.contains(not_marked), is_locked, "{error}");
+        assert_eq!(marked(&test, NAME), usize::from(!is_locked));
+        drop(lock);
+    }
 
     let test = written("files-run-contradicted");
     say_the_opposite(&test.folder.join(RUN).join("log.jsonl"));
