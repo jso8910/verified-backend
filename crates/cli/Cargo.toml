@@ -32,13 +32,18 @@ runner.workspace = true
 search.workspace = true
 serde_json.workspace = true
 server.workspace = true
+sha2.workspace = true
+source-hash.workspace = true
 toy-isas.workspace = true
+
+[build-dependencies]
+source-hash.workspace = true
 
 [dev-dependencies]
 isa-testing.workspace = true
+nix.workspace = true
 object.workspace = true
 rand.workspace = true
-sha2.workspace = true
 sim.workspace = true
 
 [[test]]

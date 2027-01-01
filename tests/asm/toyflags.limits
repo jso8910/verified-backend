@@ -1,0 +1,11 @@
+load1 => lbu r1, {}(r2)
+load2 => lhu r1, {}(r2)
+load4 => lw r1, {}(r2)
+store1 => sb r1, {}(r2)
+store2 => sh r1, {}(r2)
+store4 => sw r1, {}(r2)
+add => addi r1, r2, {}
+add => subi r1, r2, {-}
+compare => cmpi r1, {}
+compare => subi r1, r2, {}
+compare => addi r1, r2, {-}

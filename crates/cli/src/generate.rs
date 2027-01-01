@@ -122,23 +122,26 @@ pub fn write(scope: &Scope<'_>, directory: &Path, mut files: Files) -> Result<()
     emit::write(directory, &files).with_context(|| format!("cannot write {}", directory.display()))
 }
 
-/// Reads an ISA's rules, which must cover every required entry of its work list. Also
-/// gives what the generated code must say about them.
-fn read_rules(
+/// Reads an ISA's rules, which must cover every required entry of its work list without the
+/// `combine` rules. Also gives what the generated code must say about them.
+pub fn read_rules(
     scope: &Scope<'_>,
     model: &TargetModel,
     source: &RuleSource,
     isa: &str,
 ) -> Result<(RuleSet, String)> {
-    let (mut rules, note) = source.read(scope, model)?;
+    let (rules, note) = source.read(scope, model)?;
+    let (mut rules, mut combines) = rules.split_combines();
     let explain = |error| anyhow!("{isa}: {error}");
-    let mut list = WorkList::new(model, &rules).map_err(explain)?;
+    let mut list = WorkList::with_combines(model, &rules, &combines).map_err(explain)?;
     let missing = missing(&list);
     if !missing.is_empty() {
         bail!("{isa}: {}", missing.join("\n"));
     }
     if source.only_required {
         rules = rules.only_required(model).map_err(explain)?;
+        // No entry of the list requires one.
+        combines.clear();
         list = WorkList::new(model, &rules).map_err(explain)?;
     }
     let is_open = |entry: &&Entry| entry.state == State::Open;
@@ -150,8 +153,10 @@ fn read_rules(
             open.join(", ")
         );
     }
-    for warning in &list.warnings {
+    let without_effect = rules.check_combines(&combines).map_err(explain)?;
+    for warning in list.warnings.iter().chain(&without_effect) {
         eprintln!("{isa}: {warning}");
     }
+    rules.rules.extend(combines);
     Ok((rules, note))
 }

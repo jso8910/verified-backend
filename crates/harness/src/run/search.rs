@@ -24,8 +24,8 @@ use model::TargetModel;
 use proofs::Versions;
 use rules::{
     Node, Rule, RuleSet,
+    cases::KnownCases,
     operation::Operation,
-    test::About,
     work_list::{Search, SearchState, State as EntryState, WorkList},
 };
 use search::{Found, Limits, Progress as Saying, try_in_parallel};
@@ -33,13 +33,10 @@ use source_hash::Hash;
 
 use super::{LargerRules, Run, Selection};
 use crate::{
-    log::{
-        Contradiction, Event, LeftOut, Proof, Questions, Reason, SearchChecked, Searched,
-        milliseconds, word,
-    },
+    log::{Event, LeftOut, Proof, Questions, Reason, SearchChecked, Searched, milliseconds, word},
     proved::{
-        Marked, NotAgain, NotChanged, NotProved, ProvedRule, mark_found, prove, prove_found,
-        unproved,
+        Marked, NotAgain, NotChanged, NotProved, ProvedRule, contradiction_in_search, mark_found,
+        prove, prove_found, unproved,
     },
     review::{objections, review},
     shared::{State, Step},
@@ -198,7 +195,7 @@ impl<'m> Run<'m> {
             mut left_out,
             questions,
         } = self.prove_found(&texts, &proofs)?;
-        let (proved, after) = together(self.model, &list, proved, &mut left_out)?;
+        let (proved, after) = together(&self.cases, &list, proved, &mut left_out)?;
         // Whoever makes a list after the change must find this. The proofs cannot change it.
         let _ = self.harness.searches.set(usable);
         let after = self.with_searches(after);
@@ -298,13 +295,7 @@ impl<'m> Run<'m> {
         if !prover::is_contradiction(&error) {
             return error;
         }
-        let reason = format!(
-            "SERIOUS MISTAKE: two answers contradict each other in the search. The run stops, \
-             and must not continue. Do not try again, and tell the designer. The answers, and \
-             the rule at the end: {error}"
-        );
-        // The error of the search has the rule.
-        self.stop(vec![Contradiction::new(About::Rule, &error, reason)])
+        self.stop(vec![contradiction_in_search(&error)])
     }
 
     /// Proves the rules, several at the same time. The search has proved them before, so one
@@ -337,7 +328,7 @@ impl<'m> Run<'m> {
             Ok::<_, String>((result, questions))
         };
         // Every error here ends the run or the program.
-        let results = try_in_parallel(&new, ask, |_| true)?;
+        let results = try_in_parallel(self.settings.proofs_at_once, &new, ask, |_| true)?;
         let mut outcome = Outcome {
             proved: vec![],
             left_out: vec![],
@@ -486,7 +477,7 @@ impl<'m> Run<'m> {
 /// The rules that `vb generate` accepts together, and their work list. The others go to
 /// `left_out`, with the reason.
 fn together<'m>(
-    model: &TargetModel,
+    cases: &Arc<KnownCases>,
     before: &WorkList,
     rules: Vec<ProvedRule<'m>>,
     left_out: &mut Vec<LeftOut>,
@@ -501,11 +492,11 @@ fn together<'m>(
     };
     let try_with = |chosen: &[usize]| -> Result<Result<WorkList, String>, String> {
         let marked: Vec<Marked> = sorted(chosen).map(|rule| rule.marked().clone()).collect();
-        let (after, reason) = match review(model, &marked) {
+        let (after, reason) = match review(cases, &marked) {
             Err((Reason::RuleSet, error)) => return Ok(Err(error)),
             result => result.map_err(|(_, error)| error)?,
         };
-        let reasons = objections(before, (&after, reason));
+        let reasons = objections(before, (&after, reason), |_| true);
         let texts: Vec<_> = reasons.into_iter().map(|(_, text)| text).collect();
         Ok(match texts.is_empty() {
             true => Ok(after),
@@ -546,13 +537,13 @@ fn is_copy(rule: &Rule) -> bool {
 
 /// Writes a file completely or not at all, and it is on the disk afterwards.
 fn write_file(path: &Path, text: &str) -> Result<(), String> {
-    let written = programs::replace(path, text);
+    let written = source_hash::files::replace(path, text);
     written.map_err(|error| format!("cannot write {}: {error}", path.display()))
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
+    use std::{num::NonZero, sync::Mutex};
 
     use rules::test::About;
     use search::PATTERN_LIMIT;
@@ -561,6 +552,8 @@ mod tests {
     use crate::{
         Settings,
         common::{LIMIT, folder, model, versions},
+        log::Contradiction,
+        proved::tests::AtOnce,
         run::tests::{at, names, submit},
         saved::found,
     };
@@ -720,6 +713,26 @@ mod tests {
             // The run goes on.
             assert!(run.rules().is_ok());
         }
+    }
+
+    /// Q440: the start of a run includes the rules of the search.
+    #[test]
+    fn proves_few_found_rules_at_once() {
+        let model = model("toymin");
+        let texts = (0..12).map(|index| ADD.replacen("add", &format!("add{index}"), 1));
+        let texts: Vec<_> = texts.collect();
+        let texts: Vec<_> = texts.iter().map(String::as_str).collect();
+        let mut settings = Settings::new(LIMIT);
+        settings.proofs_at_once = NonZero::new(2).unwrap();
+        let run = Run::start(model, &folder("search-at-once"), "run", settings).unwrap();
+        let count = AtOnce::default();
+        let proofs = Proofs {
+            mark: |text: &str, limit| Marked::new(model, text, limit),
+            prove: |marked: &Marked<'static>, limit| count.during(|| prove(marked, limit)),
+        };
+        let outcome = run.prove_found(&texts, &proofs).unwrap();
+        assert_eq!(outcome.proved.len(), 12);
+        assert!(count.highest() <= 2, "{}", count.highest());
     }
 
     /// Without an answer, the rule is still taken.

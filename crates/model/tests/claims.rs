@@ -15,8 +15,11 @@ use isa_spec::{
 };
 use model::{
     TargetModel,
-    conditions::either,
-    sequence::{Case, Cases, Help, Optional, RequirementKind, Semantics, Sequence, Verdict},
+    conditions::{all, either},
+    sequence::{
+        Case, Cases, Conclusion, Help, Optional, Otherwise, RequirementKind, Semantics, Sequence,
+        Verdict,
+    },
 };
 use rand::{
     RngExt, SeedableRng,
@@ -83,6 +86,38 @@ fn hard_wired_registers_keep_their_value() {
     let verdict = prove(&semantics, &[&sequence], &[equal(read, x(0))], &unknown);
     assert_eq!(verdict, Verdict::Proved);
     assert!(is_refuted(&prove(&semantics, &[&sequence], &[], &unknown)));
+}
+
+/// Two sequences with the same instruction leave values that are not always equal and not
+/// always different, and not always the old ones. Nobody may assume anything about them.
+#[test]
+fn two_sequences_have_different_unknown_values() {
+    let Target { machine, abi } = leaves_unknown();
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let semantics = Semantics::new(&model);
+    let mut sequences = [semantics.sequence(), semantics.sequence()];
+    let operands = [constant(1, 4), constant(2, 4)];
+    for sequence in &mut sequences {
+        push(&model, sequence, "LEAVE", &operands);
+    }
+    for (register, number_width, width) in [(Z, 5, 1), (C, 5, 1), (5, 4, 32)] {
+        let register = constant(register.into(), number_width);
+        let [first, second] = &mut sequences;
+        let first = first.register(&register, width).unwrap();
+        let second = second.register(&register, width).unwrap();
+        let old = read_register(register, width);
+        let both = [&sequences[0], &sequences[1]];
+        for claim in [
+            equal(first.clone(), second.clone()),
+            differ(&first, &second),
+            equal(first.clone(), old),
+        ] {
+            assert!(is_refuted(&prove(&semantics, &both, &[], &claim)));
+        }
+        let assumed = equal(first, constant(0, width));
+        let verdict = semantics.prove(&both, slice::from_ref(&assumed), &assumed, LIMIT);
+        assert!(verdict.is_err(), "{verdict:?}");
+    }
 }
 
 /// A byte of a word that the sequence stores, in both byte orders, for unknown
@@ -680,6 +715,100 @@ fn values_that_nobody_compared_are_not_equal() {
     }
 }
 
+/// Several conclusions are shown one after the other, up to the first that is not.
+#[test]
+fn it_says_how_many_conclusions_are_shown() {
+    let (machine, abi) = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let semantics = Semantics::new(&model);
+    let mut loads = semantics.sequence();
+    push(&model, &mut loads, "LW", &[x(7), constant(0, 12), x(5)]);
+    let mut empty = semantics.sequence();
+    let a = value(&mut empty, &x(5));
+    let is = |number| equal(a.clone(), constant(number, 32));
+    let (right, wrong) = (equal(a.clone(), a.clone()), is(1));
+    let ask = |sequence: &Sequence, assumptions: &[Expr], conclusions: &[Expr]| {
+        let (help, nothing_more) = (Help::default(), |_: &Claim, _: &[Optional]| Ok(None));
+        let sequences = [&empty, sequence];
+        let conclusions = conclusions.iter().map(|claim| Conclusion {
+            claim,
+            has_time: true,
+            otherwise: &nothing_more,
+        });
+        let conclusions: Vec<_> = conclusions.collect();
+        semantics.prove_each(
+            &sequences,
+            assumptions,
+            help,
+            &conclusions,
+            LIMIT,
+            &nothing_more,
+        )
+    };
+    for (conclusions, count) in [
+        (vec![right.clone(), wrong.clone(), right.clone()], 1),
+        (vec![wrong.clone(), right.clone()], 0),
+        (
+            vec![right.clone(), right.clone(), all([right.clone(), wrong])],
+            2,
+        ),
+    ] {
+        let (verdict, shown) = ask(&semantics.sequence(), &[], &conclusions).unwrap();
+        assert!(
+            is_refuted(&verdict) && shown == count,
+            "{verdict:?} {shown}"
+        );
+    }
+    let is_4 = [is(4)];
+    let all_shown = Ok((Verdict::Proved, 2));
+    assert_eq!(ask(&loads, &is_4, &[right.clone(), is(4)]), all_shown);
+    // The address of the load may not be aligned. This comes before any conclusion.
+    let (verdict, shown) = ask(&loads, &[], &[right.clone(), right]).unwrap();
+    let is_broken = matches!(verdict, Verdict::Broken { .. });
+    assert!(is_broken && shown == 0, "{verdict:?} {shown}");
+    assert!(ask(&loads, &is_4, &[]).is_err());
+}
+
+/// A conclusion that only another solver gets takes no time from the next one.
+#[test]
+fn another_solver_has_its_own_time() {
+    let (machine, abi) = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let semantics = Semantics::new(&model);
+    let mut empty = semantics.sequence();
+    let a = value(&mut empty, &x(5));
+    let is_right = equal(add(a.clone(), a.clone()), mul(a, constant(2, 32)));
+    let limit = Duration::from_secs(1);
+    let slow = |_: &Claim, _: &[Optional]| {
+        thread::sleep(limit + limit / 10);
+        Ok(Some(Answer::AlwaysTrue))
+    };
+    let nothing_more = |_: &Claim, _: &[Optional]| Ok(None);
+    let conclusions = [
+        Conclusion {
+            claim: &is_right,
+            has_time: false,
+            otherwise: &slow,
+        },
+        Conclusion {
+            claim: &is_right,
+            has_time: true,
+            otherwise: &nothing_more,
+        },
+    ];
+    let (verdict, shown) = semantics
+        .prove_each(
+            &[&empty],
+            &[],
+            Help::default(),
+            &conclusions,
+            limit,
+            &nothing_more,
+        )
+        .unwrap();
+    assert_eq!((verdict, shown), (Verdict::Proved, 2));
+}
+
 /// Cases only show the claim for which they are shown to cover everything.
 #[test]
 fn cases_are_for_one_claim() {
@@ -1031,6 +1160,50 @@ fn an_undecided_assumption_is_never_a_proof() {
     assert!(is_undecided);
 }
 
+/// Z3 has no time for the question whether the assumptions can hold. An example answers it
+/// for 32 values in 32 registers. There is none for one more, and that is no proof.
+#[test]
+fn an_example_shows_that_assumptions_are_possible() {
+    let (machine, abi) = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let semantics = Semantics::new(&model);
+    let out_of_time: Otherwise = &|claim, _| {
+        let limit = Duration::from_secs(1);
+        Ok(Some(Answer::Unknown(match claim.conclusion {
+            Expr::Const { .. } => Unknown::Assumptions(Reason::TimeLimit(limit)),
+            _ => Unknown::Conclusion(Reason::TimeLimit(limit)),
+        })))
+    };
+    let ask = |count: u16, conclusion: &Expr| {
+        let values: Vec<_> = (0..count).map(|n| semantics.unknown(n, 5)).collect();
+        let pairs = values.iter().enumerate();
+        let pairs = pairs.flat_map(|(n, a)| values[..n].iter().map(move |b| differ(a, b)));
+        let assumptions: Vec<_> = pairs.collect();
+        let conclusions = [Conclusion {
+            claim: conclusion,
+            has_time: false,
+            otherwise: out_of_time,
+        }];
+        let help = Help::default();
+        let verdict = semantics.prove_each(
+            &[],
+            &assumptions,
+            help,
+            &conclusions,
+            Duration::ZERO,
+            out_of_time,
+        );
+        verdict.unwrap().0
+    };
+    let is_true = bool_const(true);
+    assert_eq!(ask(32, &is_true), Verdict::Proved);
+    let is_open = |verdict: Verdict| matches!(verdict, Verdict::Unknown { .. });
+    assert!(is_open(ask(33, &is_true)));
+    // The question about the conclusion always needs the solver.
+    let first = semantics.unknown(0, 5);
+    assert!(is_open(ask(32, &equal(first.clone(), first))));
+}
+
 /// Every requirement is easy and takes a few milliseconds, but there are too many
 /// for the limit. A slow computer runs out of time earlier, and only one that is
 /// 30 times faster could answer.
@@ -1361,7 +1534,12 @@ impl<'m> Asker<'m> {
     }
 
     /// Runs the instructions. The evaluator calculates their operands.
-    fn run(&self, steps: &[(usize, Vec<Expr>)], before: &Before<'m>) -> Run<'m> {
+    fn run(
+        &self,
+        steps: &[(usize, Vec<Expr>)],
+        sequence: &Sequence,
+        before: &Before<'m>,
+    ) -> Run<'m> {
         let mut state = before.state.clone();
         for (index, (form, operands)) in steps.iter().enumerate() {
             let raw = operands.iter().map(|e| self.evaluate(e, before) as u64);
@@ -1369,6 +1547,8 @@ impl<'m> Asker<'m> {
                 form: *form,
                 raw: raw.collect(),
             };
+            // In an example, these matter as much as the state before.
+            state.set_answers(&before.left(sequence, index));
             let writes = step.writes(self.model, &state);
             let writes = writes.map_err(|broken| (index, broken))?;
             let jumps = state.step(&writes, self.model.instructions[*form].size);
@@ -1504,10 +1684,11 @@ impl<'m> Asker<'m> {
         };
         let mut runs = vec![];
         for index in 0..200 {
-            let before = self.state(&slots, if index % 8 == 0 { 1 } else { 4 }, all_differ);
+            let mut before = self.state(&slots, if index % 8 == 0 { 1 } else { 4 }, all_differ);
+            before.fill_unknown(&sequence, &mut self.checker.rng);
             let start = sequence.in_state(&before).unwrap();
             if assumptions.iter().all(|a| self.evaluate(a, &start) == 1) {
-                let run = self.run(&steps, &before);
+                let run = self.run(&steps, &sequence, &before);
                 let run = run.map(|after| outcome(self, &before, after));
                 runs.push((before, run));
             }
@@ -1543,7 +1724,8 @@ impl<'m> Asker<'m> {
                 // The example lacks what the claim does not depend on.
                 let mut before = self.state(&slots, 1, all_differ);
                 before.set_example(self.model, example);
-                let run = self.run(&steps, &before);
+                before.fill_unknown(&sequence, &mut self.checker.rng);
+                let run = self.run(&steps, &sequence, &before);
                 (run.map(|after| outcome(self, &before, after)), before)
             };
             match verdict.unwrap() {

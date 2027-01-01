@@ -9,6 +9,7 @@ use model::TargetModel;
 use prover::{Answer, NEVER, Times, solve_with};
 use rules::{
     Action, Rule, RuleSet,
+    cases::KnownCases,
     compiler::Compiler,
     test::{About, Failure},
     work_list::{NoList, WorkList, cycles},
@@ -340,16 +341,16 @@ fn everything_about_the_compiler_refuses_them() {
             COMBINE.replace("rule", "second"),
         ];
         let both = marked(model, &format!("{}\n{text}\n{}", combines[0], combines[1]));
-        let error = "the compiler cannot apply `combine` rules yet: first, second";
+        let error = "`combine` rules are not allowed here: first, second";
         assert_eq!(both.by_priority(model).unwrap_err(), error);
         assert_eq!(Compiler::new(model, &both).err().unwrap(), error);
         assert_eq!(WorkList::new(model, &both).unwrap_err(), error);
         let refused = Err(NoList::Refused(error.into()));
         assert_eq!(WorkList::decided(model, &both).map(|_| ()), refused);
-        assert_eq!(cycles(model, &both).map(|_| ()), refused);
+        assert_eq!(cycles(&KnownCases::new(model), &both).map(|_| ()), refused);
         assert_eq!(both.only_required(model).unwrap_err(), error);
         let cost = both.rules[0].cost(model).unwrap_err();
-        assert_eq!(cost, "the compiler cannot apply `combine` rules yet: first");
+        assert_eq!(cost, "`combine` rules are not allowed here: first");
 
         // Without them, the rules are the same as if nobody had written them.
         let (rules, left) = both.split_combines();
@@ -372,5 +373,61 @@ fn text_and_reading_are_opposites() {
         assert_eq!(rule.text(model), COMBINE);
         assert!(matches!(rule.action, Action::Combine(_)));
         assert!(matches!(other.action, Action::Select(_)));
+    });
+}
+
+/// An operation that no rule covers for any registers is replaced before `combine` rules
+/// apply. So none may make one, and one that looks for it has no effect.
+#[test]
+fn replaced_operations() {
+    toymin().with(|model| {
+        let check = |text: &str| {
+            let (rules, combines) = RuleSet::parse(model, text).unwrap().split_combines();
+            rules.check_combines(&combines)
+        };
+        let refused = |rule: &str, operation: &str| {
+            format!(
+                "the rule `{rule}`: its replacement has `{operation}`, which no selection rule \
+                 covers for any registers"
+            )
+        };
+        const PRODUCT: &str = "combine product\n (add (shl $a 2) $a)\n (mul $a 5)\n\n";
+        const SUM: &str = "combine sum\n (mul $a 5)\n (add (shl $a 2) $a)\n\n";
+        assert_eq!(check(PRODUCT).unwrap_err(), refused("product", "mul"));
+        let [warning] = &check(SUM).unwrap()[..] else {
+            panic!("one rule has no effect");
+        };
+        assert_eq!(
+            warning.to_string(),
+            "the rule `sum`: it has no effect. LLVM replaces `mul` before `combine` rules \
+             apply, because no selection rule covers it for any registers"
+        );
+        // Both sides are looked at, also inside, and every rule is named.
+        let inside = PRODUCT
+            .replace("product", "inside")
+            .replace("(mul $a 5)", "(add 0 (mul $a 5))");
+        let both = format!(
+            "{}\n{}",
+            refused("product", "mul"),
+            refused("inside", "mul")
+        );
+        assert_eq!(check(&format!("{PRODUCT}{SUM}{inside}")).unwrap_err(), both);
+
+        // These cover it only for some operands.
+        for some in [
+            "rewrite some\n (mul $a 5)\n (add (shl $a 2) $a)\n\n",
+            "rewrite some\n (mul $a #c)\n if c == 5\n (add (shl $a 2) $a)\n\n",
+            "rewrite some\n (add (mul $a $b) $c)\n (add $c $a)\n\n",
+        ] {
+            assert!(check(&format!("{some}{PRODUCT}")).is_err(), "{some}");
+            assert_eq!(check(&format!("{some}{SUM}")).unwrap().len(), 1, "{some}");
+        }
+        // One that is right for any registers is enough, also a `rewrite`. Only its form
+        // matters here.
+        let any = "rewrite any\n (mul $a $b)\n (add $a $b)\n\n";
+        assert_eq!(check(&format!("{any}{PRODUCT}{SUM}")).unwrap(), []);
+        // LLVM never replaces these.
+        let usual = "combine usual\n (add $a $a)\n (shl $a 1)\n\n";
+        assert_eq!(check(usual).unwrap(), []);
     });
 }

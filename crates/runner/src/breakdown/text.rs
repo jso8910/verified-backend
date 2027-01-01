@@ -13,7 +13,7 @@ use rules::{Rule, operation::Operation, work_list::Entry};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Called, End, Options, Reading, kind, length};
+use super::{Called, End, Options, Origins, Reading, kind, length};
 use crate::{Commit, progress::Place, report::kinds, tokens::Weights};
 
 /// Longer texts of agents are cut. The log has all of them.
@@ -98,6 +98,11 @@ impl<'a> Text<'a> {
         self.text.push('\n');
     }
 
+    fn is_optimization(&self) -> bool {
+        let first = self.lines.first().map(|line| &line.event);
+        matches!(first, Some(Event::Optimizes(_)))
+    }
+
     fn title(&mut self, title: &str) {
         self.say(&format!("\n## {title}\n"));
     }
@@ -136,6 +141,39 @@ impl<'a> Text<'a> {
                  contradict each other. The numbers are only here to find the mistake.\n",
             );
         }
+        if let Origins::Mismatch(found) = self.options.origins {
+            self.say(
+                "**The result of this run does not count,** because its files do not match \
+                 its log:\n",
+            );
+            for what in found {
+                // It has names of rules.
+                let what = match (self.options.may_show)(what) {
+                    true => cell(what),
+                    false => "(withheld)".into(),
+                };
+                self.say(&format!("- {what}"));
+            }
+            self.say("");
+        }
+        if let Some(why) = self.options.origins.not_checked() {
+            self.say(&format!(
+                "**The origins of its rules were not checked,** because {why}. The result of this \
+                 run does not count as final until they are.\n"
+            ));
+        }
+        if *self.options.origins == Origins::Same {
+            self.say("The origins were compared with the log.\n");
+        }
+        for (line, program) in &self.run.wrong_measured {
+            self.say(&format!(
+                "**A compiled program gave a wrong result in a measurement: {}.** All of its rules \
+                 are proved, so the tool has a mistake. The submission can never be accepted. The \
+                 reason is in the log, in line {}.\n",
+                self.quote(*line, program),
+                line + 1
+            ));
+        }
         self.say(&format!(
             "Written by `vb breakdown {name}` from `$VB_RUNS/{name}/log.jsonl`. The numbers are \
              from this log. The entries of the work list, their kinds, and which of them a rule \
@@ -146,9 +184,14 @@ impl<'a> Text<'a> {
              here supports general claims.\n\
              - **The search only tries sequences of one and two instructions.** So an open entry \
              does not mean that nothing can do it.\n\
-             - A rule counts as accepted only after its proof. Whole programs are only tested. The \
-             log has no results of program tests or benchmarks, so they are not here.",
+             - A rule counts as accepted only after its proof. Whole programs are only tested.",
         );
+        self.say(match self.is_optimization() {
+            true => "- The log has measurements of programs, and this does not show them yet.",
+            false => {
+                "- The log has no results of program tests or benchmarks, so they are not here."
+            }
+        });
         if self.is_cut {
             self.say("- The last line of the log is not complete, and is left out.");
         }
@@ -175,10 +218,7 @@ impl<'a> Text<'a> {
         }
         let commit = self.settings().and_then(|options| options.get("commit"));
         let commit = match commit.map(Option::<Commit>::deserialize) {
-            Some(Ok(Some(Commit { hash, is_changed }))) => {
-                let files = if is_changed { "with" } else { "without" };
-                format!("{}, {files} changed files", self.quote(first, &hash))
-            }
+            Some(Ok(Some(commit))) => self.quote(first, &commit.to_string()),
             Some(Ok(None)) => "not known, because the tool was not built in a git checkout".into(),
             _ => NOT_IN_LOG.into(),
         };
@@ -198,6 +238,21 @@ impl<'a> Text<'a> {
         ];
         for (what, value) in all {
             self.say(&format!("- {what}: {value}"));
+        }
+        if let Some(Event::Optimizes(start)) = self.lines.first().map(|line| &line.event) {
+            if let Some(again) = &start.searched_again {
+                let summary = self.quote(0, &again.summary(&start.run));
+                self.say(&format!("- {summary}"));
+            }
+            self.say(&format!(
+                "- Limits: {} seconds for each way to prove a rule, {} seconds for a question \
+                 about the work list",
+                start.proof_seconds, start.question_seconds
+            ));
+            self.say(
+                "- **This is an optimization, and the breakdown cannot count its submissions yet.** \
+                 So the numbers of submissions and the states of entries below say nothing",
+            );
         }
         for line in self.lines {
             let (what, proof, question) = match &line.event {
@@ -838,7 +893,8 @@ impl<'a> Text<'a> {
         if let Some((line, why)) = failures.first() {
             let why = self.quote(*line, why);
             self.say(&format!(
-                "- `compile` failed {} times without a mistake of an agent. The first time: {why}",
+                "- `compile` or a measurement failed {} times without a mistake of an agent. The \
+                 first time: {why}",
                 failures.len()
             ));
         }

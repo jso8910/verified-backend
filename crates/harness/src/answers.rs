@@ -11,8 +11,8 @@ use rules::{Rule, RuleSet, test::About};
 use search::Versions;
 
 use crate::{
-    log::{Contradiction, Earlier, Event, Line, StackPointer, Verdict, word},
-    proved::{Marked, NotProved, contradiction, nameless, rules_after},
+    log::{Contradiction, Earlier, Event, Line, SearchedAgain, StackPointer, Verdict, word},
+    proved::{Logged, Marked, NotProved, contradiction, nameless, rules_after},
     tools::{Call, CheckArguments},
 };
 
@@ -48,6 +48,8 @@ pub struct New<'a> {
     said: Said,
     /// The answer in words, perhaps with an example.
     words: String,
+    /// What gave it, if not this version.
+    prover: Option<Versions>,
 }
 
 impl<'a> New<'a> {
@@ -59,6 +61,7 @@ impl<'a> New<'a> {
             text: marked.text(),
             words: marked.stack_pointer().unwrap_or_else(|| said.word()),
             said,
+            prover: None,
         })
     }
 
@@ -71,11 +74,12 @@ impl<'a> New<'a> {
             text,
             words: words.unwrap_or_else(|| said.word()),
             said,
+            prover: None,
         })
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Answers {
     all: Vec<Answer>,
     /// What gives the answers from here on, see [`Event::Started`].
@@ -85,18 +89,52 @@ pub struct Answers {
     rules: BTreeMap<String, Option<Rule>>,
 }
 
+#[derive(Clone)]
 struct Answer {
     /// Without its name, see [`nameless`].
     rule: Rule,
+    text: String,
     said: Said,
     /// `None` until the log has it.
     logged: Option<Earlier>,
+    /// The run with this log, if it is another one, see [`Answers::of_run`].
+    run: Option<String>,
+}
+
+impl Answer {
+    fn explain(&self, why: Contradiction) -> Contradiction {
+        match &self.logged {
+            Some(logged) => why.against(logged.clone(), self.run.as_deref()),
+            None => why,
+        }
+    }
+}
+
+/// The rule in this text, see [`nameless`].
+fn read_rule(model: &TargetModel, text: &str) -> Option<Rule> {
+    match &RuleSet::parse(model, text).ok()?.rules[..] {
+        [rule] => Some(nameless(rule)),
+        _ => None,
+    }
 }
 
 impl Answers {
     /// All answers in a log.
     pub fn read(model: &TargetModel, lines: &[Line]) -> Self {
-        let mut answers = Self::default();
+        Self::default().read_another(model, lines)
+    }
+
+    /// The same for another log. What these answers know about the texts of rules saves time,
+    /// because most logs of a run have the same rules. A text that was no rule is read again,
+    /// because that can be a lack of time.
+    pub fn read_another(&self, model: &TargetModel, lines: &[Line]) -> Self {
+        let rules = self.rules.iter().filter(|(_, rule)| rule.is_some());
+        let mut answers = Self {
+            rules: rules
+                .map(|(text, rule)| (text.clone(), rule.clone()))
+                .collect(),
+            ..Self::default()
+        };
         for (index, line) in lines.iter().enumerate() {
             let texts = LazyCell::new(|| texts_in_old_log(model, lines, index));
             answers.add_with(model, line.number, &line.event, |name| {
@@ -104,6 +142,103 @@ impl Answers {
             });
         }
         answers
+    }
+
+    /// The answers in the log of this run about the rules that it has at its end. An
+    /// optimization compares its own answers with them too, because it need not start with
+    /// these rules, and they are still used (Q317).
+    pub fn of_run(model: &TargetModel, run: &str, lines: &[Line]) -> Result<Self, String> {
+        let rules = rules_after(model, lines)?;
+        Self::read(model, lines).about(model, run, &rules)
+    }
+
+    /// Only the answers about these rules, which the run has at its end, see [`Self::of_run`].
+    pub fn about(self, model: &TargetModel, run: &str, rules: &[Logged]) -> Result<Self, String> {
+        let mut answers = self;
+        let rules = rules.iter().map(|rule| {
+            let known = answers.rule(&rule.text).cloned();
+            let read = known.or_else(|| read_rule(model, &rule.text));
+            read.ok_or_else(|| format!("cannot read this rule of the run {run}: {}", rule.text))
+        });
+        let rules = rules.collect::<Result<Vec<_>, _>>()?;
+        answers.all.retain(|answer| rules.contains(&answer.rule));
+        for answer in &mut answers.all {
+            answer.run = Some(run.into());
+        }
+        Ok(answers)
+    }
+
+    /// The [`nameless`] rule in this text, if an answer had the same text.
+    pub fn rule(&self, text: &str) -> Option<&Rule> {
+        self.rules.get(text)?.as_ref()
+    }
+
+    /// What gave each "proved" about the rule with this text, in the order of the log. `None`
+    /// for one that does not say it.
+    pub fn proved_by(&self, text: &str) -> impl Iterator<Item = Option<&Versions>> {
+        let rule = self.rule(text);
+        let is_it = move |answer: &&Answer| {
+            Some(&answer.rule) == rule && matches!(answer.said, Said::Rule(Verdict::Proved))
+        };
+        let all = self.all.iter().filter(is_it);
+        all.map(|answer| answer.logged.as_ref()?.prover.as_ref())
+    }
+
+    /// These answers of a run, without each "proved" that does not count any more in an
+    /// optimization whose log has this (Q570): one about exactly this rule, from before the
+    /// refusal, and known to be from another version than the one that refused it. Everything
+    /// else still counts, such as an answer about the stack pointer. Nobody may use this for the
+    /// answers of an optimization.
+    pub fn without_refused(&self, model: &TargetModel, again: &SearchedAgain) -> Self {
+        let old = &again.old.text;
+        let old = self.rule(old).cloned().or_else(|| read_rule(model, old));
+        let mut answers = self.clone();
+        answers.all.retain(|answer| {
+            let is_proved = matches!(answer.said, Said::Rule(Verdict::Proved));
+            let is_old = answer.logged.as_ref().is_some_and(|logged| {
+                let prover = logged.prover.as_ref();
+                let is_other = prover.is_some_and(|prover| *prover != again.prover);
+                is_other && logged.line < again.lines_of_run
+            });
+            !(Some(&answer.rule) == old.as_ref() && is_proved && is_old)
+        });
+        answers
+    }
+
+    /// The start of an optimization has refused this rule, and only its first line says so. It
+    /// counts like every other "wrong". `log` is the one with this line, if it is another one.
+    pub fn add_refused(&mut self, model: &TargetModel, again: &SearchedAgain, log: Option<&str>) {
+        let verdict = Said::Rule(Verdict::Wrong);
+        let logged = Earlier {
+            line: 0,
+            prover: Some(again.prover.clone()),
+        };
+        self.add_logged(model, again.old.text.clone(), verdict, logged, log);
+    }
+
+    /// New answers are compared with these too.
+    pub fn extend(&mut self, others: Self) {
+        self.all.extend(others.all);
+    }
+
+    /// The answers in another log that contradict these ones.
+    pub fn contradictions(&self, model: &TargetModel, log: &Self) -> Vec<Contradiction> {
+        let found = log.all.iter().filter_map(|answer| {
+            self.opposite(&answer.rule, &answer.said)?;
+            let logged = answer.logged.as_ref()?;
+            let named = RuleSet::parse(model, &answer.text).ok()?;
+            let mut why = self.against(&New {
+                rule: named.rules.first()?,
+                text: &answer.text,
+                said: answer.said.clone(),
+                words: answer.said.word(),
+                prover: logged.prover.clone(),
+            })?;
+            let line = logged.line + 1;
+            why.reason += &format!(". The other answer is in line {line} of the log");
+            Some(why)
+        });
+        found.collect()
     }
 
     /// The answers in a new line of the log.
@@ -121,6 +256,12 @@ impl Answers {
     ) {
         if let Event::Started { prover, .. } | Event::Continued { prover, .. } = event {
             self.prover.clone_from(prover);
+        }
+        if let Event::Optimizes(start) = event {
+            self.prover = Some(start.prover.clone());
+            if let Some(again) = &start.searched_again {
+                self.add_refused(model, again, None);
+            }
         }
         let Some(questions) = event.questions() else {
             return;
@@ -141,28 +282,39 @@ impl Answers {
             Some((text, Said::Rule(verdict)))
         });
         for (text, said) in answers.chain(proofs) {
-            let read = |text: &String| match &RuleSet::parse(model, text).ok()?.rules[..] {
-                [rule] => Some(nameless(rule)),
-                _ => None,
+            let logged = Earlier {
+                line: number,
+                prover: self.prover.clone(),
             };
-            let rule = self.rules.entry(text).or_insert_with_key(read).clone();
-            // Nobody can submit a rule again that this version cannot read.
-            self.all.extend(rule.map(|rule| Answer {
-                rule,
-                said,
-                logged: Some(Earlier {
-                    line: number,
-                    prover: self.prover.clone(),
-                }),
-            }));
+            self.add_logged(model, text, said, logged, None);
         }
+    }
+
+    fn add_logged(
+        &mut self,
+        model: &TargetModel,
+        text: String,
+        said: Said,
+        logged: Earlier,
+        run: Option<&str>,
+    ) {
+        let read = |text: &String| read_rule(model, text);
+        let rule = self.rules.entry(text.clone()).or_insert_with_key(read);
+        // Nobody can submit a rule again that this version cannot read.
+        self.all.extend(rule.clone().map(|rule| Answer {
+            rule,
+            text,
+            said,
+            run: run.map(Into::into),
+            logged: Some(logged),
+        }));
     }
 
     /// The contradiction if any earlier answer about this rule says something else. One
     /// without an answer in time between the two changes nothing. It names the last such line
     /// of the log, if there is one.
     pub fn against(&self, new: &New) -> Option<Contradiction> {
-        let old = self.opposite(new)?;
+        let old = self.opposite(&nameless(new.rule), &new.said)?;
         let (about, question) = match new.said {
             Said::Rule(_) => (About::Rule, "whether it is right"),
             Said::StackPointer(_) => (
@@ -175,23 +327,29 @@ impl Answers {
             old.said.word(),
             new.words
         );
-        let both = contradiction(about, &new.rule.name, new.text, &both);
-        Some(match &old.logged {
-            Some(logged) => both.against(logged.clone()),
-            None => both,
-        })
+        let mut both = contradiction(about, &new.rule.name, new.text, &both);
+        if new.prover.is_some() {
+            both.prover.clone_from(&new.prover);
+        }
+        Some(old.explain(both))
     }
 
-    /// Where the log has an answer that cannot be right if this one is.
-    pub fn line_against(&self, new: &New) -> Option<Earlier> {
-        self.opposite(new)?.logged.clone()
+    /// Adds where a log has an answer that cannot be right if this one is.
+    pub fn explain(&self, new: &New, why: Contradiction) -> Contradiction {
+        match self.opposite(&nameless(new.rule), &new.said) {
+            Some(old) => old.explain(why),
+            None => why,
+        }
     }
 
-    fn opposite(&self, new: &New) -> Option<&Answer> {
-        let rule = nameless(new.rule);
+    /// The last such answer, if possible in the own log.
+    fn opposite(&self, rule: &Rule, said: &Said) -> Option<&Answer> {
         let others = self.all.iter();
-        let others = others.filter(|old| old.rule == rule && old.said.contradicts(&new.said));
-        others.max_by_key(|old| old.logged.as_ref().map(|logged| logged.line))
+        let others = others.filter(|old| old.rule == *rule && old.said.contradicts(said));
+        others.max_by_key(|old| {
+            let line = old.logged.as_ref().map(|logged| logged.line);
+            (line.is_some(), old.run.is_none(), line)
+        })
     }
 
     /// The same as [`Self::against`] for an answer that the log does not have yet. Another
@@ -202,8 +360,10 @@ impl Answers {
         self.rules.insert(new.text.into(), Some(rule.clone()));
         self.all.push(Answer {
             rule,
+            text: new.text.into(),
             said: new.said.clone(),
             logged: None,
+            run: None,
         });
         contradiction
     }
@@ -279,5 +439,124 @@ fn verdict_in_old_log(event: &Event, name: &str, text: &str) -> Option<Verdict> 
             }
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::common::model;
+
+    const ADD: &str = "select add\n  (add $a $b)\n  ADD rd=$dst ra=$a rb=$b";
+    const SUB: &str = "select sub\n  (sub $a $b)\n  SUB rd=$dst ra=$a rb=$b";
+
+    /// The prover has proved these rules.
+    fn proved(rules: &[&str]) -> Event {
+        let proofs = rules.iter().map(|text| {
+            json!({
+                "rule": "any", "text": text, "answer": "proved", "milliseconds": 1, "tested": "",
+            })
+        });
+        let proofs: Vec<_> = proofs.collect();
+        Event::ProvedAgain(serde_json::from_value(json!({ "proofs": proofs })).unwrap())
+    }
+
+    fn log(events: Vec<Event>) -> Vec<Line> {
+        let lines = events.into_iter().enumerate().map(|(number, event)| Line {
+            number: number as u64,
+            milliseconds: 0,
+            event,
+        });
+        lines.collect()
+    }
+
+    fn texts(answers: &Answers) -> Vec<&str> {
+        answers.all.iter().map(|answer| &*answer.text).collect()
+    }
+
+    /// The time can be enough for the next log.
+    #[test]
+    fn a_text_that_was_no_rule_is_read_again() {
+        let late = Answers {
+            rules: [(ADD.to_owned(), None)].into(),
+            ..Answers::default()
+        };
+        let other = late.read_another(model("toymin"), &log(vec![proved(&[ADD])]));
+        assert_eq!(texts(&other), [ADD]);
+        assert!(other.rule(ADD).is_some());
+    }
+
+    /// An optimization compares its answers only with those about rules that the run still has.
+    #[test]
+    fn only_answers_about_rules_of_the_run_count() {
+        let change = json!({ "call": 0, "removed": [], "added": [ADD] });
+        let change = Event::Changed(serde_json::from_value(change).unwrap());
+        let lines = log(vec![change, proved(&[SUB, ADD])]);
+        let model = model("toymin");
+        assert_eq!(texts(&Answers::read(model, &lines)), [SUB, ADD]);
+        let of_run = Answers::of_run(model, "run", &lines).unwrap();
+        assert_eq!(texts(&of_run), [ADD]);
+        assert_eq!(of_run.all[0].run.as_deref(), Some("run"));
+    }
+
+    /// Q570: only a "proved" of another version about exactly the replaced rule.
+    #[test]
+    fn only_an_old_proof_of_the_replaced_rule_does_not_count() {
+        let model = model("toymin");
+        let wrong = "select add\n  (add $a $b)\n  SUB rd=$dst ra=$a rb=$b";
+        let renamed = wrong.replace("select add\n", "select plus\n");
+        let version = |tool: &str| json!({ "specification": "s", "tool": tool, "z3": "1" });
+        let again: SearchedAgain = serde_json::from_value(json!({
+            "optimization": "first", "old_name": "add", "old": { "text": wrong, "line": 0 },
+            "reason": "an example", "old_prover": version("old"), "prover": version("now"),
+            "lines_of_run": 1, "new_name": "new", "new": ADD,
+        }))
+        .unwrap();
+        for (text, answer, tool, counts) in [
+            (wrong, "proved", Some("old"), false),
+            (wrong, "proved", Some("another"), false),
+            (&*renamed, "proved", Some("old"), false),
+            (wrong, "proved", Some("now"), true),
+            (wrong, "proved", None, true),
+            (wrong, "wrong", Some("old"), true),
+            (SUB, "proved", Some("old"), true),
+            (ADD, "proved", Some("old"), true),
+            (wrong, "stack pointer", Some("old"), true),
+        ] {
+            let mut event = json!({
+                "proof_seconds": 1.0, "question_seconds": 1.0, "proofs": [], "stack_pointer": [],
+                "prover": tool.map(version),
+            });
+            match answer {
+                "stack pointer" => {
+                    event["stack_pointer"] = json!([{
+                        "rule": "add", "text": text, "answer": "no", "solver": {},
+                    }]);
+                }
+                _ => {
+                    event["proofs"] = json!([{
+                        "rule": "add", "text": text, "answer": answer, "milliseconds": 1,
+                        "tested": "",
+                    }]);
+                }
+            }
+            let event = serde_json::from_value(json!({ "continued": event })).unwrap();
+            let answers = Answers::read(model, &log(vec![event]));
+            assert_eq!(texts(&answers), [text]);
+            let left = answers.without_refused(model, &again);
+            assert_eq!(
+                left.all.len(),
+                usize::from(counts),
+                "{text} {answer} {tool:?}"
+            );
+            // The log got this answer after the refusal.
+            let later = SearchedAgain {
+                lines_of_run: 0,
+                ..again.clone()
+            };
+            assert_eq!(answers.without_refused(model, &later).all.len(), 1);
+        }
     }
 }

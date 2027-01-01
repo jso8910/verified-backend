@@ -1,0 +1,10 @@
+load1 => ld.b {}[%r6], %r7
+load2 => ld.h {}[%r6], %r7
+load4 => ld {}[%r6], %r7
+store1 => st.b %r7, {}[%r6]
+store2 => st.h %r7, {}[%r6]
+store4 => st %r7, {}[%r6]
+add => add %r6, {}, %r7
+add => sub %r6, {-}, %r7
+compare => sub.f %r6, {}, %r0
+compare => add.f %r6, {-}, %r0

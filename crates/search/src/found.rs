@@ -33,7 +33,8 @@ use crate::{
 pub const MOST: usize = 4096;
 
 /// How long the search may look for sequences for all patterns of one shape. If the time
-/// is over, the result names these patterns as not searched.
+/// is over, the result names these patterns as not searched. It still has the rules that
+/// complete searches of the shape have proved before.
 pub const SHAPE_LIMIT: Duration = Duration::from_secs(30 * 60);
 
 /// What [`find`] compares with the operations, for the report of a run. It must say
@@ -283,7 +284,9 @@ impl<'m> Texts<'m> {
         }
     }
 
+    /// Agents often choose names such as `mul_reg` too, so these have a mark in front.
     fn rule(&mut self, mut rule: Rule) -> String {
+        rule.name.insert_str(0, "search.");
         let count = self.names.entry(rule.name.clone()).or_insert(0);
         *count += 1;
         if *count > 1 {
@@ -331,6 +334,27 @@ pub fn find_in_parts(
     progress: &Progress,
 ) -> Result<(Found, Works), String> {
     let limits = limits.into();
+    let in_part = |_| SHAPE_LIMIT;
+    find_in_time(
+        model,
+        patterns,
+        instructions,
+        limits,
+        (most, in_part),
+        progress,
+    )
+}
+
+/// Like [`find_in_parts`]. `time` gets how often a shape was searched already, and has the
+/// limit for all searches of it. Only a test has another one than [`SHAPE_LIMIT`].
+fn find_in_time(
+    model: &TargetModel,
+    patterns: &[Pattern],
+    instructions: usize,
+    limits: Limits,
+    (most, time): (usize, impl Fn(usize) -> Duration),
+    progress: &Progress,
+) -> Result<(Found, Works), String> {
     let threads = threads();
     let mut works = Works {
         patterns: vec![Work::default(); patterns.len()],
@@ -376,11 +400,6 @@ pub fn find_in_parts(
     works.pairs = Pairs::new(patterns.len());
     let mut all_judging = BTreeMap::new();
     // Each shape is decided before the next one, so that its candidates are freed.
-    let search = PairSearch {
-        limits: &cost_limits,
-        time: SHAPE_LIMIT,
-        most,
-    };
     let decisions = Decisions::new(progress, 2, model, patterns);
     for (shape, same) in by_shape(patterns) {
         let known = |index: &usize| {
@@ -392,8 +411,15 @@ pub fn find_in_parts(
         // searched again.
         let mut open: BTreeMap<usize, Option<Last>> =
             same.iter().map(|(i, _)| (*i, None)).collect();
-        let mut is_first = true;
-        while !open.is_empty() {
+        for searched in 0.. {
+            if open.is_empty() {
+                break;
+            }
+            let search = PairSearch {
+                limits: &cost_limits,
+                time: time(searched),
+                most,
+            };
             let start = Instant::now();
             let numbers: Vec<_> = open.keys().copied().collect();
             let again = open.into_iter().filter_map(|(index, last)| {
@@ -407,8 +433,7 @@ pub fn find_in_parts(
                 ))
             });
             let again: BTreeMap<_, _> = again.collect();
-            let again = (!is_first).then_some(&again);
-            is_first = false;
+            let again = (searched > 0).then_some(&again);
             let pairs = &mut works.pairs;
             pairs.add(model, shape, same.clone(), search, again, progress)?;
             works.looking[1] += start.elapsed();
@@ -418,11 +443,9 @@ pub fn find_in_parts(
             };
             let decide = |index: &usize| {
                 let index = *index;
-                let mut judging = match pairs.not_searched.contains(&index) {
-                    // Nothing that was found for it before counts.
-                    true => known(&index).1,
-                    false => judging[&index].clone(),
-                };
+                // If the time was over, there are no new candidates. What complete searches
+                // before this one have proved stays (Q441).
+                let mut judging = judging[&index].clone();
                 let has_more = pairs.last.contains_key(&index);
                 judging.go_on(model, &pairs.candidates[index], has_more, limits)?;
                 if is_done(index, &judging) {
@@ -431,7 +454,8 @@ pub fn find_in_parts(
                 }
                 Ok(judging)
             };
-            let decided = try_in_parallel(&numbers, decide, |_: &String| true)?;
+            let decided =
+                try_in_parallel(NonZero::<usize>::MAX, &numbers, decide, |_: &String| true)?;
             open = BTreeMap::new();
             for (index, decided) in numbers.into_iter().zip(decided) {
                 if !is_done(index, &decided) {
@@ -864,6 +888,57 @@ mod tests {
                 assert_eq!(some.1, all.1, "{isa}, {most}");
             }
         }
+    }
+
+    /// Q441: rules of complete searches stay if a repeated one runs out of time.
+    #[test]
+    fn keeps_what_complete_searches_have_proved() {
+        let (machine, abi) = (toymin::machine(), toymin::abi());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let mut patterns = patterns();
+        // All need several searches if each keeps only one candidate.
+        let wanted = ["(add $a #c)", "(fshl #c #d $a)", "(addsats $a #c)"];
+        patterns.retain(|p| wanted.contains(&&*p.node.text(&model)));
+        assert_eq!(patterns.len(), wanted.len());
+        // The search number `over` of each shape has no time any more.
+        let find = |over: usize| {
+            let time = |searched| match searched < over {
+                true => Duration::MAX,
+                false => Duration::ZERO,
+            };
+            let quiet = Progress::quiet();
+            find_in_time(&model, &patterns, 2, LIMIT.into(), (1, time), &quiet).unwrap()
+        };
+        let proved = |found: &Found| {
+            let all = found.compared.iter();
+            let all = all.map(|compared| (compared.pattern.clone(), compared.proved.len()));
+            all.collect::<BTreeMap<_, _>>()
+        };
+        let (never, _) = find(0);
+        let (once, works) = find(1);
+        let (all, all_works) = find(usize::MAX);
+        assert!(all.not_searched.is_empty());
+        let [never_proved, once_proved, all_proved] = [&never, &once, &all].map(proved);
+        // Those that needed a second search are named, and only those.
+        let is_named = |pattern: &String| once.not_searched.contains(pattern);
+        let mut kept = 0;
+        for (pattern, count) in &once_proved {
+            if is_named(pattern) {
+                assert!(never.not_searched.contains(pattern));
+                kept += usize::from(*count > never_proved[pattern]);
+            } else {
+                assert_eq!(*count, all_proved[pattern], "{pattern}");
+            }
+        }
+        println!("{} named, {kept} with new rules", once.not_searched.len());
+        assert!(kept > 0);
+        // Nothing is there that the complete search does not have too.
+        for (one, whole) in once.compared.iter().zip(&all.compared) {
+            for rule in &one.proved {
+                assert!(whole.proved.contains(rule), "{rule}");
+            }
+        }
+        assert_eq!(works.pairs.agreed, all_works.pairs.agreed);
     }
 
     /// Q311: a pattern that is in both rounds gets the time only once.

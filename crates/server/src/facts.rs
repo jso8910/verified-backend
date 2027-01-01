@@ -1,11 +1,10 @@
 //! Facts about a whole ISA for the first message. The sentences are in
 //! `prompts/selection/facts.md`, and everything in them comes from the specification and
 //! the ABI.
+use harness::{fill_in as fill, section};
 use isa_abi::registers::{RegisterRole, ReturnAddress};
 use isa_spec::{isa_specification::ArchitecturalRegister, machine::Endianness};
 use model::TargetModel;
-
-use crate::prompt::{fill, section};
 
 const SENTENCES: &str = include_str!("../../../prompts/selection/facts.md");
 

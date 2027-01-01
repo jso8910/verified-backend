@@ -4,19 +4,26 @@
 //! This reads only the text and [`NOTATION`](model::meaning::NOTATION), so a mistake in
 //! the text cannot hide in code that both sides use.
 mod common;
+#[path = "../../../tests/shown_names.rs"]
+mod shown_names;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use isa_abi::Abi;
 use isa_spec::{
     evaluator::PreparedInstruction,
+    instruction_semantics::{Effect, Expr, and_expr, not_expr},
     isa_specification::ArchitecturalRegister,
     machine::Machine,
-    syntax::{OperandKind, ResolvedOperand},
+    syntax::OperandKind,
 };
 
 use common::{Checker, TestState, toys};
-use model::{TargetModel, meaning::meaning};
+use model::{
+    TargetModel,
+    meaning::{Meaning, meaning, meanings},
+};
+use shown_names::shown_names;
 
 #[derive(Clone, Copy)]
 struct Reader<'a> {
@@ -176,6 +183,8 @@ impl<'a> Reader<'a> {
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Changes {
     registers: BTreeMap<u8, u32>,
+    /// Those that get a value that nobody knows.
+    unknown: BTreeSet<u8>,
     memory: BTreeMap<u32, u8>,
 }
 
@@ -204,7 +213,7 @@ impl Shown<'_> {
             .map(|(_, r)| *r)
     }
 
-    fn run(&self, effects: &[String], state: &TestState) -> Changes {
+    fn run(&self, meaning: &Meaning, state: &TestState) -> Changes {
         let mut names = BTreeMap::new();
         let read = |register: ArchitecturalRegister| {
             let constant = self.model.abi.registers.constant(register);
@@ -223,20 +232,61 @@ impl Shown<'_> {
             }
         }
         names.insert("pc".into(), state.own_address() as i32 as i64);
-        let values = Values {
+        let register = |name: &str| self.register(name);
+        let values_of = |names| Values {
             names,
-            register: &|name| self.register(name),
+            register: &register,
             state,
         };
+        // After `if`, a name can stand for a condition.
+        let mut names_after_if = names.clone();
+        let values = values_of(names);
+        for (name, condition) in &meaning.conditions {
+            let mut reader = Reader { rest: condition };
+            let holds = reader.binary(0, &values);
+            assert_eq!(reader.rest, "", "{condition}");
+            names_after_if.insert(name.clone(), holds);
+        }
+        let values_after_if = values_of(names_after_if);
         let mut changes = Changes::default();
-        for effect in effects {
-            let mut reader = Reader { rest: effect };
-            if reader.eats("if ") {
-                let holds = reader.binary(0, &values) != 0;
+        for effect in &meaning.effects {
+            // `if A: (if B: z = V, otherwise z is unknown)` has two conditions. Without
+            // brackets, the last part belongs to the only one.
+            let mut guard = true;
+            let mut text = effect.clone();
+            if let Some((condition, inner)) = effect.split_once(": (if ") {
+                let condition = condition.strip_prefix("if ").expect(effect);
+                let mut reader = Reader { rest: condition };
+                guard = reader.binary(0, &values_after_if) != 0;
+                assert_eq!(reader.rest.trim(), "", "{effect}");
+                text = format!("if {}", inner.strip_suffix(')').expect(effect));
+            }
+            let (text, otherwise) = match text.split_once(", otherwise ") {
+                Some((text, otherwise)) => (text, Some(otherwise)),
+                None => (&*text, None),
+            };
+            let mut reader = Reader { rest: text };
+            let holds = !reader.eats("if ") || {
+                let holds = reader.binary(0, &values_after_if) != 0;
                 assert!(reader.eats(":"), "{effect}");
-                if !holds {
-                    continue;
+                holds
+            };
+            let is_unknown = |text: &str| {
+                let name = text.strip_suffix(" is unknown")?;
+                Some(self.register(name).unwrap_or_else(|| panic!("{name}?")))
+            };
+            if let Some(otherwise) = otherwise {
+                let register = is_unknown(otherwise).expect(effect);
+                if guard && !holds {
+                    changes.unknown.insert(register.identifier);
                 }
+            }
+            if !(guard && holds) {
+                continue;
+            }
+            if let Some(register) = is_unknown(reader.rest.trim()) {
+                changes.unknown.insert(register.identifier);
+                continue;
             }
             let word = reader.word();
             if let Some(bits) = word.strip_prefix("store") {
@@ -270,15 +320,24 @@ impl Shown<'_> {
     }
 }
 
-/// The ends that the text gives can be encoded, and nothing outside of them.
-fn check_numbers(operand: &ResolvedOperand, text: &str) {
-    let Some((_, range)) = text.split_once(": from ") else {
+/// The ends that the text gives can be encoded, and nothing directly outside of them.
+fn check_numbers(checker: &mut Checker, form: usize, index: usize, text: &str) {
+    let resolved = &checker.model.syntax.forms[form];
+    let numbers = text.split_once(": ").map_or("", |(_, numbers)| numbers);
+    if !numbers.starts_with("from ") && !numbers.starts_with("only ") {
         return;
+    }
+    // Without these words, the text names exactly what some encoding of the form has.
+    let is_exact = !numbers.contains(", except ") && !numbers.contains(", but not all");
+    let mut is_allowed = |value: i64| {
+        let has_encoding = |checker: &mut Checker| {
+            let mut operands = checker.operands(form);
+            operands[index] = value;
+            resolved.encode(&operands).is_ok()
+        };
+        resolved.operands[index].encode(value).is_ok()
+            && (!is_exact || (0..200).any(|_| has_encoding(checker)))
     };
-    let range = range.split(',').next().unwrap();
-    let (range, step) = range.split_once(" in steps of ").unwrap_or((range, "1"));
-    let step: i64 = step.parse().unwrap();
-    let ends = range.split_once(" to ").unwrap();
     let read = |text: &str| {
         let (sign, digits) = text
             .strip_prefix('-')
@@ -288,17 +347,52 @@ fn check_numbers(operand: &ResolvedOperand, text: &str) {
             .map(|hex| i64::from_str_radix(hex, 16));
         sign * hex.unwrap_or_else(|| digits.parse()).unwrap()
     };
-    let (low, high) = (read(ends.0), read(ends.1));
-    for (value, is_allowed) in [
-        (low, true),
-        (low + step, true),
-        (high, true),
-        (low - step, false),
-        (high + step, false),
-        (low + 1, step == 1),
-    ] {
-        assert_eq!(operand.encode(value).is_ok(), is_allowed, "{text}: {value}");
+    for range in numbers.split(',').next().unwrap().split(" or ") {
+        let (range, step) = range.split_once(" in steps of ").unwrap_or((range, "1"));
+        let step: i64 = step.parse().unwrap();
+        let range = range
+            .trim_start_matches("from ")
+            .trim_start_matches("only ");
+        let (low, high) = range.split_once(" to ").unwrap_or((range, range));
+        let (low, high) = (read(low), read(high));
+        let mut tried = vec![
+            (low, true),
+            (high, true),
+            (low - step, false),
+            (high + step, false),
+        ];
+        if low < high {
+            tried.extend([(low + step, true), (low + 1, step == 1)]);
+        }
+        for (value, expected) in tried {
+            assert_eq!(is_allowed(value), expected, "{text}: {value}");
+        }
     }
+}
+
+/// The text has exactly the names that some encoding of the form has, with their numbers.
+fn check_names(checker: &mut Checker, form: usize, index: usize, text: &str) {
+    let resolved = &checker.model.syntax.forms[form];
+    let OperandKind::Names(names) = &resolved.operands[index].operand.kind else {
+        return;
+    };
+    let mut is_allowed = |value: i64| {
+        (0..200).any(|_| {
+            let mut operands = checker.operands(form);
+            operands[index] = value;
+            resolved.encode(&operands).is_ok()
+        })
+    };
+    let names = names
+        .iter()
+        .map(|(value, name)| (name.clone(), i64::from(*value)));
+    let mut expected: Vec<_> = names.filter(|(_, value)| is_allowed(*value)).collect();
+    let shown = shown_names(text).into_iter();
+    let shown = shown.map(|(name, value)| (name.trim_matches('"').to_owned(), value));
+    let mut shown: Vec<_> = shown.collect();
+    expected.sort();
+    shown.sort();
+    assert_eq!(shown, expected, "{text}");
 }
 
 const RUNS: usize = 300;
@@ -308,15 +402,14 @@ fn check(machine: &Machine, abi: &Abi) -> BTreeMap<String, Vec<String>> {
     let model = TargetModel::derive(machine, abi).unwrap();
     let mut checker = Checker::new(&model);
     let mut missing = BTreeMap::new();
-    for form in 0..model.syntax.forms.len() {
+    for (form, meaning) in meanings(&model).into_iter().enumerate() {
         let name = &model.syntax.forms[form].form.name;
-        let meaning = meaning(&model, form).unwrap_or_else(|error| panic!("{name}: {error}"));
-        for (resolved, text) in model.syntax.forms[form]
-            .operands
-            .iter()
-            .zip(&meaning.operands)
-        {
-            check_numbers(resolved, text);
+        let meaning = meaning.unwrap_or_else(|error| panic!("{name}: {error}"));
+        for (index, text) in meaning.operands.iter().enumerate() {
+            check_numbers(&mut checker, form, index, text);
+            if index < model.syntax.forms[form].operands.len() {
+                check_names(&mut checker, form, index, text);
+            }
         }
         let cannot_show =
             |line: &&String| line.starts_with("the new value") || line.starts_with("a store: ");
@@ -351,11 +444,16 @@ fn check(machine: &Machine, abi: &Abi) -> BTreeMap<String, Vec<String>> {
                     .iter()
                     .any(|(r, _)| r.identifier == number)
             };
+            let left = state.take_left().into_iter();
+            let left: BTreeSet<_> = left.map(|(register, _)| register.value as u8).collect();
             let registers = writes.registers().iter();
             let registers =
                 registers.map(|(number, value)| (number.value as u8, value.value as u32));
             let mut expected = Changes {
-                registers: registers.filter(|(number, _)| !constant(*number)).collect(),
+                registers: registers
+                    .filter(|(number, _)| !constant(*number) && !left.contains(number))
+                    .collect(),
+                unknown: left,
                 memory: writes
                     .memory()
                     .iter()
@@ -367,7 +465,7 @@ fn check(machine: &Machine, abi: &Abi) -> BTreeMap<String, Vec<String>> {
                 form,
                 operands: &operands,
             };
-            let mut given = shown.run(&meaning.effects, &state);
+            let mut given = shown.run(&meaning, &state);
             given.registers.retain(|number, _| !constant(*number));
             // Only what the text calls missing may be missing, and the rest is right.
             let is_missing = |target: &str| gaps.iter().any(|gap| gap.starts_with(target));
@@ -391,8 +489,8 @@ fn check(machine: &Machine, abi: &Abi) -> BTreeMap<String, Vec<String>> {
             }
             assert_eq!(
                 given, expected,
-                "{} {name} {operands:?}: {:#?}",
-                machine.name, meaning.effects
+                "{} {name} {operands:?}: {:#?} {:#?}",
+                machine.name, meaning.effects, meaning.conditions
             );
             compared += 1;
         }
@@ -429,6 +527,119 @@ fn shows_what_real_instructions_do() {
     assert_eq!(missing.len(), 16);
 }
 
+/// `check` shows that these texts are right.
+#[test]
+fn shows_values_that_nobody_knows() {
+    let effects = |(machine, abi): (Machine, Abi), name: &str| {
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let meaning = meaning(&model, common::form_index(&model, name)).unwrap();
+        assert!(meaning.missing.is_empty(), "{:?}", meaning.missing);
+        meaning.effects
+    };
+    let toys::Target { machine, abi } = toys::leaves_unknown();
+    assert_eq!(
+        effects((machine, abi), "LEAVE"),
+        [
+            "if c: (if zext($ra, 32) < zext($rb, 32): z = $ra == 0, otherwise z is unknown)",
+            "c is unknown",
+            "if $ra == 0: r5 = $rb + 1, otherwise r5 is unknown",
+        ]
+    );
+    let lanai = || (isa_lanai::machine(), isa_lanai::abi::abi());
+    let and = effects(lanai(), "ANDS_R_COND");
+    let unknown = |flag: &str| {
+        let end = format!(", otherwise {flag} is unknown");
+        and.iter().any(|effect| effect.ends_with(&end))
+    };
+    assert_eq!(
+        ["sr_z", "sr_n", "sr_v", "sr_c"].map(unknown),
+        [true, true, true, false],
+        "{and:#?}"
+    );
+}
+
+/// A list of a few numbers or ranges, and not only that some are missing (Q415).
+#[test]
+fn shows_the_numbers_of_an_operand() {
+    let operands = |machine: Machine, abi: Abi, name: &str| {
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let mut forms = model.syntax.forms.iter();
+        let form = forms.position(|form| form.form.name == name).unwrap();
+        meaning(&model, form).unwrap().operands
+    };
+    let nop = operands(isa_or1k::machine(), isa_or1k::abi::abi(), "NOP");
+    assert_eq!(nop, ["imm: only 0"]);
+    let shift = operands(isa_lanai::machine(), isa_lanai::abi::abi(), "SH_RI");
+    let range = "imm: from -31 to 31";
+    assert!(
+        shift.iter().any(|text| text.starts_with(range)),
+        "{shift:?}"
+    );
+}
+
+/// The conditions of an ISA are long, so the effects only name them (Q566). The comparisons above
+/// read both.
+#[test]
+fn names_long_conditions() {
+    for (machine, abi, count) in [
+        (isa_arm::machine(), isa_arm::abi::aapcs32(), 450),
+        (isa_lanai::machine(), isa_lanai::abi::abi(), 18),
+        (isa_riscv::machine(), isa_riscv::abi::ilp32(), 0),
+    ] {
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let all = meanings(&model).into_iter().map(Result::unwrap);
+        let all: Vec<_> = all.filter(|one| !one.conditions.is_empty()).collect();
+        assert_eq!(all.len(), count, "{}", machine.name);
+        for one in &all {
+            assert_eq!(one.conditions, all[0].conditions);
+            assert!(one.conditions["cond"].starts_with("select("));
+            let mut effects = one.effects.iter();
+            assert!(effects.any(|effect| effect.starts_with("if cond")));
+            assert!(
+                !one.effects
+                    .iter()
+                    .any(|effect| effect.starts_with("if select"))
+            );
+        }
+    }
+}
+
+/// With the opposite of each long condition.
+fn opposite(guard: &Expr) -> Expr {
+    match guard {
+        Expr::And(a, b) => and_expr(opposite(a), opposite(b)),
+        Expr::Select { .. } => not_expr(guard.clone()),
+        other => other.clone(),
+    }
+}
+
+/// A name never stands for two conditions on the same ISA.
+#[test]
+fn writes_another_condition_in_full() {
+    let (mut machine, abi) = (isa_lanai::machine(), isa_lanai::abi::abi());
+    // The last instruction with a long condition gets the opposite one.
+    let has_it = {
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let mut all = meanings(&model).into_iter().map(Result::unwrap);
+        let last = all.rposition(|one| !one.conditions.is_empty()).unwrap();
+        model.syntax.forms[last].instruction.name.clone()
+    };
+    let mut instructions = machine.isa.instructions.iter_mut();
+    let changed = instructions.find(|one| one.name == has_it).unwrap();
+    for effect in &mut changed.effects {
+        let (Effect::WriteRegister { guard, .. } | Effect::WriteMemory { guard, .. }) = effect;
+        *guard = opposite(guard);
+    }
+    let missing = check(&machine, &abi);
+    assert!(missing.is_empty(), "{missing:?}");
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let all: Vec<_> = meanings(&model).into_iter().map(Result::unwrap).collect();
+    let in_full = |one: &&Meaning| one.effects.iter().any(|e| e.starts_with("if select("));
+    let others: Vec<_> = all.iter().filter(in_full).collect();
+    assert!(!others.is_empty() && others.iter().all(|one| one.conditions.is_empty()));
+    assert!(all.iter().any(|one| !one.conditions.is_empty()));
+}
+
 #[test]
 fn finds_the_operations() {
     let (machine, abi) = (isa_or1k::machine(), isa_or1k::abi::abi());
@@ -451,7 +662,7 @@ fn finds_the_operations() {
 #[test]
 fn shows_what_toy_instructions_do() {
     let mut targets = toy_isas::all();
-    let others = [toys::stack16(), toys::slots2()];
+    let others = [toys::stack16(), toys::slots2(), toys::leaves_unknown()];
     targets.extend(others.map(|target| (target.machine, target.abi)));
     let missing = check_all(targets);
     assert_eq!(missing, Vec::<String>::new());

@@ -36,7 +36,7 @@ use model::{
     TargetModel, Write,
     conditions::{any, both, choose, either, negate},
     places::{is_multiple, number, offset, same_number},
-    sequence::{Semantics, Sequence},
+    sequence::{Semantics, Sequence, Verdict},
 };
 use rules::{
     Node, Operand, Place, PoolValue, RESULT, Rule, Step,
@@ -53,7 +53,8 @@ use rules::{
 use crate::{
     method::Budget,
     question::{
-        Calculate, Failure, Guarded, Question, Search, chosen_register, implies, same_accesses,
+        Calculate, Calculated, Failure, Guarded, Question, Search, chosen_register, implies, open,
+        same_accesses,
     },
     rewrite::stores,
     steps::Help,
@@ -262,6 +263,18 @@ struct Run<'r> {
     /// Each value of an instruction right after it, if a step of the proof can name it.
     written: HashMap<String, Expr>,
     instructions: Vec<Instruction>,
+    /// What must be true for every address of a symbol.
+    linked: Vec<Linked>,
+}
+
+/// An operand that gets a part of the address of a symbol.
+struct Linked {
+    symbol: String,
+    /// The index of the instruction, and its address.
+    instruction: usize,
+    own: Expr,
+    /// Whether the linker accepts the address.
+    fits: Expr,
 }
 
 impl<'r> Run<'r> {
@@ -288,6 +301,7 @@ impl<'r> Run<'r> {
             held: vec![],
             written: HashMap::new(),
             instructions: vec![],
+            linked: vec![],
         })
     }
 
@@ -318,12 +332,23 @@ impl<'r> Run<'r> {
 
     fn prove(mut self, budget: &Budget) -> Result<(), Failure> {
         let pattern = self.start()?;
+        for linked in &self.linked {
+            self.fits_always(linked, budget)?;
+        }
         let mut after = self.execute()?;
         self.question
             .read_steps(Some((&mut after, &self.written)))?;
         if self.about == About::StackPointer {
             let is_safe = is_safe(self.question.model, &self.stack_pointer);
-            return self.show(after, vec![is_safe], &pattern.has_result, budget);
+            // This is not about what the pattern calculates, so steps in between say nothing.
+            let calculated = Calculated::default();
+            return self.show(
+                after,
+                vec![is_safe],
+                calculated,
+                &pattern.has_result,
+                budget,
+            );
         }
         let mut parts = self.writes(&mut after);
         if self.is_about_sp {
@@ -334,21 +359,61 @@ impl<'r> Run<'r> {
         }
         let stores = stores(&pattern);
         parts.extend(self.accesses(&mut after, &pattern.loads, &stores));
-        parts.push(match pattern.meaning {
+        let defined = &pattern.has_result;
+        let mut calculated = match pattern.meaning {
             Meaning::Value(value) => {
                 let result = self.result(&mut after)?;
-                implies(&pattern.has_result, equal(result, value))
+                let same = |value| Ok(implies(defined, equal(result.clone(), value)));
+                self.question.calculated(&value, defined, false, same)?
             }
             Meaning::Store { address, value } => {
                 // `accesses` shows that this is the only store.
                 let bytes = value.expr_width().expect("a store has a width") / 8;
                 let stored = after.memory(&address, bytes)?;
-                implies(&pattern.has_result, equal(stored, value))
+                let same = |value| Ok(implies(defined, equal(stored.clone(), value)));
+                self.question.calculated(&value, defined, false, same)?
             }
-            Meaning::Branch(condition) => self.jumps(&mut after, condition)?,
-        });
-        parts.push(self.keeps_memory(&mut after, &stores)?);
-        self.show(after, parts, &pattern.has_result, budget)
+            Meaning::Branch(condition) => {
+                let same = |condition| self.jumps(&mut after, condition);
+                self.question
+                    .calculated(&condition, &bool_const(true), true, same)?
+            }
+        };
+        calculated
+            .later
+            .push(self.keeps_memory(&mut after, &stores)?);
+        self.show(after, parts, calculated, defined, budget)
+    }
+
+    /// Shows that the linker accepts every address of a symbol, before anything assumes it.
+    /// The program chooses the symbol, so a rule that only works for low addresses would
+    /// make programs that do not link.
+    fn fits_always(&self, linked: &Linked, budget: &Budget) -> Result<(), Failure> {
+        let Linked {
+            symbol,
+            instruction,
+            own,
+            fits,
+        } = linked;
+        let place = format!("of `@{symbol}` in instruction {}", instruction + 1);
+        match self.question.always(own, fits, budget)? {
+            Verdict::Proved => Ok(()),
+            Verdict::Refuted(example) => {
+                let address = self.question.address_in(symbol, &example)?;
+                Err(Failure::Wrong(format!(
+                    "the linker does not accept every address {place}, for example \
+                     {address:#x}. A rule for the address of a symbol has to work for every \
+                     32-bit address"
+                )))
+            }
+            Verdict::Unknown { reason, .. } => {
+                let place = format!(" (whether the linker accepts every address {place})");
+                Err(Failure::Unknown(open(reason, budget.limit, &place)))
+            }
+            verdict @ (Verdict::Contradiction | Verdict::Broken { .. }) => Err(Failure::Error(
+                format!("the prover has a mistake: an address alone has {verdict:?}"),
+            )),
+        }
     }
 
     fn code(&self) -> Code<'_> {
@@ -366,13 +431,13 @@ impl<'r> Run<'r> {
         &self,
         after: Sequence,
         parts: Vec<Expr>,
+        calculated: Calculated,
         has_result: &Expr,
         budget: &Budget,
     ) -> Result<(), Failure> {
+        let case = |calculate: Calculate| self.code().case(&self.question, calculate);
         self.question
-            .show(Some(after), parts, has_result, budget, |calculate| {
-                self.code().case(&self.question, calculate)
-            })
+            .show(Some(after), parts, calculated, has_result, budget, case)
     }
 
     /// The unknown number of a register that can be each of the candidates.
@@ -645,7 +710,16 @@ impl<'r> Run<'r> {
                         "relocations with the same operator that do different things".into(),
                     ));
                 }
-                // The linker reports an error otherwise.
+                // For a label, the linker reports an error otherwise. For the address of a
+                // symbol, `fits_always` shows it first.
+                if self.question.is_value(symbol) {
+                    self.linked.push(Linked {
+                        symbol: symbol.clone(),
+                        instruction: self.instructions.len(),
+                        own: own.clone(),
+                        fits: relocated.fits.clone(),
+                    });
+                }
                 self.question.assume(relocated.fits);
                 Some(relocated.bits)
             }

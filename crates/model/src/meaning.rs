@@ -4,13 +4,13 @@
 //! Nothing depends on this text, except people and LLMs that read it. It must still be
 //! exact, so every part that the notation cannot express is listed as missing.
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fmt::{self, Display, Formatter},
 };
 
 use isa_spec::{
     evaluator::evaluate,
-    instruction_semantics::{Effect, Expr, constant},
+    instruction_semantics::{Effect, Expr, RegisterValue, constant},
     isa_specification::ArchitecturalRegister,
     semantic_matching::{BitWord, MachineState, bit_mask},
     syntax::{NEGATIVE_ZERO, OperandKind, ResolvedOperand},
@@ -18,7 +18,7 @@ use isa_spec::{
 
 use crate::{
     TargetModel,
-    context::{Context, constant_value, negate, number, visit},
+    context::{Context, constant_value, is_bool, negate, number, visit},
     form::{Resolved, is_allowed, resolve},
     pool_address,
 };
@@ -35,7 +35,10 @@ A shift by 64 or more gives 0, or -1 for `>>` of a negative number. `select(c, a
 `divu(a, 0)` is -1 and `remu(a, 0)` is `a`. `is($rd, r1)` is 1 if both are the same register, \
 whatever its value is. A write to a register that never changes does nothing. On the right, `pc` is the address of the \
 instruction. On the left, it is the one of the next instruction. \
+An effect that begins with `if c:` happens only if `c` is not 0. Otherwise, its register keeps \
+its value, or nothing is stored, unless the effect says what happens otherwise. \
 Some operands have names, such as `eq (0)`: a rule writes `eq`, and the effects use 0. \
+`\"by N\" for N = 1..3 (4*N)` stands for `\"by 1\" (4)`, `\"by 2\" (8)` and `\"by 3\" (12)`. \
 Instead of a number, some operands can be an address, which the linker fills in: `@s` is the \
 symbol or label `@s` of the pattern, `reloc(\"%hi\", @s)` the part of it that this relocation \
 stores, and `pool(c)` or `pool(@s)` a word near the code with this value.";
@@ -46,6 +49,9 @@ pub struct Meaning {
     pub operands: Vec<String>,
     /// Everything happens at the same time.
     pub effects: Vec<String>,
+    /// Long conditions that the effects only name: after `if`, the name of this operand alone
+    /// stands for the condition, and not for the number of the operand.
+    pub conditions: BTreeMap<String, String>,
     /// What the effects do not say.
     pub missing: Vec<String>,
     /// What it calculates, in the words of the effects, such as `+` or `load8`, and
@@ -60,10 +66,33 @@ pub struct Action {
     /// It happens only if none of these is 0.
     pub conditions: Vec<Node>,
     pub target: Target,
-    /// The lowest bits are right: as many as the target has.
-    pub value: Node,
+    pub value: Value,
     /// The width of `value`.
     width: u16,
+}
+
+/// What the target holds afterwards. A type of its own, so that nobody takes a value that
+/// can be unknown for a known one. Only the lowest bits of a node are right: as many as the
+/// target has.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Value {
+    Known(Node),
+    /// `value` if `condition` is not 0, and otherwise something that nobody knows.
+    KnownIf {
+        condition: Node,
+        value: Node,
+    },
+    Unknown,
+}
+
+impl Value {
+    /// The value, if it is known in every case.
+    pub fn known(&self) -> Option<&Node> {
+        match self {
+            Self::Known(value) => Some(value),
+            Self::KnownIf { .. } | Self::Unknown => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -114,6 +143,26 @@ pub fn actions(
 
 /// What a form does, for all operands.
 pub fn meaning(model: &TargetModel, form: usize) -> Result<Meaning, String> {
+    meaning_with(model, form, &mut BTreeMap::new())
+}
+
+/// What each form does. In all of them, a name in [`Meaning::conditions`] stands for the same
+/// condition.
+pub fn meanings(model: &TargetModel) -> Vec<Result<Meaning, String>> {
+    let mut known = BTreeMap::new();
+    let forms = 0..model.syntax.forms.len();
+    forms
+        .map(|form| meaning_with(model, form, &mut known))
+        .collect()
+}
+
+/// `known` has the conditions of other forms. One with the same name that differs is written in
+/// full.
+fn meaning_with(
+    model: &TargetModel,
+    form: usize,
+    known: &mut BTreeMap<String, String>,
+) -> Result<Meaning, String> {
     let context = Context::new(model.machine, model.abi, model.question_limit);
     let syntax = &model.syntax.forms[form];
     let any = vec![None; syntax.operands.len()];
@@ -131,8 +180,19 @@ pub fn meaning(model: &TargetModel, form: usize) -> Result<Meaning, String> {
         ..Meaning::default()
     };
     let mut for_flags = BTreeSet::new();
-    for effect in &effects {
-        match writer.effect(effect) {
+    let actions: Vec<_> = effects.iter().map(|effect| writer.action(effect)).collect();
+    let named = writer.named_conditions(actions.iter().flatten());
+    let named = named.into_iter().filter(|(name, condition)| {
+        let text = condition.to_string();
+        *known.entry(name.clone()).or_insert_with(|| text.clone()) == text
+    });
+    let named: Vec<_> = named.collect();
+    let texts = named
+        .iter()
+        .map(|(name, node)| (name.clone(), node.to_string()));
+    meaning.conditions = texts.collect();
+    for (effect, action) in effects.iter().zip(actions) {
+        match action.and_then(|action| shows(action, &named)) {
             Ok(Shows {
                 text,
                 operations,
@@ -233,6 +293,16 @@ impl Node {
 }
 
 impl Node {
+    fn has(&self, is_it: &dyn Fn(&Node) -> bool) -> bool {
+        is_it(self)
+            || match self {
+                Self::Literal(_) | Self::Name(_) => false,
+                Self::Not(a) | Self::Negate(a) => a.has(is_it),
+                Self::Binary(_, a, b) => a.has(is_it) || b.has(is_it),
+                Self::Call(_, arguments) => arguments.iter().any(|a| a.has(is_it)),
+            }
+    }
+
     fn operations(&self, found: &mut BTreeSet<&'static str>) {
         match self {
             Self::Literal(_) | Self::Name(_) => {}
@@ -385,6 +455,77 @@ struct Shows {
     is_flag: bool,
 }
 
+/// `named` has the conditions that a name of an operand stands for.
+fn shows(action: Action, named: &[(String, Node)]) -> Result<Shows, Missing> {
+    let Action {
+        conditions,
+        target,
+        value,
+        width,
+    } = action;
+    let name_of = |part: &Node| {
+        let named = named.iter().find(|(_, condition)| condition == part);
+        named.map(|(name, _)| name.clone())
+    };
+    let conditions = conditions.iter().map(|part| match name_of(part) {
+        Some(name) => name,
+        // `&&` binds tighter only than `||`.
+        None if matches!(part, Node::Binary("||", ..)) => format!("({part})"),
+        None => part.to_string(),
+    });
+    let mut condition = conditions.collect::<Vec<_>>().join(" && ");
+    if !condition.is_empty() {
+        condition = format!("if {condition}: ");
+    }
+    let mut operations = BTreeSet::new();
+    if target == Target::Register("pc".into()) {
+        operations.insert("jump");
+    } else {
+        match &value {
+            Value::Known(value) => value.operations(&mut operations),
+            Value::KnownIf { condition, value } => {
+                condition.operations(&mut operations);
+                value.operations(&mut operations);
+            }
+            Value::Unknown => {}
+        }
+    }
+    let is_flag = matches!(target, Target::Register(_)) && width == 1;
+    let action = match target {
+        Target::Register(name) => match value {
+            Value::Known(value) => format!("{name} = {value}"),
+            Value::KnownIf {
+                condition: is_known,
+                value,
+            } => {
+                let is_known = name_of(&is_known).unwrap_or_else(|| is_known.to_string());
+                let text = format!("if {is_known}: {name} = {value}, otherwise {name} is unknown");
+                // So nobody mixes up the two conditions.
+                match condition.is_empty() {
+                    true => text,
+                    false => format!("({text})"),
+                }
+            }
+            Value::Unknown => format!("{name} is unknown"),
+        },
+        Target::Memory { address, bits } => {
+            let store = match bits {
+                8 => "store8",
+                16 => "store16",
+                _ => "store32",
+            };
+            operations.insert(store);
+            let value = value.known().ok_or("it stores an unknown value")?;
+            format!("{store}({address}, {value})")
+        }
+    };
+    Ok(Shows {
+        text: format!("{condition}{action}"),
+        operations,
+        is_flag,
+    })
+}
+
 struct Writer<'a> {
     model: &'a TargetModel<'a>,
     context: &'a Context<'a>,
@@ -416,10 +557,12 @@ impl Writer<'_> {
                         let names = names
                             .iter()
                             .filter(|(value, _)| is_allowed((*value).into()));
-                        let names =
-                            names.map(|(value, name)| format!("{} ({value})", written(name)));
-                        let names: Vec<_> = names.collect();
-                        format!("{}: one of {}", operand.name, names.join(", "))
+                        let names = names.map(|(value, name)| (i64::from(*value), name.as_str()));
+                        format!(
+                            "{}: one of {}",
+                            operand.name,
+                            named_numbers(names.collect())
+                        )
                     }
                     _ => format!(
                         "{}: {}",
@@ -474,12 +617,28 @@ impl Writer<'_> {
             }
         }
         let known = &known[..];
-        let (target, value) = match effect {
+        let (target, value, width) = match effect {
             Effect::WriteRegister {
                 register, value, ..
             } => {
-                let shown = self.show(value, known)?;
-                (Target::Register(self.register(register)?), shown)
+                let target = Target::Register(self.register(register)?);
+                let width = value.width().ok_or("a value without a width")?;
+                let value = match value {
+                    RegisterValue::Known(value) => Value::Known(self.show(value, known)?.node),
+                    RegisterValue::KnownIf { condition, .. } if is_bool(condition, false) => {
+                        Value::Unknown
+                    }
+                    RegisterValue::KnownIf { condition, value } => {
+                        // The value means something only then.
+                        let mut known = known.to_vec();
+                        split(condition, &mut known);
+                        Value::KnownIf {
+                            condition: self.show(condition, &[])?.as_unsigned()?,
+                            value: self.show(value, &known)?.node,
+                        }
+                    }
+                };
+                (target, value, width)
             }
             Effect::WriteMemory {
                 address,
@@ -490,57 +649,53 @@ impl Writer<'_> {
                 let address = self.show(address, known)?.node;
                 let shown = self.show(value, known)?;
                 let bits = access(*width)?;
-                (Target::Memory { address, bits }, shown)
+                let target = Target::Memory { address, bits };
+                (target, Value::Known(shown.node), shown.width)
             }
         };
         Ok(Action {
             conditions,
             target,
-            value: value.node,
-            width: value.width,
+            value,
+            width,
         })
     }
 
-    fn effect(&self, effect: &Effect) -> Result<Shows, Missing> {
-        let Action {
-            conditions,
-            target,
-            value,
-            width,
-        } = self.action(effect)?;
-        let conditions = conditions.iter().map(|part| match part {
-            // `&&` binds tighter only than `||`.
-            Node::Binary("||", ..) => format!("({part})"),
-            _ => part.to_string(),
+    /// The conditions that depend on an operand with names, such as `eq`, in a long calculation
+    /// that lists its cases, each with the name of this operand. No other condition of the form
+    /// uses the operand, so its name alone says everything.
+    fn named_conditions<'n>(
+        &self,
+        actions: impl Iterator<Item = &'n Action>,
+    ) -> Vec<(String, Node)> {
+        // Also those under which a value is known: they follow an `if` too.
+        let conditions = actions.flat_map(|action| {
+            let is_known = match &action.value {
+                Value::KnownIf { condition, .. } => Some(condition),
+                Value::Known(_) | Value::Unknown => None,
+            };
+            action.conditions.iter().chain(is_known)
         });
-        let mut condition = conditions.collect::<Vec<_>>().join(" && ");
-        if !condition.is_empty() {
-            condition = format!("if {condition}: ");
-        }
-        let mut operations = BTreeSet::new();
-        if target == Target::Register("pc".into()) {
-            operations.insert("jump");
-        } else {
-            value.operations(&mut operations);
-        }
-        let is_flag = matches!(target, Target::Register(_)) && width == 1;
-        let action = match target {
-            Target::Register(name) => format!("{name} = {value}"),
-            Target::Memory { address, bits } => {
-                let store = match bits {
-                    8 => "store8",
-                    16 => "store16",
-                    _ => "store32",
-                };
-                operations.insert(store);
-                format!("{store}({address}, {value})")
+        let all: Vec<_> = conditions.collect();
+        let mut named: Vec<(String, Node)> = vec![];
+        for resolved in self.operands {
+            let operand = &resolved.operand;
+            let name = Node::Name(operand.name.clone());
+            let mut uses = all.iter().filter(|part| part.has(&|node| *node == name));
+            let Some(first) = uses.next() else {
+                continue;
+            };
+            let is_long = first.has(&|node| matches!(node, Node::Call("select", _)));
+            let is_new = named.iter().all(|(_, known)| known != *first);
+            if matches!(operand.kind, OperandKind::Names(_))
+                && is_long
+                && is_new
+                && uses.all(|other| other == first)
+            {
+                named.push((operand.name.clone(), (*first).clone()));
             }
-        };
-        Ok(Shows {
-            text: format!("{condition}{action}"),
-            operations,
-            is_flag,
-        })
+        }
+        named
     }
 
     /// Whether `condition` only says that a register is not one that never changes. A
@@ -1181,6 +1336,60 @@ fn written(name: &str) -> String {
     }
 }
 
+/// Names with their numbers. At least three names that only differ in a number, and whose own
+/// numbers have a formula, are one range.
+fn named_numbers(mut left: Vec<(i64, &str)>) -> String {
+    const FEWEST: i64 = 3;
+    let mut texts = vec![];
+    while let Some(&(value, name)) = left.first() {
+        let ranges = numbered(name).and_then(|(before, first, after)| {
+            let value_of = |number: i64| {
+                let wanted = format!("{before}{number}{after}");
+                let found = left.iter().find(|(_, name)| *name == wanted);
+                found.map(|(value, _)| *value)
+            };
+            let step = value_of(first + 1)? - value;
+            let fits = |number: &i64| value_of(*number) == Some(value + step * (number - first));
+            let last = (first + 1..).take_while(fits).last()?;
+            (last - first + 1 >= FEWEST).then_some((before, first..=last, after, step))
+        });
+        let Some((before, numbers, after, step)) = ranges else {
+            texts.push(format!("{} ({value})", written(name)));
+            left.remove(0);
+            continue;
+        };
+        let (first, last) = (*numbers.start(), *numbers.end());
+        let product = match step {
+            1 => "N".into(),
+            _ => format!("{step}*N"),
+        };
+        let formula = match value - step * first {
+            0 => product,
+            more @ 1.. => format!("{product} + {more}"),
+            less => format!("{product} - {}", -less),
+        };
+        texts.push(format!(
+            "\"{before}N{after}\" for N = {first}..{last} ({formula})"
+        ));
+        let names: Vec<_> = numbers.map(|n| format!("{before}{n}{after}")).collect();
+        left.retain(|(_, name)| !names.iter().any(|known| known == name));
+    }
+    texts.join(", ")
+}
+
+/// The last number in a name, and what is around it. None if `N` could not stand for it.
+fn numbered(name: &str) -> Option<(&str, i64, &str)> {
+    let end = name.rfind(|c: char| c.is_ascii_digit())? + 1;
+    let digits = name[..end]
+        .trim_end_matches(|c: char| c.is_ascii_digit())
+        .len();
+    let (before, number, after) = (&name[..digits], &name[digits..end], &name[end..]);
+    let value: i64 = number.parse().ok()?;
+    // Not `01`, which the formula would write as `1`.
+    let is_plain = value.to_string() == number && !name.contains('N');
+    is_plain.then_some((before, value, after))
+}
+
 /// So many numbers that an operand cannot be are listed.
 const FEW: usize = 4;
 
@@ -1229,7 +1438,43 @@ fn numbers(resolved: &ResolvedOperand, is_allowed: impl Fn(u64) -> bool) -> Stri
                 refused.collect::<Vec<_>>().join(" and ")
             )
         }
-        _ => format!("{range}, but not all of them"),
+        _ => runs(resolved, is_allowed)
+            .filter(|_| operand.low_zeros == 0)
+            .unwrap_or_else(|| format!("{range}, but not all of them")),
+    }
+}
+
+/// The allowed numbers as ranges without gaps, if there are at most [`FEW`] of them.
+fn runs(resolved: &ResolvedOperand, is_allowed: impl Fn(u64) -> bool) -> Option<String> {
+    let bits = resolved.bits.len();
+    // `numbers` looks at no more than these.
+    if bits > 16 {
+        return None;
+    }
+    let allowed = (0..1u64 << bits).filter(|raw| is_allowed(*raw));
+    let allowed = allowed.filter_map(|raw| resolved.decode(raw).ok());
+    // This one means 0, too.
+    let allowed: BTreeSet<_> = allowed.filter(|value| *value != NEGATIVE_ZERO).collect();
+    ranges(&allowed)
+}
+
+fn ranges(numbers: &BTreeSet<i64>) -> Option<String> {
+    let mut runs: Vec<(i64, i64)> = vec![];
+    for value in numbers {
+        match runs.last_mut() {
+            Some((_, high)) if *high + 1 == *value => *high = *value,
+            _ => runs.push((*value, *value)),
+        }
+    }
+    let shown = |(low, high): &(i64, i64)| match low == high {
+        true => Node::Literal(*low).to_string(),
+        false => format!("from {} to {}", Node::Literal(*low), Node::Literal(*high)),
+    };
+    match &runs[..] {
+        [] => None,
+        [(low, high)] if low == high => Some(format!("only {}", Node::Literal(*low))),
+        _ if runs.len() > FEW => None,
+        _ => Some(runs.iter().map(shown).collect::<Vec<_>>().join(" or ")),
     }
 }
 
@@ -1245,4 +1490,51 @@ fn extracted(value: Shown, high: u16, low: u16) -> Shown {
     let (is_unsigned, is_signed) = (is_top && value.is_unsigned, is_top && value.is_signed);
     let node = binary(">>", value.node, Node::Literal(low.into()));
     Shown::new(node, high - low + 1, is_unsigned, is_signed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::named_numbers;
+
+    #[test]
+    fn shows_names_as_ranges_only_if_their_numbers_have_a_formula() {
+        let named = |names: &[(i64, &str)]| named_numbers(names.to_vec());
+        let all: &[(&[(i64, &str)], &str)] = &[
+            (
+                &[(8, "by 2"), (4, "by 1"), (12, "by 3"), (16, "by 4")],
+                "\"by N\" for N = 2..4 (4*N), \"by 1\" (4)",
+            ),
+            // Two kinds in turns, one of them downwards, and a name in between.
+            (
+                &[
+                    (0, "a1b"),
+                    (31, "r1"),
+                    (9, "eq"),
+                    (1, "a2b"),
+                    (30, "r2"),
+                    (2, "a3b"),
+                    (29, "r3"),
+                ],
+                "\"aNb\" for N = 1..3 (N - 1), \"rN\" for N = 1..3 (-1*N + 32), eq (9)",
+            ),
+            // Two are no range, and neither are numbers without a formula.
+            (&[(1, "x1"), (2, "x2")], "\"x1\" (1), \"x2\" (2)"),
+            (
+                &[(1, "x1"), (2, "x2"), (4, "x3")],
+                "\"x1\" (1), \"x2\" (2), \"x3\" (4)",
+            ),
+            // The `N` would have two meanings, and `01` is not the number 1.
+            (
+                &[(1, "N1"), (2, "N2"), (3, "N3")],
+                "\"N1\" (1), \"N2\" (2), \"N3\" (3)",
+            ),
+            (
+                &[(1, "x01"), (2, "x02"), (3, "x03")],
+                "\"x01\" (1), \"x02\" (2), \"x03\" (3)",
+            ),
+        ];
+        for (names, expected) in all {
+            assert_eq!(named(names), *expected);
+        }
+    }
 }

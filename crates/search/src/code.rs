@@ -18,6 +18,7 @@ use model::{
     places::selector,
     sequence::{RequirementKind, Semantics},
 };
+use rand::{RngExt, SeedableRng, rngs::StdRng};
 
 /// How many inputs run at once.
 pub const LANES: usize = 32;
@@ -97,6 +98,8 @@ pub struct Code {
     /// the operand.
     fields: Vec<(usize, Slot)>,
     registers: Vec<(ArchitecturalRegister, Slot)>,
+    /// Each value that the ISA does not say, with its bits.
+    unknown: Vec<(Slot, u32)>,
     /// Each write to a register, with its condition and value.
     writes: Vec<(ArchitecturalRegister, Slot, Slot)>,
     /// Each write to memory, with its condition, address, value and bytes.
@@ -277,6 +280,8 @@ impl Code {
         let writes = sequence.register_writes();
         let stores = sequence.memory_writes();
         let requirements = sequence.requirements();
+        let unknown = sequence.unknown_writes().iter();
+        let unknown: Vec<_> = unknown.map(|write| write.value.clone()).collect();
 
         let defined = sequence.definitions().iter();
         let mut builder = Builder {
@@ -294,6 +299,16 @@ impl Code {
             builder.known.insert(field, slot);
             builder.code.fields.push((index, slot));
         }
+        for value in unknown {
+            let width = value.expr_width().ok_or("an expression without a width")?;
+            let slot = builder.slot(0);
+            builder.known.insert(value, slot);
+            builder.code.unknown.push((slot, width.into()));
+        }
+        // No right rule depends on them, so any value does. Different ones show that a rule
+        // depends on them.
+        let mut random = StdRng::seed_from_u64(1);
+        builder.code.choose_unknown(|| random.random());
         let isa = &model.machine.isa;
         let all = || {
             isa.registers
@@ -338,6 +353,13 @@ impl Code {
             }
         }
         Ok(builder.code)
+    }
+
+    /// Gives every lane other values where the ISA does not say what a register gets.
+    fn choose_unknown(&mut self, mut value: impl FnMut() -> u64) {
+        for (slot, width) in &self.unknown {
+            self.slots[*slot] = [(); LANES].map(|()| value() & mask(*width));
+        }
     }
 
     /// The number of the input with the raw value of an operand. `None` if it is a
@@ -526,16 +548,18 @@ fn load(address: u32, count: usize, endianness: Endianness, byte: impl Fn(u32) -
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
+    use super::*;
     use isa_spec::{
         evaluator::{EvalError, Fault, PreparedInstruction, ReadState},
         machine::word_to_bits,
         syntax::OperandKind,
     };
-    use rand::{RngExt, SeedableRng, rngs::StdRng};
 
-    use super::*;
-
-    struct State(Vec<(ArchitecturalRegister, u64)>);
+    /// The registers, and the selectors of those that get an unknown value. Each bit of
+    /// such a value is 1.
+    struct State(Vec<(ArchitecturalRegister, u64)>, RefCell<Vec<BitWord>>);
 
     impl State {
         fn find(&self, name: BitWord) -> Result<(ArchitecturalRegister, u64), Fault> {
@@ -553,6 +577,11 @@ mod tests {
 
         fn register_width(&self, name: BitWord) -> Result<u16, Fault> {
             Ok(self.find(name)?.0.width.into())
+        }
+
+        fn unknown_value(&self, name: BitWord) -> Result<BitWord, Fault> {
+            self.1.borrow_mut().push(name);
+            Ok(BitWord::new(u128::MAX, self.register_width(name)?))
         }
 
         fn read_byte(&self, address: u128) -> Result<u8, Fault> {
@@ -573,6 +602,7 @@ mod tests {
             let semantics = Semantics::new(&model);
             let decoder = machine.isa.decode_index();
             let (mut compared, mut defined, mut unable) = (0, 0, vec![]);
+            let mut unknown = 0;
             for (index, form) in model.syntax.forms.iter().enumerate() {
                 let mut kinds = form.operands.iter().map(|o| &o.operand.kind);
                 if kinds.any(|kind| matches!(kind, OperandKind::RegisterList)) {
@@ -609,7 +639,7 @@ mod tests {
                             }
                         }
                         words.push(form.encode(&values).ok());
-                        let mut state = State(vec![]);
+                        let mut state = State(vec![], RefCell::default());
                         for register in machine.isa.registers.iter().chain([&machine.isa.pc]) {
                             if state.find(selector(*register)).is_ok() {
                                 continue;
@@ -638,6 +668,22 @@ mod tests {
                         }
                         states.push(state);
                     }
+                    code.choose_unknown(|| 0);
+                    code.run(LANES, Memory::Any);
+                    let isa = &machine.isa;
+                    let written = |code: &Code, lane| {
+                        let all = isa.registers.iter().filter(|r| **r != isa.pc);
+                        let written = all.chain([&isa.pc]).filter_map(|register| {
+                            let value = code.written(*register, lane)?;
+                            let value = BitWord::new(value.into(), register.width.into());
+                            Some((selector(*register), value))
+                        });
+                        let mut written: Vec<_> = written.collect();
+                        written.sort_by_key(|(register, _)| register.value);
+                        written
+                    };
+                    let with_zeros: Vec<_> = (0..LANES).map(|lane| written(&code, lane)).collect();
+                    code.choose_unknown(|| u64::MAX);
                     code.run(LANES, Memory::Any);
                     for lane in 0..LANES {
                         let Some(word) = words[lane] else { continue };
@@ -675,22 +721,18 @@ mod tests {
                         }
                         defined += 1;
                         has_run = true;
-                        let mut written = writes.registers().to_vec();
-                        written.sort_by_key(|(register, _)| register.value);
-                        let all = machine
-                            .isa
-                            .registers
-                            .iter()
-                            .filter(|r| **r != machine.isa.pc);
-                        let all = all.chain([&machine.isa.pc]);
-                        let ours = all.filter_map(|register| {
-                            let value = code.written(*register, lane)?;
-                            let value = BitWord::new(value.into(), register.width.into());
-                            Some((selector(*register), value))
-                        });
-                        let mut ours: Vec<_> = ours.collect();
-                        ours.sort_by_key(|(register, _)| register.value);
-                        assert_eq!(ours, written, "{name}");
+                        let mut theirs = writes.registers().to_vec();
+                        theirs.sort_by_key(|(register, _)| register.value);
+                        assert_eq!(written(&code, lane), theirs, "{name}");
+                        // Only an unknown value is another one now.
+                        for ((register, value), (_, before)) in theirs.iter().zip(&with_zeros[lane])
+                        {
+                            let is_unknown = states[lane].1.borrow().contains(register);
+                            unknown += usize::from(is_unknown);
+                            let zero = BitWord::new(0, value.width);
+                            let expected = if is_unknown { zero } else { *value };
+                            assert_eq!(*before, expected, "{name}");
+                        }
                         let bytes = writes.memory().iter();
                         let mut bytes: Vec<_> = bytes.map(|(a, b)| (*a as u32, *b)).collect();
                         bytes.sort_unstable();
@@ -701,7 +743,12 @@ mod tests {
                     unable.push(&form.form.name);
                 }
             }
-            println!("{}: {compared} {defined} {unable:?}", machine.name);
+            println!(
+                "{}: {compared} {defined} {unknown} {unable:?}",
+                machine.name
+            );
+            // The only ISA whose manual leaves values open.
+            assert_eq!(unknown > 0, machine.name == "lanai", "{}", machine.name);
             assert!(defined * 10 > compared * 3, "{}: {defined}", machine.name);
         }
     }

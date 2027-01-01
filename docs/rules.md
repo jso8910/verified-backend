@@ -1,6 +1,6 @@
 # Rule files
 
-**State: built**, in `crates/rules`. [`combine` rules](#combine-rules) are read, tested, proved and stored. The compiler can apply them, but only a compiler for tests gets some.
+**State: built**, in `crates/rules`. [`combine` rules](#combine-rules) are read, tested, proved and stored, and the compiler applies them. The optimization harness takes them.
 
 ## What it does
 
@@ -50,15 +50,20 @@ combine mul_5
 
 A `rewrite` is for an operation that has no instructions of its own. A `combine` is for one that has them, where other operations are better, such as a shift and an addition instead of a multiplication ([decision](decisions.md#combining-)). [It applies](instruction-selection.md#combine-rules) before instructions are selected. Its replacement can calculate constants too, as in `#(c + 1)`.
 
-**`vb generate` still refuses them,** because nothing checks yet that the legalizer allows the new operations, or compares the costs. So a proved `combine` rule has no effect. Nothing may use or skip one silently:
+**A compiler has them if `vb generate` takes them.** They need a proof like all other rules. The other rules must cover everything without them, because the compiler applies them [only where that is cheaper](instruction-selection.md#combine-rules). LLVM replaces each operation that no selection rule covers for any registers (`RuleSet::check_combines`):
+
+- **An error if the replacement of a `combine` rule has such an operation** (Q363). A larger selection rule can cover it in some programs, but not in each one.
+- **A warning if the pattern has one,** such as `x * 5` on an ISA without a multiplication (Q362). LLVM has made a library call of it before `combine` rules apply, so the rule has no effect.
+
+Nothing may use or skip a `combine` rule silently:
 
 | Who reads the file | What happens to a `combine` rule |
 |---|---|
-| `vb check-rules` | Random inputs test it. It covers nothing in the work list, and a line on stderr names it. |
+| `vb check-rules` | Random inputs test it. It covers nothing in the work list, and a line on stderr names it. The error and the warning above come here too. |
 | `vb prove` | It is proved and [stored](prover.md#stored-proofs) like a `rewrite`. |
-| `vb work-list` | It covers nothing, and a line on stderr names it. The list itself does not mention it. |
-| `vb generate`, `crates/emit` | An error names it, with every option. |
-| Everything that follows the compiler, such as the order and the cost of rules | The same error |
+| `vb work-list` | It covers nothing, and a line on stderr names it. A selection rule for an operation that only its replacement has counts as used. The error above does not come here, because the list is also for rules that are not complete yet. |
+| `vb generate`, `crates/emit` | The compiler has it. `--only-required` leaves it out, because no entry of the work list requires it. |
+| Everything about selecting instructions, such as the order and the cost of rules | An error names it. |
 | The selection harness | A submission with one is refused. A log with one does not continue. |
 
 A `combine` rule has the limits of a `rewrite`, and more (`check_combine` in `check.rs`). Each refusal has its own error:
@@ -76,7 +81,7 @@ A `combine` rule has the limits of a `rewrite`, and more (`check_combine` in `ch
 
 | Text | Matches |
 |---|---|
-| `(add $a $b)` | One of the [operations](#operations) |
+| `(add $a $b)` | One of the operations below |
 | `$a` | A value in a register. The same name twice means the same value |
 | `#c` | A constant |
 | `24` | This constant |
@@ -203,12 +208,10 @@ The compiler also makes some of these operations itself. For example, stack fram
 | `$a`, `$dst`, `$t` | A value of the pattern, the result, or a value passed between instructions. Each is written once |
 | `$a -> $dst` | The register is read and then written |
 | `r0` | A register by its name in the ABI |
-| `c & 0xffff` | A number calculated from the pattern's constants. An operand with names gets the name that is written as this number. A number inside a longer name, such as `lsl #5`, [cannot be calculated yet](decisions.md#a-number-inside-a-name) |
+| `c & 0xffff` | A number calculated from the pattern's constants. An operand with names gets the name that is written as this number. A number inside a longer name, such as `lsl #5`, cannot be calculated yet |
 | `eq`, `"#1"` | One of the operand's names |
 | `@s`, `reloc("%hi", @s)` | An address, or the part of it that a relocation with this operator stores |
 | `pool(c)`, `pool(@s)` | A PC-relative operand that points to a word near the code with this value |
-
-`Rule::text` in `text.rs` writes a rule as text again, for rules that the tool makes itself.
 
 Numbers are signed and 64 bits wide while they are calculated. Constants start sign-extended, so the constant `0xffffffff` is -1. An operand receives the result modulo 2^32.
 
@@ -218,6 +221,8 @@ Numbers are signed and 64 bits wide while they are calculated. Constants start s
 - Another operand can follow a calculation with spaces, as in `imm=c & 0xffff ra=$a`.
 
 ### What the tool works out itself
+
+`Rule::text` in `text.rs` writes a rule as text again, for rules that the tool makes itself. What is not built yet for operands is in [decisions](decisions.md#a-number-inside-a-name).
 
 - **Ranges.** A rule applies only if every number fits its operand and the ISA allows the instruction. No condition is needed for that. A shift by less than 0 or more than 63 in a condition or numeric instruction operand can keep a rule from applying. The rule check already refuses such a shift in an instruction operand that uses no pattern constants. In `pool(...)` and `#(...)`, such a shift makes the rule wrong if the rule applies to those constants.
 - **Clobbers.** Registers and flags that an instruction changes besides its operands come from the ISA specification. A rule may read flags only after one of its own instructions wrote them.
@@ -239,6 +244,8 @@ Refused with an error: instructions with an effect that the ISA specification do
 The error for an undescribed effect gives the reason from the specification: "`SWP` cannot be used in a rule. It has an effect that the ISA specification does not describe: it locks the memory bus between the load and the store. A proof would ignore this effect." `vb model ISA` shows the reason of every such instruction.
 
 **Undefined cases.** A manual leaves some cases undefined, such as a division by 0 on OpenRISC. The specification still calculates something there. A proof about instructions [must show that none of these cases happens](target-model.md#sequences-of-instructions). The random tester reports a rule that reaches such a case with inputs for which the behavior of the pattern is defined. This includes inputs for which only its result is undefined, such as a shift by 32 or more. LLVM may still run the instructions there and drop the result, so they [must not do anything else](decisions.md#prover) ([decision](decisions.md#what-the-manuals-leave-open)). `vb model ISA` lists the cases as "the manual does not define it if".
+
+**Unknown values.** Some of Lanai's instructions leave a flag with [a value that nobody knows](target-model.md#values-that-an-instruction-leaves-unknown). The random tester gives it a random one each time, and a rule must be right for all of them. An example of a wrong rule names the value.
 
 ### Random inputs
 

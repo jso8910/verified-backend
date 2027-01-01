@@ -940,9 +940,11 @@ pub struct Pairs {
     pub effort: Vec<(Shape, Effort)>,
     /// Instructions that could not run, with the reason.
     pub left_out: BTreeSet<String>,
-    /// Patterns for which the time was over. They have no candidates.
+    /// Patterns for which the time was over, in the first search or in a later one. They have
+    /// no candidates of that search.
     pub not_searched: BTreeSet<usize>,
-    /// Patterns with sequences that apply to none of the constants that are tried.
+    /// Patterns with sequences that apply to none of the constants that are tried, or only to
+    /// inputs for which the pattern has no defined result.
     pub not_compared: BTreeSet<usize>,
     /// The time for each shape that was searched. It depends on the computer.
     pub looked: HashMap<Shape, Looked>,
@@ -1150,12 +1152,12 @@ impl Pairs {
                 };
                 // The least cost of the forms was only a first look. For most pairs, this
                 // one is enough too. The exact quality takes much longer.
-                let least = (least_quality(model, &rule), place);
+                let least = (least_quality(model, &rule)?, place);
                 if best[bit].lock().expect(WHOLE).leaves_out(&least) {
                     continue;
                 }
                 let quality = quality(model, &decoder, &rule)?;
-                if quality.0.cycles > limits[*index] {
+                if quality.0.cost.cycles > limits[*index] {
                     continue;
                 }
                 if let Some(again) = again
@@ -1341,7 +1343,10 @@ impl Pairs {
             let patterns = patterns.iter().map(|(index, _)| *index);
             for index in patterns {
                 self.not_searched.insert(index);
-                self.agreed[index] = 0;
+                // A complete search before this one has counted all of them.
+                if again.is_none() {
+                    self.agreed[index] = 0;
+                }
             }
             return Ok(slowest);
         }
@@ -1415,7 +1420,7 @@ impl Best {
     /// no more fit. For one pattern, the cost is the first thing that decides. Equal ones
     /// need the exact order.
     fn costs_more(&mut self, least: u32) -> bool {
-        self.is_behind(|((quality, ..), _)| least > quality.cycles)
+        self.is_behind(|((quality, ..), _)| least > quality.cost.cycles)
     }
 
     /// The same for a candidate that is not better than `least`.
@@ -1772,10 +1777,16 @@ fn rule(
 
 #[cfg(test)]
 mod tests {
+    use isa_spec::{
+        evaluator::State,
+        semantic_matching::{BitWord, MachineState},
+    };
+    use model::places::selector;
     use prover::{Answer, prove};
     use rules::{
         RuleSet,
-        test::{Failure, test},
+        choices::Compiler,
+        test::{About, Case, Chosen, Failure, Judgment, Placement, assign, test},
     };
 
     use super::*;
@@ -1787,6 +1798,65 @@ mod tests {
             time: Duration::MAX,
             most: usize::MAX,
         }
+    }
+
+    /// Whether the search may leave out a rule that is right: only if it names the pattern
+    /// as not compared, and if the pattern has no defined result for any of these inputs
+    /// to which the rule applies.
+    fn may_be_left_out(
+        model: &TargetModel,
+        rule: &Rule,
+        samples: &[Sample],
+        is_named: bool,
+    ) -> bool {
+        is_named
+            && samples.iter().all(|sample| {
+                match judge(model, rule, sample) {
+                    // Any other reason says nothing about the pattern.
+                    Judgment::Skipped(reason) => [
+                        "the condition is false or a constant does not fit an operand",
+                        "the behavior of the pattern is not defined",
+                        "the result of the pattern is not defined",
+                    ]
+                    .contains(&&*reason),
+                    Judgment::Counted | Judgment::Mistake(_) => false,
+                }
+            })
+    }
+
+    /// What the random tester says about an input of the search. It does not use
+    /// [`expected`], so a mistake there cannot hide that the search misses a rule.
+    fn judge(model: &TargetModel, rule: &Rule, sample: &Sample) -> Judgment {
+        let mut before = MachineState::default();
+        for register in &model.machine.isa.registers {
+            let value = model.abi.registers.constant(*register).unwrap_or(0);
+            let value = BitWord::new(value.into(), register.width.into());
+            before.write_register(selector(*register), value);
+        }
+        let mut random = StdRng::seed_from_u64(0);
+        let registers = assign(&Compiler::new(model, rule), None, &mut random).unwrap();
+        let constants = sample.constants.iter().map(|c| i64::from(*c as i32));
+        let mut addresses = BTreeMap::new();
+        rule.pattern.visit(&mut |node| {
+            if let Node::Symbol(name) | Node::Label(name) = node {
+                addresses.insert(name.clone(), sample.symbol);
+            }
+        });
+        let case = Case {
+            about: About::Rule,
+            placements: vec![Placement::default(); rule.steps().len()],
+            registers: Chosen::ForEachValue(registers),
+            values: names(REGISTERS).zip(sample.registers).collect(),
+            constants: names(CONSTANTS).zip(constants).collect(),
+            addresses,
+            before,
+            unknown: vec![],
+        };
+        case.judge(model, rule).unwrap()
+    }
+
+    fn names<const N: usize>(names: [&str; N]) -> impl Iterator<Item = String> {
+        names.map(str::to_owned).into_iter()
     }
 
     /// The random tester must find an example against pairs that the trees leave out.
@@ -1849,7 +1919,7 @@ mod tests {
                 // Otherwise a better one could be left out early.
                 let quality = quality(&model, &decoder, &rule).unwrap();
                 assert!(
-                    least_quality(&model, &rule) <= quality,
+                    least_quality(&model, &rule).unwrap() <= quality,
                     "{}",
                     rule.text(&model)
                 );
@@ -1865,22 +1935,26 @@ mod tests {
                         .constants
                         .iter()
                         .map(|value| i64::from(*value as i32));
-                    let names = CONSTANTS.map(str::to_owned).into_iter();
-                    rule.applies(&model, &names.zip(signed).collect()).unwrap()
+                    let constants = names(CONSTANTS).zip(signed).collect();
+                    rule.applies(&model, &constants).unwrap()
                 };
                 let is_useless =
                     shifts_only_by_0(&model, &all[pattern], &rule) || !samples.iter().any(applies);
                 // Random inputs miss some mistakes, such as one that needs two equal
                 // numbers. Then the prover must find it.
-                let is_wrong = match answer {
+                let may_be_missing = match answer {
                     Err(Failure::Example(_) | Failure::NeverApplied(_)) => true,
                     _ if is_useless => true,
-                    _ => {
-                        let limit = Duration::from_secs(60);
-                        matches!(prove(&model, &rule, limit), Ok(Answer::Wrong(_)))
-                    }
+                    _ => match prove(&model, &rule, Duration::from_secs(60)) {
+                        Ok(Answer::Wrong(_)) => true,
+                        Ok(Answer::Proved) => {
+                            let is_named = found.not_compared.contains(&pattern);
+                            may_be_left_out(&model, &rule, &samples, is_named)
+                        }
+                        _ => false,
+                    },
                 };
-                assert!(is_wrong, "{}", rule.text(&model));
+                assert!(may_be_missing, "{}", rule.text(&model));
                 if tested > 60 {
                     break;
                 }
@@ -2028,23 +2102,67 @@ mod tests {
         panic!("no pair is right for one and was not compared with the other");
     }
 
+    /// Searches only for the pattern of this rule, and hands both to `look`.
+    fn search_for<T>(
+        isa: &str,
+        text: &str,
+        look: impl FnOnce(&TargetModel, &Pattern, &Rule, Pairs) -> T,
+    ) -> T {
+        let mut targets = cli::targets().into_iter();
+        let (machine, abi) = targets.find(|(m, _)| m.name == isa).unwrap();
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let rule = &RuleSet::parse(&model, text).unwrap().rules[0];
+        let mut patterns = patterns();
+        patterns.retain(|pattern| pattern.node == rule.pattern);
+        assert_eq!(patterns.len(), 1);
+        let limits = everything(&[u32::MAX]);
+        let found = pairs(&model, &patterns, limits, &Progress::quiet()).unwrap();
+        look(&model, &patterns[0], rule, found)
+    }
+
+    /// Both conditions of [`may_be_left_out`] are needed.
+    #[test]
+    fn leaves_out_a_right_pair_only_if_nothing_says_so() {
+        // Of the constants that are tried, it applies only to 0. There, the only input has
+        // an odd address, and a store of 16 bits has no defined behavior for it.
+        let text = "select store16_sltiu_sh
+          (store16 $a #c)
+          if c & 65535 == 0
+          SLTIU rd=$t1 ra=$a imm=c
+          SH rs=$t1 imm=sext(c >> 16, 16) ra=$a";
+        search_for("toymin", text, |model, pattern, rule, found| {
+            assert!(!found.candidates[0].contains(rule));
+            let answer = prove(model, rule, Duration::from_secs(60));
+            assert!(matches!(answer, Ok(Answer::Proved)), "{answer:?}");
+            let mut samples = samples(pattern.shape);
+            assert!(found.not_compared.contains(&0));
+            assert!(may_be_left_out(model, rule, &samples, true));
+            assert!(!may_be_left_out(model, rule, &samples, false));
+            // One more input with an even address says something about it.
+            let mut registers = SAMPLES[0];
+            registers[0] = 4096;
+            samples.push(Sample {
+                registers,
+                constants: vec![0],
+                symbol: 0,
+            });
+            assert!(!may_be_left_out(model, rule, &samples, true));
+        });
+        let text = "select sext16_slli_srai
+          (sext16 $a)
+          SLLI rd=$t1 ra=$a shamt=16
+          SRAI rd=$dst ra=$t1 shamt=16";
+        search_for("toymin", text, |model, pattern, rule, _| {
+            assert!(!may_be_left_out(model, rule, &samples(pattern.shape), true));
+        });
+    }
+
     #[test]
     fn leaves_out_pairs_that_agree_by_chance() {
         let is_found = |isa: &str, text: &str| {
-            let mut targets = cli::targets().into_iter();
-            let (machine, abi) = targets.find(|(m, _)| m.name == isa).unwrap();
-            let model = TargetModel::derive(&machine, &abi).unwrap();
-            let rule = &RuleSet::parse(&model, text).unwrap().rules[0];
-            let mut patterns = patterns();
-            patterns.retain(|pattern| pattern.node == rule.pattern);
-            assert_eq!(patterns.len(), 1);
-            let found = pairs(
-                &model,
-                &patterns,
-                everything(&[u32::MAX]),
-                &Progress::quiet(),
-            );
-            found.unwrap().candidates[0].contains(rule)
+            search_for(isa, text, |_, _, rule, found| {
+                found.candidates[0].contains(rule)
+            })
         };
         // It applies to very few constants, and agrees with the pattern for the registers
         // that each of them gets first.

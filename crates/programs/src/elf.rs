@@ -17,6 +17,20 @@ pub struct ElfFile {
     pub symbols: Vec<String>,
 }
 
+/// Changes the ISA that an ELF file names.
+pub fn set_machine_number(file: &Path, number: u16) -> Result<(), String> {
+    let mut elf = fs::read(file).map_err(|error| at(file, error))?;
+    let number = match elf.get(5) {
+        Some(1) => number.to_le_bytes(),
+        _ => number.to_be_bytes(),
+    };
+    let place = elf.get_mut(18..20);
+    place
+        .ok_or_else(|| at(file, "it is no ELF file"))?
+        .copy_from_slice(&number);
+    fs::write(file, elf).map_err(|error| at(file, error))
+}
+
 impl ElfFile {
     pub fn read(path: &Path) -> Result<Self, String> {
         let data = fs::read(path).map_err(|error| at(path, error))?;

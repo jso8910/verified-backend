@@ -1,0 +1,9 @@
+load1 => lbu a0, {}(a1)
+load2 => lhu a0, {}(a1)
+load4 => lw a0, {}(a1)
+store1 => sb a0, {}(a1)
+store2 => sh a0, {}(a1)
+store4 => sw a0, {}(a1)
+add => addi a0, a1, {}
+compare => xori a0, a1, {}
+compare => addi a0, a1, {-}

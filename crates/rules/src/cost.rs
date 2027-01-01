@@ -21,26 +21,64 @@ use crate::{
     test::{SEED, register},
 };
 
-/// The numbers of a rule. This is the only place that says how they are compared: field by
-/// field, and the least one is best. docs/instruction-selection.md explains the order.
+/// What instructions cost. This is the only place that says how these numbers are added and
+/// compared: field by field, and the least one is best. All have 32 bits, as in the compiler,
+/// so that both refuse the same sums.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Cost {
+    /// See [`Rule::cost`].
+    pub cycles: u32,
+    /// See [`Registers::additional`].
+    pub registers: u32,
+    /// See [`Rule::bytes_with_words`].
+    pub bytes: u32,
+    /// How many flags change. A flag is a register with one bit.
+    pub flags: u32,
+}
+
+impl Cost {
+    /// None if one of the numbers is too large. Without this check, the sum could be small
+    /// and win.
+    pub fn checked_add(self, other: Self) -> Option<Self> {
+        Some(Self {
+            cycles: self.cycles.checked_add(other.cycles)?,
+            registers: self.registers.checked_add(other.registers)?,
+            bytes: self.bytes.checked_add(other.bytes)?,
+            flags: self.flags.checked_add(other.flags)?,
+        })
+    }
+
+    /// Whether replacing instructions with this cost by these is worthwhile for a `combine`
+    /// rule. Only the cycles count, and then the bytes. Registers and flags do not, so this
+    /// is not the order between two rules for the same operation.
+    pub fn is_cheaper_step(self, before: Self) -> bool {
+        (self.cycles, self.bytes) < (before.cycles, before.bytes)
+    }
+}
+
+/// The numbers of a rule, or of a way to write a whole expression that starts with it,
+/// compared like [`Cost`]. docs/instruction-selection.md explains the order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct RuleCost {
-    /// How many operations, constants and symbols of the program it replaces.
+    /// Of the rule, or of all instructions of the way together. The cost of a rewrite is that
+    /// of its result, which is not known here. So it is 0 for the rule alone.
+    pub cost: Cost,
+    /// How many operations, constants and symbols of the program the rule replaces.
     pub covered: Reverse<usize>,
     /// How many of its operands and results are a certain number or register, or the same
     /// register again.
     pub fixed: Reverse<usize>,
-    /// The cost of a rewrite is that of its result, which is not known here. So the numbers
-    /// below say nothing about it.
-    pub is_rewrite: bool,
-    /// See [`Rule::cost`].
-    pub cycles: u32,
-    /// See [`Registers::additional`].
-    pub registers: usize,
-    /// See [`Rule::bytes_with_words`].
-    pub bytes: usize,
-    /// How many flags it changes. A flag is a register with one bit.
-    pub flags: usize,
+}
+
+impl RuleCost {
+    /// The way that starts with this rule, if everything else that it needs costs this much:
+    /// its operands, or the result of a rewrite. None if the sum is too large.
+    pub fn with(&self, others: Cost) -> Option<Self> {
+        Some(Self {
+            cost: self.cost.checked_add(others)?,
+            ..*self
+        })
+    }
 }
 
 /// The state before an instruction, as far as the rule alone decides it.

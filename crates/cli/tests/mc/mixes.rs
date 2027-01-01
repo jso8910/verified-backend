@@ -12,13 +12,17 @@ use std::{
     path::Path,
 };
 
+use ::rules::Action;
 use model::TargetModel;
 use programs::{in_parallel, programs, stem};
+use rand::{SeedableRng, rngs::StdRng};
 
 use crate::{
+    combines::{after_pass, chain, named, source},
     refused::TOO_MANY_LONG_JUMPS,
     rules,
     run::{Test, compile_c, expected_output, run_all},
+    test_rules,
     tools::Tools,
 };
 
@@ -37,7 +41,14 @@ struct Case {
 
 impl Case {
     /// The conditions take turns, so that a few seeds have each one and all together.
-    fn new(triple: &str, seed: u64, index: usize, program: &str) -> Self {
+    /// `combines` is what [`Combines::option`] returns.
+    fn new(
+        triple: &str,
+        seed: u64,
+        index: usize,
+        program: &str,
+        combines: Option<&String>,
+    ) -> Self {
         let level = LEVELS[(seed as usize + index) % LEVELS.len()];
         let mut options = vec![level.into(), format!("-{triple}-test-seed={seed}")];
         let round = (seed / 5) as usize;
@@ -56,6 +67,7 @@ impl Case {
                 options.push(format!("-{triple}-test-{name}={value}"));
             }
         }
+        options.extend(combines.cloned());
         Self {
             program: program.into(),
             options,
@@ -120,6 +132,41 @@ impl Case {
     }
 }
 
+/// The `combine` rules that the mixes use.
+struct Combines {
+    /// Of the rule file. The compiler applies them without an option.
+    usual: Vec<String>,
+    /// The right ones that this compiler has only for tests, or that are not in the file.
+    for_tests: Vec<&'static str>,
+}
+
+impl Combines {
+    fn new(isa: &str, model: &TargetModel) -> Self {
+        let rules = rules::read(isa, model).rules.into_iter();
+        let usual = rules.filter(|rule| matches!(rule.action, Action::Combine(_)));
+        let mut for_tests = vec![];
+        if rules::has_test_rules(isa) {
+            for_tests = test_rules::mixed_combines();
+        }
+        Self {
+            usual: usual.map(|rule| rule.name).collect(),
+            for_tests,
+        }
+    }
+
+    fn names(&self) -> impl Iterator<Item = &str> {
+        let usual = self.usual.iter().map(String::as_str);
+        usual.chain(self.for_tests.iter().copied())
+    }
+
+    /// The compiler has wrong rules beside those for tests, so it must know which to apply.
+    /// It then leaves out all others, so this names those of the file too.
+    fn option(&self, model: &TargetModel) -> Option<String> {
+        let names: Vec<_> = self.names().collect();
+        (!self.for_tests.is_empty()).then(|| named(model, &names))
+    }
+}
+
 /// The results of the mixes that were not skipped, and why the others were. If all
 /// were, nothing was tested.
 fn without_skipped<T>(found: Vec<Result<T, &'static str>>) -> Vec<T> {
@@ -156,13 +203,16 @@ fn used_option(model: &TargetModel, file: &Path) -> String {
 
 pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
     let files = programs().unwrap();
+    let combines = Combines::new(isa, model);
+    let named = combines.option(model);
     let cases: Vec<_> = match std::env::var("VB_MIX") {
         Ok(text) => vec![Case::parse(&text)],
         Err(_) => seeds()
             .flat_map(|seed| {
                 let programs = files.iter().enumerate();
+                let named = &named;
                 programs.map(move |(index, file)| {
-                    Case::new(&model.names.triple, seed, index, stem(file))
+                    Case::new(&model.names.triple, seed, index, stem(file), named.as_ref())
                 })
             })
             .collect(),
@@ -200,22 +250,26 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
 
     let used: BTreeSet<_> = used.iter().flat_map(|names| names.lines()).collect();
     let rules = rules::read(isa, model).rules;
-    let unused: Vec<_> = rules
+    let others = rules
         .iter()
-        .map(|rule| &*rule.name)
-        .filter(|name| !used.contains(name))
-        .collect();
-    println!(
-        "{} of {} rules in no mix: {unused:?}",
-        unused.len(),
-        rules.len()
-    );
+        .filter(|rule| !matches!(rule.action, Action::Combine(_)));
+    for (kind, names) in [
+        (
+            "selection and `rewrite` rules",
+            others.map(|rule| &*rule.name).collect::<Vec<_>>(),
+        ),
+        ("`combine` rules", combines.names().collect()),
+    ] {
+        let unused: Vec<_> = names.iter().filter(|name| !used.contains(*name)).collect();
+        let [count, all] = [unused.len(), names.len()];
+        println!("{count} of {all} {kind} in no mix: {unused:?}");
+    }
     run_all(isa, model, tools, "mixes", &tests);
 }
 
 /// Each option must change the code of a program. Otherwise the mixes could pass
 /// because they only compile the normal program again.
-pub fn check_options(model: &TargetModel, tools: &Tools) {
+pub fn check_options(isa: &str, model: &TargetModel, tools: &Tools) {
     let files = programs().unwrap();
     let index = files.iter().position(|file| stem(file) == "sha256");
     let index = index.expect("a program");
@@ -235,7 +289,7 @@ pub fn check_options(model: &TargetModel, tools: &Tools) {
     assert!(normal == compile("again", &[]), "two runs differ");
 
     // This seed has all conditions. The first option is the level.
-    let all = Case::new(&model.names.triple, 4, index, "sha256").options;
+    let all = Case::new(&model.names.triple, 4, index, "sha256", None).options;
     let options = &all[1..];
     assert_eq!(options.len(), 4, "{options:?}");
     let without_effect: Vec<_> = options
@@ -250,14 +304,107 @@ pub fn check_options(model: &TargetModel, tools: &Tools) {
         without_effect.is_empty(),
         "these options do not change sha256: {without_effect:?}"
     );
+    check_random_steps(isa, model, tools);
+}
+
+/// The seed must change the steps of `combine` rules, but only the first ones.
+fn check_random_steps(isa: &str, model: &TargetModel, tools: &Tools) {
+    let combines = Combines::new(isa, model);
+    let Some(all) = combines.option(model) else {
+        println!("{isa} has no `combine` rules for tests");
+        return;
+    };
+    let triple = &model.names.triple;
+    let mut rng = StdRng::seed_from_u64(7);
+    let first = chain(&mut rng, "f", 40);
+    // The same function with another name, and one where the usual rule saves something.
+    let second = first.replace("@f(", "@g(");
+    let body = "%o = or i32 %a, 77\n %n = and i32 %a, 77\n %x = sub i32 %o, %n\n ret i32 %x";
+    let input = [first, second, source("usual", body)].concat();
+    let input = tools.write("random-steps.ll", &input);
+    let run = |rules: &String, options: &[&str]| {
+        let options = options
+            .iter()
+            .map(|option| format!("-{triple}-test-{option}"));
+        let options: Vec<_> = options.chain([rules.clone()]).collect();
+        let given: Vec<_> = options.iter().map(String::as_str).collect();
+        let limits = tools.fails_at_limit(&given);
+        after_pass(model, tools, &input, &[options, limits].concat())
+    };
+    let after = |options: &[&str]| run(&all, options);
+    // This rule does not fit anywhere here.
+    let without = run(&named(model, &["saturating_by_0"]), &["compare-combines"]);
+    let usual = after(&["compare-combines"]);
+    assert_ne!(usual, without, "no usual step");
+    let [first, second] = [1, 2].map(|seed| after(&[&format!("seed={seed}")]));
+    assert!(first != usual && second != usual, "no random step");
+    assert_ne!(first, second, "the seed changes no step");
+    assert_eq!(first, after(&["seed=1"]), "two runs differ");
+    assert_eq!(after(&["seed=1", "random-combines=0"]), usual);
+    // Random steps need a known cost too, and no search ends after one step.
+    assert_eq!(after(&["seed=1", "cost-steps=1"]), without);
+
+    // The choice also depends on the function, so equal ones get different steps.
+    let equal = |output: &str| {
+        let bodies = output.split("\nbody:").skip(1);
+        let bodies: Vec<_> = bodies.map(|body| body.split("\n...").next()).collect();
+        assert_eq!(bodies.len(), 3, "{output}");
+        bodies[0] == bodies[1]
+    };
+    assert!(equal(&usual), "{usual}");
+    assert!(!equal(&first), "the order is the same everywhere: {first}");
+
+    // No random steps may reach the limit for all steps. It is lowest for functions with few
+    // operations. Each rule is alone too, so that no other one takes its place.
+    let bodies = [
+        "%x = xor i32 %a, %b\n ret i32 %x",
+        "%x = xor i32 %a, 5\n ret i32 %x",
+        "%x = add i32 %a, %b\n ret i32 %x",
+        "%x = add i32 %a, 5\n ret i32 %x",
+        "%x = sub i32 %a, %b\n ret i32 %x",
+        "%x = and i32 %a, %b\n ret i32 %x",
+        "%x = and i32 %a, 5\n ret i32 %x",
+        "%x = shl i32 %a, %b\n ret i32 %x",
+        "%p = inttoptr i32 %a to ptr\n %x = load i32, ptr %p\n ret i32 %x",
+    ];
+    let numbered = bodies.iter().enumerate();
+    let returning = numbered.map(|(number, body)| source(&format!("f{number}"), body));
+    // Without a result, there are even fewer.
+    let others = "@g = global i32 0\n\
+        define void @load() {\n %x = load volatile i32, ptr @g\n ret void\n}\n\
+        define void @through(ptr %p) {\n %x = load volatile i32, ptr %p\n ret void\n}\n\
+        define void @load16(ptr %p) {\n %x = load volatile i16, ptr %p\n \
+        %y = sext i16 %x to i32\n store i32 %y, ptr @g\n ret void\n}\n\
+        define void @store(ptr %p, i32 %a) {\n store i32 %a, ptr %p\n ret void\n}\n";
+    let smallest = tools.write(
+        "smallest-steps.ll",
+        &returning.chain([others.into()]).collect::<String>(),
+    );
+    let names: Vec<_> = combines.names().collect();
+    let mut failures = vec![];
+    for rules in std::iter::once(&names[..]).chain(names.chunks(1)) {
+        for seed in SEEDS {
+            let mut options = vec![named(model, rules), format!("-{triple}-test-seed={seed}")];
+            options.extend(tools.fails_at_limit(&[]));
+            let options = options.iter().map(String::as_str);
+            let options: Vec<_> = ["-O2", "-o", "-"].into_iter().chain(options).collect();
+            match tools.try_llc(&options, &smallest) {
+                Ok(run) if run.success => {}
+                Ok(run) => failures.push(format!("{rules:?}, seed {seed}: {}", run.errors)),
+                Err(error) => failures.push(format!("{rules:?}, seed {seed}: {error}")),
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 /// A wrong result must fail, and the message must say how to repeat the case.
 pub fn check_mistakes(isa: &str, model: &TargetModel, tools: &Tools) {
     let files = programs().unwrap();
     let index = files.iter().position(|file| stem(file) == "crc32").unwrap();
+    let named = Combines::new(isa, model).option(model);
     // This seed has all conditions.
-    let case = Case::new(&model.names.triple, 4, index, "crc32");
+    let case = Case::new(&model.names.triple, 4, index, "crc32", named.as_ref());
     let used = used_option(model, &tools.path("mistakes-used-rules"));
     let file = &files[index..=index];
     let object = compile_c(tools, "mistake-", file, &case.arguments(Some(&used))).remove(0);
@@ -301,7 +448,7 @@ fn only_errors_of_the_conditions_are_skipped() {
             .is_some()
     );
     for other in [
-        "error: fits and select choose different rules",
+        "error: the rule X does not fit any more",
         "fatal error: error in backend: another one",
         "LLVM ERROR: another one",
     ] {

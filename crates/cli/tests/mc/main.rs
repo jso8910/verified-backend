@@ -7,12 +7,15 @@ mod clang;
 mod codegen;
 mod combines;
 mod copies;
+#[path = "../../../../tests/expressions.rs"]
+mod expressions;
 mod forms;
 mod frames;
 #[path = "../../../../tests/hand_written.rs"]
 mod hand_written;
 mod mixes;
 mod operations;
+mod passes;
 #[path = "../common/random_number.rs"]
 mod random_number;
 mod refused;
@@ -73,6 +76,10 @@ checks! {
     clang_calls: |t| clang::check(t.model.abi, t.tools);
     lowered_calls: |t| calls::check(t.model, t.tools);
     codegen_scaffolding: |t| codegen::check(t.model, t.machine_number, t.tools);
+    loops_without_counter: |t| codegen::check_loop(t.tools);
+    merged_variables: |t| passes::check_merged(t.isa, t.model, t.tools);
+    promoted_calculations: |t| passes::check_promoted(t.isa, t.model, t.tools);
+    plain_addresses: |t| codegen::check_plain_addresses(t.tools);
     unsupported_features: |t| codegen::check_unsupported(t.model, t.tools);
     refused_features: |t| refused::check(t.model, t.tools);
     many_long_jumps: |t| refused::check_many_long_jumps(t.isa, t.tools);
@@ -89,9 +96,10 @@ checks! {
     rule_calculations: |t| rules::check_calculations(t.isa, t.model, t.tools);
     single_function: |t| _ = run::check_return(t.model, t.tools);
     c_programs: |t| drop(run::check_programs(t.isa, t.model, t.tools));
+    without_frame_pointer: |t| run::check_without_frame_pointer(t.isa, t.model, t.tools);
     unused_functions: |t| run::check_unused(t.tools);
     embench: |t| drop(run::check_embench(t.isa, t.model, t.tools));
-    mix_options: |t| mixes::check_options(t.model, t.tools);
+    mix_options: |t| mixes::check_options(t.isa, t.model, t.tools);
     mixes_with_mistakes: |t| mixes::check_mistakes(t.isa, t.model, t.tools);
     random_mixes: |t| mixes::check(t.isa, t.model, t.tools);
     installed_clang: |t| run::check_installed_clang(t.isa, t.model, t.tools);
@@ -108,6 +116,10 @@ checks! {
     turned_branches: |t| branches::check_turned(t.isa, t.model, t.tools);
     opposite_branch_condition: |t| branches::check_opposite_condition(t.isa, t.model, t.tools);
     work_list: |t| work_list::check(t.isa, t.model, t.tools);
+    real_costs_of_steps: |t| combines::check_real_costs(t.isa, t.model, t.tools);
+    costs_of_steps: |t| work_list::check_costs_of_steps(t.isa, t.model, t.tools);
+    limits_in_larger_expressions: |t| work_list::check_limits(t.isa, t.model, t.tools);
+    remembered_answers: |t| work_list::check_remembered(t.isa, t.model, t.tools);
     nested_conditions: |t| work_list::check_nested_conditions(t.isa, t.model, t.tools);
     selection: |t| select::check(t.isa, t.model, t.tools);
     checks_before_operations: |t| select::check_checks(t.isa, t.tools);

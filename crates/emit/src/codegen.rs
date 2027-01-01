@@ -41,11 +41,13 @@ pub fn emit(model: &TargetModel, files: &mut Files) -> Result<(), String> {
         template!("RegisterBankInfo.h"),
         template!("RegisterInfo.cpp"),
         template!("RegisterInfo.h"),
+        template!("StepCosts.h"),
         template!("Subtarget.cpp"),
         template!("Subtarget.h"),
         template!("TargetLowering.cpp"),
         template!("TargetLowering.h"),
         template!("TargetMachine.h"),
+        template!("TargetTransformInfo.h"),
         template!("Unsupported.cpp"),
         template!("Unsupported.h"),
     ] {
@@ -55,6 +57,7 @@ pub fn emit(model: &TargetModel, files: &mut Files) -> Result<(), String> {
         template!("AsmPrinter.cpp"),
         template!("Branches.cpp"),
         template!("DelaySlotFiller.cpp"),
+        template!("StepCosts.cpp"),
         template!("TargetMachine.cpp"),
         template!("WordPlacement.cpp"),
     ] {

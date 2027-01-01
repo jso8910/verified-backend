@@ -1,12 +1,53 @@
 #include "TargetLowering.h"
 #include "MCTargetDesc/InternalError.h"
+#include "Rules.h"
 #include "llvm/CodeGen/MachineBasicBlock.h"
 #include "llvm/CodeGen/MachineFunction.h"
 #include "llvm/CodeGen/MachineInstrBuilder.h"
 #include "llvm/CodeGen/TargetInstrInfo.h"
+#include "llvm/IR/DataLayout.h"
+#include "llvm/IR/Instructions.h"
 
 using namespace llvm;
 using namespace llvm::@ID@;
+
+bool @ID@TargetLowering::isLegalAddressingMode(const DataLayout &DL,
+                                               const AddrMode &AM, Type *Ty,
+                                               unsigned AS,
+                                               Instruction *I) const {
+  if (AM.BaseGV || AM.ScalableOffset)
+    return false;
+  // A register alone must be legal for every type, whatever the instructions can do.
+  // CodeGenPrepare and LoopStrengthReduce rely on it: they stop at an assertion
+  // otherwise, and without assertions, they can make a wrong program. It is also true:
+  // other instructions can calculate every address into a register.
+  if (AM.BaseOffs == 0 && AM.Scale == (AM.HasBaseReg ? 0 : 1))
+    return true;
+  // Without an instruction, the address is for both.
+  bool ForLoad = !I || !isa<StoreInst>(I), ForStore = !I || !isa<LoadInst>(I);
+  auto IsLegal = [&](unsigned Bytes, uint64_t Start) {
+    int64_t Offset;
+    if (AddOverflow(AM.BaseOffs, int64_t(Start), Offset) ||
+        (testConditions().NoOffsets && Offset != 0))
+      return false;
+    auto IsLegalFor = [&](bool IsStore) {
+      return processor::isLegalAddress(IsStore, Bytes, AM.HasBaseReg, AM.Scale,
+                                       Offset);
+    };
+    return (!ForLoad || IsLegalFor(false)) && (!ForStore || IsLegalFor(true));
+  };
+  // Nobody knows how such a type will be accessed.
+  if (!Ty->isSized() || !Ty->isSingleValueType() || isa<ScalableVectorType>(Ty))
+    return IsLegal(1, 0) && IsLegal(2, 0) && IsLegal(4, 0);
+  // A larger type needs several accesses. They can share the registers only if the
+  // instruction can add the distance too.
+  uint64_t Size = DL.getTypeStoreSize(Ty), Start = 0;
+  for (unsigned Bytes : {4, 2, 1})
+    for (; Size - Start >= Bytes; Start += Bytes)
+      if (!IsLegal(Bytes, Start))
+        return false;
+  return true;
+}
 
 MachineBasicBlock *@ID@TargetLowering::EmitInstrWithCustomInserter(
     MachineInstr &MI, MachineBasicBlock *MBB) const {

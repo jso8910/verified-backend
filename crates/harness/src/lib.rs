@@ -6,10 +6,18 @@
 //! - [`tools`] has the arguments and answers of each tool.
 //! - `proved` makes sure that only proved rules are ever added.
 //! - `answers` compares each new answer of the prover with the earlier ones.
-//! - [`areas`] says which agent may change a rule. No run uses it yet.
+//! - [`Optimization`] is the state of a run in which agents look for better rules.
+//!   `measuring` compares them with the accepted rules, and `accepting` decides whether they
+//!   may replace them.
+//! - [`areas`] says which of its agents may change a rule.
 //! - [`log`] is the file from which a run continues.
 //!
 //! `docs/harnesses.md` describes the design.
+// `tests/common/compiler.rs` names this crate, as in the other tests that use it.
+#[cfg(test)]
+extern crate self as harness;
+
+mod accepting;
 mod answers;
 pub mod areas;
 #[cfg(test)]
@@ -18,8 +26,15 @@ mod common;
 mod compiler;
 mod costs;
 mod groups;
+#[cfg(test)]
+#[path = "../../../tests/hand_written.rs"]
+mod hand_written;
+mod in_steps;
 mod instructions;
 pub mod log;
+mod measuring;
+mod optimization;
+mod origins;
 mod proved;
 mod review;
 mod run;
@@ -29,13 +44,27 @@ mod run;
 mod saved;
 mod shared;
 #[cfg(test)]
+#[path = "../tests/common/compiler.rs"]
+#[allow(dead_code)]
+mod stand_in;
+mod texts;
+#[cfg(test)]
 #[path = "../tests/common/times.rs"]
 mod times;
 pub mod tools;
+mod unnoticed;
+mod worthwhile;
 
-pub use compiler::Compiler;
+pub use compiler::{Compiler, Side, Trials, step_limit};
 pub use groups::{Group, groups, is_general_access, is_in_frame};
+pub use measuring::{Measuring, built_with};
+pub use optimization::{
+    Idea, Job, Leading, News, OldRuleChange, OpenQuestion, Optimization, Options, Subject, Wanted,
+    Worker, folder_in, lines_in,
+};
+pub use origins::origin_mismatches;
 pub use proved::{Change, Logged, NotProved, rules_after};
 pub use review::{missing, work_list};
-pub use run::{Run, SearchSummary};
-pub use shared::{LargerRules, Settings, default_folder, log_of};
+pub use run::{CheckedRules, Run, SearchSummary};
+pub use shared::{LargerRules, Settings, default_folder, files_of, log_of, proofs_in};
+pub use texts::{fill_in, section};

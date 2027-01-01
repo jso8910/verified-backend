@@ -338,24 +338,24 @@ select branch_ne_is_not_0
   CMP rs=$copy rb=$b
   BNE target=@l
 
-; These two are opposites, but only for the constant that the second one allows.
+; These two are opposites, but only for the constant that the second one allows. They save
+; the addition, so the compiler takes them.
 select branch_moved_eq
   (branch (eq (add $a 85) #c) @l)
-  ADDI rd=$a -> $moved imm=85
-  CMPI rs=$moved imm=c
+  CMPI rs=$a imm=(c - 85)
   BEQ target=@l
 
 select branch_moved_ne
   (branch (ne (add $a 85) #c) @l)
   if c == 0
-  ADDI rd=$a -> $moved imm=85
-  CMPI rs=$moved imm=0
+  CMPI rs=$a imm=-85
   BNE target=@l
 
 ; Both results replace `$a` in its register, so the compiler copies `$a` once when it
-; expands the branch. A test checks that LLVM counts the bytes of this copy.
+; expands the branch. A test checks that LLVM counts the bytes of this copy. The two
+; subtractions of `$c` change nothing. The rule saves them, so the compiler takes it.
 select branch_sum_is_difference
-  (branch (eq (add $a $b) (sub $a $b)) @l)
+  (branch (eq (sub (add $a $b) $c) (sub (sub $a $b) $c)) @l)
   ADD rd=$a -> $sum rs=$b
   SUB rd=$a -> $difference rs=$b
   CMP rs=$sum rb=$difference

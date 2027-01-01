@@ -28,6 +28,7 @@
 #include <cstdint>
 #include <deque>
 #include <optional>
+#include <utility>
 
 namespace llvm {
 class MachineMemOperand;
@@ -44,6 +45,8 @@ constexpr uint8_t NoSlot = 0xff;
 enum class RuleOp : uint8_t { @OPERATIONS@ };
 
 struct RuleOpInfo {
+  /// As in the rule files.
+  const char *Name;
   bool Commutes;
   bool AccessesMemory;
   /// The comparison with the same result for swapped operands, and the one with
@@ -168,9 +171,17 @@ struct RuleStep {
   ArrayRef<MCPhysReg> Unread;
 };
 
+/// What instructions cost. `Cost` in crates/rules/src/cost.rs explains each number, and
+/// both must have the same width.
+struct Cost {
+  uint32_t Cycles = 0;
+  uint32_t Registers = 0;
+  uint32_t Bytes = 0;
+  uint32_t Flags = 0;
+};
+
 /// The numbers that decide between several rules that fit. `RuleCost` in
-/// crates/rules/src/cost.rs calculates them and explains each one. The rules are
-/// in their order already, so nothing reads them here yet.
+/// crates/rules/src/cost.rs calculates them and explains each one.
 struct RuleCost {
   /// More is better. The others are better if they are less.
   uint16_t Covered;
@@ -181,6 +192,8 @@ struct RuleCost {
   uint16_t Registers;
   uint16_t Bytes;
   uint16_t Flags;
+  /// The rule's place in the rule file. Of ways that are otherwise equal, the first wins.
+  uint16_t Position;
 };
 
 /// A rule has a slot for each register that it does not fix: first those of the
@@ -216,7 +229,9 @@ struct Rule {
   ArrayRef<ExprOp> Condition;
   ArrayRef<RuleStep> Steps;
   ArrayRef<PatternNode> Replacement;
-  RuleCost Cost;
+  RuleCost Numbers;
+  /// Whether this `combine` rule applies only if a hidden option names it.
+  bool IsForTests = false;
 };
 
 /// Something to select instructions for.
@@ -228,6 +243,9 @@ struct SelectNode {
   SmallVector<MachineMemOperand *, 1> Memory;
   /// The register that has the value already, if there is one.
   Register Reg;
+  /// Whether something else needs that register too. Then its value is calculated in
+  /// any case.
+  bool IsShared = false;
   int64_t Number = 0;
   std::optional<MachineOperand> Target;
 };
@@ -258,43 +276,70 @@ public:
 
   // The selector owns the nodes.
   Node value(Register Reg);
-  Node constant(int64_t Number, Register Reg = Register());
+  Node copyOf(Register Reg);
+  Node constant(int64_t Number, Register Reg = Register(),
+                bool IsShared = false);
   /// A symbol's address or a block, as an instruction's operand. IsAddress says
   /// that a block stands for its address, and not for where to branch.
   Node target(const MachineOperand &Operand, bool IsAddress = false);
-  /// If Reg has the result already, rules may use it instead of the operands.
+  /// If Reg has the result already, rules may use it instead of the operands. IsShared
+  /// says that they are not the only ones that need it.
   Node operation(RuleOp Op, ArrayRef<Node> Children,
                  ArrayRef<MachineMemOperand *> Memory = {},
-                 Register Reg = Register());
+                 Register Reg = Register(), bool IsShared = false);
 
-  /// Puts the value of N in Result, which a store or branch does not have.
-  /// Before register allocation, comparisons and selects only need rules for
-  /// branches. Returns false if no rule fits or no register is left. Some instructions,
-  /// which only write registers in between, may be there anyway.
+  /// Puts the value of N in Result, which a store or branch does not have. Takes the
+  /// cheapest instructions for the whole expression. Before register allocation,
+  /// comparisons and selects only need rules for branches. Returns false, and inserts
+  /// nothing, if no rule fits or no register is left.
   bool select(Node N, Register Result = Register());
 
   /// Whether a rule fits that needs no other register. Inserts nothing.
   bool fits(Node N, Register Result = Register());
 
-  /// Like select. With the hidden option for random choices, also stops the
-  /// compiler if `fits` says that no other register is needed, but one is.
-  bool selectAsTried(Node N, Register Result);
+  /// Like select, but takes the cheapest way that needs no other register, if there is
+  /// one. So no register has to be free if `fits` says so.
+  bool selectWithFew(Node N, Register Result);
 
   /// Ends the block with a branch to True if the comparison Condition is true,
   /// and to False otherwise.
   bool branch(Node Condition, MachineBasicBlock &True,
               MachineBasicBlock &False);
 
+  /// The cost of what select would insert for N, or branch for a branch. Read gets the
+  /// registers that these instructions need and do not calculate. Returns nothing if there
+  /// is no way, or if the search reached a limit. Inserts nothing.
+  std::optional<Cost> price(Node N, Register Result,
+                            SmallVectorImpl<Register> &Read);
+
   /// What a `combine` rule makes of an operation.
   struct Combination {
-    const char *Rule;
+    const Rule *From;
+    /// With new nodes for the operations of the replacement.
     Node Result;
+    /// The values that need one number for all uses. The result has them in these
+    /// registers, which are only planned.
+    SmallVector<std::pair<Register, Node>, 2> Frozen;
+    /// The results of the operations that the pattern covers, except the outermost one.
+    SmallVector<Register, 4> Covered;
   };
 
-  /// Applies the first `combine` rule that fits N, in the order of the rule file.
-  /// The result has new nodes for the operations of the replacement. Freeze puts a
-  /// value in a register that has the same number for each use. Inserts nothing.
-  std::optional<Combination> combine(Node N, function_ref<Register(Node)> Freeze);
+  /// How much a step changes the cycles, and then the bytes. Negative numbers are better.
+  using Change = std::pair<int64_t, int64_t>;
+
+  /// Finds the `combine` rule and the match for N that save most, as ChangeOf says, or
+  /// nothing if none does. ChangeOf returns nothing if it does not know. If several save
+  /// the same, the first one in the order of the rule file wins. Inserts nothing.
+  ///
+  /// RandomSteps has the rules of the steps that a hidden option for tests made random in
+  /// this function. Each is random among the other rules whose change is known. If there is
+  /// none, or after some random steps, the cost decides.
+  std::optional<Combination>
+  combine(Node N, SmallVectorImpl<const Rule *> &RandomSteps,
+          function_ref<std::optional<Change>(const Combination &)> ChangeOf);
+
+  /// The number of a register that is not there yet.
+  Register plannedRegister();
 
   /// Whether a rule fits Op with any registers as operands.
   static bool covers(RuleOp Op);
@@ -324,37 +369,59 @@ public:
 
 private:
   struct Match;
+  struct Way;
+  class Search;
 
-  /// Whether a hidden option for tests makes the choice of the next rule random.
-  bool isRandom() const;
-  void shuffle(MutableArrayRef<uint16_t> Order, Node N, Register Result) const;
-  bool applyRules(Node N, Register Result);
-  bool selectByBranch(Node N, Register Result);
+  /// Returns what Do does while there are no registers for other values.
+  bool withoutRegisters(function_ref<bool()> Do);
+  bool orAlone(Node N, function_ref<bool(Node, bool &IsLimited)> Try);
+  Node alone(Node N);
+  /// Like select and branch, but only for the whole expression. IsLimited becomes true
+  /// if a limit of the search was reached.
+  bool trySelect(Node N, Register Result, bool &IsLimited);
+  bool tryBranch(Node Condition, MachineBasicBlock &True,
+                 MachineBasicBlock &False, bool &IsLimited);
+  void write(const Way &W, Node N, Register Result);
+  void writeRule(const Way &W, Node N, Register Result);
+  void writeByBranch(const Way &W, Node N, Register Result);
+  Node rootOf(Node N);
+  Node addition(Node Copy);
   Node opposite(Node Comparison);
+  Node negated(Register Comparison);
+  Node choice(Node Comparison);
+  Node oppositeChoice(Node Choice);
   bool match(const Rule &R, unsigned Index, Node N, Match &M);
   /// Calls Apply with each way in which the rule fits N, until Apply returns
   /// something. Returns the same, or nothing if no way was left.
   std::optional<bool>
   firstMatch(const Rule &R, Node N,
              function_ref<std::optional<bool>(Match &)> Apply);
-  /// Applies a rule that fits. Returns nothing if another one may still do.
-  /// IsRandom says that the next rule is a random one.
-  std::optional<bool> apply(const Rule &R, Match &M, Register Result,
-                            bool IsRandom);
-  /// Puts each value of the rule's replacement for which all uses must get the
-  /// same number in a register. Returns false if that is not possible.
-  bool shareValues(const Rule &R, Match &M);
+  /// Gives each value of the rule's replacement for which all uses must get the
+  /// same number a register. Put gets those that are not in one yet, or are selected
+  /// on their own. Returns false if Put does, or if no register is left.
+  bool shareValues(const Rule &R, Match &M,
+                   function_ref<bool(Node, Register)> Put);
   Node replacement(const Rule &R, unsigned Index, const Match &M);
-  /// Inserts the rule's instructions. Slots has the registers that are known.
-  bool emit(const Rule &R, const Match &M, MutableArrayRef<Register> Slots);
+  Combination combination(const Rule &R, Node N, Match &M);
+  /// Chooses a register for each slot that has none. Put gets each value of the pattern
+  /// with its register, and whether that was known. Returns false if Put does, or if no
+  /// register is left.
+  bool fillSlots(const Rule &R, const Match &M, MutableArrayRef<Register> Slots,
+                 function_ref<bool(Node, Register, bool)> Put);
+  /// Inserts the rule's instructions, with a register for each slot.
+  void emit(const Rule &R, const Match &M, ArrayRef<Register> Slots);
   void emitStep(const RuleStep &Step, ArrayRef<Register> Slots, const Match &M);
   bool keepsOthers(const Rule &R) const;
+  bool canHold(const Rule &R, Register Result) const;
+  bool fitsRegisters(const Rule &R, const Match &M, Register Result,
+                     SmallVectorImpl<Register> &Slots) const;
   /// Memory has the accesses that the instruction can make, and perhaps others of
   /// the wrong kind. Unread has the fixed registers to mark as dead.
   void insert(const MCInstrDesc &Desc, SmallVectorImpl<MachineOperand> &Operands,
               ArrayRef<MachineMemOperand *> Memory, ArrayRef<MCPhysReg> Unread);
   /// Returns no register if none is left.
   Register newRegister();
+  Register newVirtual();
   /// Chooses a new register for a slot that the rule can use there with those of
   /// the other slots. Returns false if none is left.
   bool fillSlot(const Rule &R, unsigned Slot, MutableArrayRef<Register> Slots);
@@ -365,13 +432,23 @@ private:
   DebugLoc DL;
   uint32_t Flags;
   std::deque<SelectNode> Nodes;
-  /// Whether select is looking for a copy, which must not need another copy.
+  /// Whether the search is looking for a copy, which must not need another copy.
   bool IsCopying = false;
-  bool IsTrial = false;
+  /// Whether the search is comparing ways. Nothing may be inserted then.
+  bool IsSearching = false;
+  /// The registers of the instructions that `write` would insert.
+  struct Noted {
+    SmallVector<Register, 8> Read;
+    /// Registers of the program that these instructions calculate themselves.
+    SmallVector<Register, 2> Calculated;
+  };
+  /// If this is not null, `write` inserts nothing, and only notes registers here.
+  Noted *Notes = nullptr;
+  unsigned NumPlanned = 0;
+  /// The planned ways of the next copies that `insert` adds.
+  ArrayRef<const Way *> Copies;
   bool MakesRegisters = true;
   bool IsExpanded = false;
-  /// How many rules are being applied inside one another.
-  unsigned RandomDepth = 0;
   std::optional<LiveRegUnits> InUse;
   SmallVector<Register, 16> Free;
 };
@@ -385,6 +462,8 @@ struct TestConditions {
   /// How many bytes jumps and branches reach at most. If this is less than some
   /// jumps around a jump need, the compiler does not end.
   unsigned Reach = 0;
+  /// LLVM hears that no load or store can add a number to its address.
+  bool NoOffsets = false;
 };
 const TestConditions &testConditions();
 

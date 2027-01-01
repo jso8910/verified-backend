@@ -1,0 +1,14 @@
+load1 => ldrb r0, [r1, #{}]
+load2 => ldrh r0, [r1, #{}]
+load4 => ldr r0, [r1, #{}]
+store1 => strb r0, [r1, #{}]
+store2 => strh r0, [r1, #{}]
+store4 => str r0, [r1, #{}]
+load1.shift => ldrb r0, [r1, r2, lsl #{}]
+load4.shift => ldr r0, [r1, r2, lsl #{}]
+store1.shift => strb r0, [r1, r2, lsl #{}]
+store4.shift => str r0, [r1, r2, lsl #{}]
+add => add r0, r1, #{}
+add => sub r0, r1, #{-}
+compare => cmp r0, #{}
+compare => cmn r0, #{-}

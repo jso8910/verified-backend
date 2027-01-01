@@ -10,7 +10,7 @@ use std::{
 };
 
 use harness::{
-    Group, NotProved, Run, Settings, groups,
+    CheckedRules, Group, NotProved, Optimization, Options, Run, Settings, groups,
     log::{Contradiction, Event, Limit, Line, MovesSp, Reason, RunnerEvent},
     tools::{Answer, Attempt, Call, Changed, EntryDetails, Overview, RuleId},
 };
@@ -29,8 +29,11 @@ mod common;
 mod compile;
 #[path = "common/compiler.rs"]
 mod compiler;
+#[path = "../../rules/tests/steps/examples.rs"]
+mod examples;
 #[path = "../../../tests/hand_written.rs"]
 mod hand_written;
+mod in_steps;
 #[path = "common/times.rs"]
 mod times;
 use common::{LIMIT, folder, model, model_within, versions};
@@ -42,6 +45,7 @@ const SUB: &str = "select sub\n  (sub $a $b)\n  SUB rd=$dst ra=$a rb=$b";
 /// For toymixed. `CADD` changes a register, so the compiler needs this for a rule with it.
 const COPY_FOR_CADD: &str = "select copy\n  (copy $a)\n  CMV rd=$dst rs1=$a";
 const XOR: &str = "select xor\n  (xor $a $b)\n  XOR rd=$dst ra=$a rb=$b";
+const OR: &str = "select or\n  (or $a $b)\n  OR rd=$dst rs1=$a rs2=$b";
 const WRONG: &str = "select or\n  (or $a $b)\n  XOR rd=$dst ra=$a rb=$b";
 const EQ: &str = "select eq\n  (eq $a $b)\n  XOR rd=$t ra=$a rb=$b\n  SLTIU rd=$dst ra=$t imm=1";
 const CONSTANT: &str = "select constant\n  (value #c)\n  LUI rd=$high imm=zext(c >> 16, 16)\n  ORI rd=$dst ra=$high imm=c & 0xffff";
@@ -318,7 +322,7 @@ fn divides_the_entries_of_every_isa() {
     for (machine, abi) in &targets {
         let model = TargetModel::derive(machine, abi).unwrap();
         let empty = RuleSet::parse(&model, "").unwrap();
-        let entries = harness::work_list(&model, &empty).unwrap().entries;
+        let entries = harness::work_list(&model, &empty, &[]).unwrap().entries;
         let all: BTreeSet<_> = entries.iter().map(|entry| entry.name.clone()).collect();
         for most in [1, 7, usize::MAX] {
             let groups = groups(&entries, most);
@@ -899,6 +903,93 @@ fn check(run: &Run, rule: &str) -> Result<Answer, String> {
     run.call_json("a", "check", &json!({ "rules": rule }))
 }
 
+/// Q416.1 and Q500: what an agent gets from those that it replaces.
+#[test]
+fn the_next_agent_gets_the_rules_that_were_only_checked() {
+    let folder = folder("only-checked");
+    let named = |rule: &str, name: &str| {
+        let (_, rest) = rule.split_once('\n').unwrap();
+        format!("select {name}\n{rest}")
+    };
+    let left = |run: &Run, agents: &[&str]| {
+        let agents: Vec<_> = agents.iter().map(|&agent| agent.to_owned()).collect();
+        run.checked_rules(&agents).unwrap()
+    };
+    let check_as = |run: &Run, agent: &str, rules: &[&str]| {
+        let rules = json!({ "rules": rules.join("\n") });
+        run.call_json(agent, "check", &rules).unwrap()
+    };
+    let run = start(model("toymin"), &folder);
+    assign_all(&run, "a");
+    assert_eq!(left(&run, &["a"]), CheckedRules::default());
+    // Only the proved ones of a call count.
+    let wrong = named(ADD, "wrong").replace("(add", "(or");
+    check_as(&run, "a", &[ADD, &wrong, SUB]);
+    assert_eq!(left(&run, &["a"]).rules, [SUB, ADD]);
+    // The same rule again is there once, with its last text, whatever its name is.
+    let renamed = named(ADD, "again");
+    check_as(&run, "a", &[&renamed]);
+    assert_eq!(left(&run, &["a"]).rules, [&renamed, SUB]);
+    let third = SUB.replace("sub", "xor").replace("SUB", "XOR");
+    // The rules of others are only for those that replace them.
+    let swapped = ADD.replace("ra=$a rb=$b", "ra=$b rb=$a");
+    assert_ne!(swapped, ADD);
+    check_as(&run, "b", &[&swapped]);
+    assert_eq!(left(&run, &["b"]).rules, [&*swapped]);
+    assert_eq!(left(&run, &["a", "b"]).rules, [&swapped, &renamed, SUB]);
+    assert_eq!(left(&run, &["c"]), CheckedRules::default());
+    // Neither an error nor a `check` with `run` has rules.
+    assert!(check(&run, "select").is_err());
+    // A submitted rule is not in the list, also if it was refused. Another form of it is.
+    let refused = submit(&run, "a", &[SUB, &wrong]);
+    assert!(!refused.is_done);
+    assert_eq!(left(&run, &["a"]).rules, [&*renamed]);
+    assert!(submit(&run, "a", &[ADD]).is_done);
+    assert_eq!(left(&run, &["a", "b"]).rules, [&*swapped]);
+
+    // Everything follows from the log.
+    let expected = left(&run, &["a", "b"]);
+    drop(run);
+    let run = resume(model("toymin"), &folder);
+    assert_eq!(left(&run, &["a", "b"]), expected);
+    drop(run);
+    // The limit is for the list as it is shown, with what is around the rules.
+    let two = CheckedRules {
+        rules: vec![swapped.clone(), third.clone()],
+        left_out: 0,
+    };
+    let one = CheckedRules {
+        rules: vec![swapped.clone()],
+        left_out: 1,
+    };
+    let length = |list: &CheckedRules| list.shown().chars().count();
+    let run = resume(model("toymin"), &folder);
+    check_as(&run, "a", &[&third]);
+    check_as(&run, "b", &[&swapped]);
+    assert_eq!(left(&run, &["a", "b"]), two);
+    drop(run);
+    let none = CheckedRules {
+        rules: vec![],
+        left_out: 2,
+    };
+    for (most, expected) in [
+        (length(&two), &two),
+        (length(&two) - 1, &one),
+        (length(&one), &one),
+        (length(&one) - 1, &none),
+    ] {
+        let short = Settings {
+            checked_characters: most,
+            ..settings()
+        };
+        let rules = folder.join("rules");
+        let run = Run::resume(model("toymin"), &folder, RUN, &rules, short).unwrap();
+        let some = left(&run, &["a", "b"]);
+        assert_eq!(some, *expected, "{most}");
+        assert!(length(&some) <= most.max("[]".len()));
+    }
+}
+
 /// Makes the last answers of calls about this rule the opposite ones.
 fn say_the_opposite(folder: &Path, rule: &str) {
     edit_answers(folder, rule, |old| {
@@ -1246,6 +1337,43 @@ fn a_continued_run_knows_its_files() {
     }
 }
 
+/// Q382. A `vb prove` is at work while the run writes its files again and then finds a
+/// contradiction. The old answers must not replace it.
+#[test]
+fn old_proofs_do_not_replace_those_of_a_run() {
+    let model = model("toymixed");
+    let folder = folder("replaced-files");
+    let finished = folder.join("rules");
+    let file = finished.join("toymixed").join(RUN).join("toymixed.proofs");
+    let run = start_alone(model, &folder);
+    add(&run, "a", &[COPY_FOR_CADD, TWICE]);
+    run.write_unfinished(&finished, &versions(model)).unwrap();
+    // `vb prove` starts here.
+    let lock = proofs::Lock::of(&file.with_extension("rules")).unwrap();
+    let old = ProofFile::read(&fs::read_to_string(&file).unwrap()).unwrap();
+    let mut saver = lock.saver(&file, Some(&old));
+    saver.save(&old).unwrap();
+
+    add(&run, "a", &[OR]);
+    run.write_unfinished(&finished, &versions(model)).unwrap();
+    drop(run);
+    say_the_opposite(&folder, "twice");
+    let error = Run::resume(model, &folder, RUN, &finished, settings()).err();
+    let error = error.unwrap();
+    assert!(error.starts_with("SERIOUS MISTAKE"), "{error}");
+    assert!(!error.contains("does not say this"), "{error}");
+    let new = fs::read_to_string(&file).unwrap();
+    assert!(
+        new.contains(" not-sp contradicted ") && new.contains("\nor "),
+        "{new}"
+    );
+
+    // It ends here.
+    let error = saver.save(&old).unwrap_err();
+    assert!(error.contains("somebody has replaced"), "{error}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), new);
+}
+
 /// An old log has a line for each rule, which does not say what it is about. The rule then
 /// counts as wrong.
 #[test]
@@ -1318,7 +1446,7 @@ fn a_rule_that_is_wrong_now_is_wrong_in_the_file() {
     replace_in_log(&folder, "  OR rd", "  XOR rd");
     let before = fs::read_to_string(log(&folder)).unwrap();
     let mut set = RuleSet::parse(model, &format!("{ADD}\n\n{WRONG}\n")).unwrap();
-    let hash = proofs::rule_hash(model, &set.rules[1]).unwrap();
+    let hash = proofs::rule_hash(model, &set.rules[1], None).unwrap();
     let lines = honest.lines().map(|line| {
         let words: Vec<_> = line.split(' ').collect();
         match words[0] {
@@ -1564,13 +1692,14 @@ fn a_covered_entry_stays_decided() {
     }
     let rotate = "rewrite rotl_b\n  (rotl $a $b)\n  \
                   (or (shl $a (and $b 31)) (shru $a (and (sub 0 $b) 31)))";
-    // This is right and ends, but only after millions of steps.
-    let slowly = "rewrite rotl_c\n  (rotl $a #c)\n  if c > 31\n  (rotl $a #(c - 32))";
+    // This is right, but the operation only grows.
+    let slowly = "rewrite rotl_c\n  (rotl $a $b)\n  (rotl (xor $a 0) $b)";
     let state = || entry(&run, "`rotl`").entry.state;
     let first = add(&run, "a", &[rotate]);
     assert_eq!(state(), State::Covered);
 
-    let changed = submit(&run, "a", &[slowly]);
+    let rotate_id = id("rotl_b", &first);
+    let changed = replace(&run, "a", &[&rotate_id], &[slowly]);
     let [reason] = &changed.refused[..] else {
         panic!("{changed:?}");
     };
@@ -1581,9 +1710,11 @@ fn a_covered_entry_stays_decided() {
 
     // What counts is the state after the whole submission. This one leaves it open first.
     let remove = |id: RuleId| change(&run, "a", "remove_rule", json!({ "rule": id }));
-    assert!(!remove(id("rotl_b", &first)).is_done);
-    assert!(!replace(&run, "a", &[&id("rotl_b", &first)], &[rotate, slowly]).is_done);
-    assert_eq!(names(&run).len(), all.len() + 1);
+    assert!(!remove(rotate_id.clone()).is_done);
+    // The compiler does without the new one, so the old one is enough.
+    assert!(replace(&run, "a", &[&rotate_id], &[rotate, slowly]).is_done);
+    assert_eq!(state(), State::Covered);
+    assert_eq!(names(&run).len(), all.len() + 2);
     drop(run);
 
     // From open to undecided, and other rules can still come.
@@ -1593,19 +1724,13 @@ fn a_covered_entry_stays_decided() {
     let (last, others) = texts.split_last().unwrap();
     add(&run, "a", others);
     assert_eq!(state(), State::Open);
-    let both = add(&run, "a", &[rotate, slowly]);
+    let new = add(&run, "a", &[slowly]);
     assert_eq!(state(), State::Undecided);
-    let rotl = both.entries.iter().find(|entry| entry.name == "`rotl`");
+    let rotl = new.entries.iter().find(|entry| entry.name == "`rotl`");
     assert_eq!(rotl.unwrap().state, State::Undecided);
     add(&run, "a", &[last]);
     assert_eq!(state(), State::Undecided);
-    let changed = change(
-        &run,
-        "a",
-        "remove_rule",
-        json!({ "rule": id("rotl_c", &both) }),
-    );
-    assert!(changed.is_done, "{changed:?}");
+    add(&run, "a", &[rotate]);
     assert_eq!(state(), State::Covered);
 }
 
@@ -1628,7 +1753,10 @@ fn rewrites_that_lead_back_are_refused_at_once() {
     };
     let itself = rewrite("same", "(rotl $a #c)", "(rotl $a #c)");
     let text = "the rewrite `same` leads back to itself, for example the pattern of `same` for #c";
-    refused(submit(&run, "a", &[&itself]), &[text, "never finish"]);
+    refused(
+        submit(&run, "a", &[&itself]),
+        &[text, "no other rule helps"],
+    );
     assert_eq!(entry(&run, "`rotl`").entry.state, State::Open);
 
     // Each one alone ends, but not both.
@@ -2437,8 +2565,10 @@ fn refuses_what_is_over_a_limit() {
     assert_eq!(known.run_instructions, 50);
     assert_eq!(known.report_characters, 10_000);
     assert_eq!(known.calls_at_once, 4);
+    assert_eq!(known.proofs_at_once.get(), 16);
     assert_eq!(known.call_bytes, 131_072);
     assert_eq!(known.shown_characters, 100_000);
+    assert_eq!(known.checked_characters, 10_000);
 
     let folder = folder("limits");
     let both = [ADD, SUB].join("\n");
@@ -2599,14 +2729,92 @@ fn finds_instructions_with_their_meaning() {
         names(json!({ "name": "ADD", "operation": "jump" })),
         [""; 0]
     );
+    // The names of operations in rules.
+    let words = find(json!({ "operation": "shrs" })).unwrap().words.unwrap();
+    let expected = "The effects have no word `shrs`, so these are the instructions with `>>`.";
+    assert!(words.starts_with(expected), "{words}");
+    assert_eq!(
+        names(json!({ "operation": "add" })),
+        names(json!({ "operation": "+" }))
+    );
+    assert_eq!(find(json!({ "operation": "+" })).unwrap().words, None);
+    let error = find(json!({ "operation": "bitreverse" })).unwrap_err();
+    assert!(error.contains("no word for `bitreverse`"), "{error}");
 
     for wrong in [
-        json!({ "operation": "add" }),
+        json!({ "operation": "plus" }),
         json!({ "changes": ["flag_x"] }),
         json!({ "operands": ["immediate"] }),
         json!({ "opcode": 1 }),
     ] {
         assert!(find(wrong.clone()).is_err(), "{wrong}");
+    }
+}
+
+/// Some instructions of ARM have thousands of characters, and agents asked for many at once.
+#[test]
+fn long_answers_about_instructions_come_in_parts() {
+    let find = |isa, name, characters: Option<usize>, count| {
+        let mut settings = settings();
+        settings.full_matches = count;
+        if let Some(characters) = characters {
+            settings.listed_characters = characters;
+        }
+        let run = Run::start(model(isa), &folder(name), RUN, settings).unwrap();
+        move |arguments| match run.call_json("a", "find_instructions", &arguments) {
+            Ok(answer) => Ok(json!(answer)),
+            Err(error) => Err(error),
+        }
+    };
+    let list = |answer: &Value, what: &str| answer[what].as_array().unwrap().clone();
+    let named = |answer: &Value| {
+        let shown = list(answer, "instructions").into_iter();
+        shown.map(|one| one["name"].clone()).collect::<Vec<_>>()
+    };
+    // An ISA with few instructions is not cut.
+    let small = find("toymin", "few-instructions", None, 100)(json!({})).unwrap();
+    assert!(named(&small).len() > 10 && list(&small, "others").is_empty());
+    assert_eq!(small.get("note"), None);
+
+    let whole = find("toyflags", "whole-instructions", Some(1_000_000), 1_000)(json!({})).unwrap();
+    let all = named(&whole);
+    let length = |value: &Value| value.to_string().chars().count();
+    // The names of all count first, and three instructions fit exactly.
+    let meanings = &list(&whole, "instructions")[..3];
+    let edge = length(&json!(all)) + meanings.iter().map(length).sum::<usize>();
+    for (folder, characters, count, shown) in [
+        ("at-the-limit", edge, 1_000, 3),
+        ("below-the-limit", edge - 1, 1_000, 2),
+        ("only-two", edge, 2, 2),
+        ("no-room", 0, 1_000, 1),
+    ] {
+        let find = find("toyflags", folder, Some(characters), count);
+        let first = find(json!({})).unwrap();
+        assert_eq!(named(&first), all[..shown], "{folder}");
+        // The name in the note leads to the next part, until nothing is left.
+        let (mut seen, mut part) = (vec![], first);
+        loop {
+            let shown = named(&part);
+            let last = shown.last().expect("each part has an instruction").clone();
+            seen.extend(shown);
+            assert_eq!(list(&part, "others"), all[seen.len()..], "{folder}");
+            let Some(note) = part.get("note") else { break };
+            let note = note.as_str().unwrap();
+            let left = format!("{} more instructions fit", all.len() - seen.len());
+            let next = format!("`{}` as `after`", last.as_str().unwrap());
+            assert!(note.starts_with(&left) && note.contains(&next), "{note}");
+            part = find(json!({ "after": last })).unwrap();
+        }
+        assert_eq!(seen, all, "{folder}");
+        // Nothing comes after the last one, but that is no reason for fewer filters.
+        let end = find(json!({ "after": all.last() })).unwrap();
+        assert_eq!((named(&end), list(&end, "others")), (vec![], vec![]));
+        assert_eq!(end["notation"], whole["notation"]);
+        // `SUB` exists, but it is not in this list.
+        for wrong in ["SUB", "nothing"] {
+            let why = find(json!({ "name": "ADD", "after": wrong })).unwrap_err();
+            assert!(why.contains(&format!("`{wrong}`")) && why.contains("without `after`"));
+        }
     }
 }
 
@@ -2788,11 +2996,15 @@ fn a_refusal_names_all_problems() {
 /// An agent that leaves out what its submission needs gets further away from the solution.
 #[test]
 fn a_refusal_calls_a_rule_unneeded_only_if_that_is_certain() {
-    let run = start(model("toymin"), &folder("partly_needed"));
-    run.assign("a", &["`xor`".into(), "`eq`".into()]).unwrap();
-    run.assign("b", &["`sub`".into(), "`or`".into(), "`and`".into()])
-        .unwrap();
-    run.assign("c", &["a constant".into()]).unwrap();
+    let start = |name: &str| {
+        let run = start(model("toymin"), &folder(name));
+        run.assign("a", &["`xor`".into(), "`eq`".into()]).unwrap();
+        run.assign("b", &["`sub`".into(), "`or`".into(), "`and`".into()])
+            .unwrap();
+        run.assign("c", &["a constant".into()]).unwrap();
+        run
+    };
+    let run = start("partly_needed");
     let rewrite = "rewrite xor\n  (xor $a $b)\n  (sub (or $a $b) (and $a $b))";
     let or = WRONG.replace("XOR", "OR");
     let and = "select and\n  (and $a $b)\n  AND rd=$dst ra=$a rb=$b";
@@ -2821,10 +3033,19 @@ fn a_refusal_calls_a_rule_unneeded_only_if_that_is_certain() {
     assert_eq!(two[..2], [same("sub"), same("or")]);
     assert!(two.len() == 3 && has(&two, "`xor` would"), "{two:?}");
     assert!(!has(&two, "Leave it out"));
-    assert!(!has(
-        &refused(&[rewrite, SUB, &or, and]),
-        "none of your entries"
-    ));
+    // With all three, it is accepted, and none is unneeded. No rule writes a constant yet, but
+    // that is an entry of its own and says nothing about the rewrite.
+    let other = start("all_needed");
+    let old_xor = id("xor", &add(&other, "a", &[XOR]));
+    let all = replace(&other, "a", &[&old_xor], &[rewrite, SUB, &or, and]);
+    assert!(all.is_done && all.refused.is_empty(), "{all:?}");
+    assert!(all.warnings.is_empty(), "{all:?}");
+    let for_others = all.for_others.iter();
+    let for_others: Vec<_> = for_others.map(|o| (&*o.rule, o.filled.join(" "))).collect();
+    let expected = ["sub", "or", "and"].map(|name| (name, format!("`{name}`")));
+    assert_eq!(for_others, expected);
+    assert_eq!(state(&other, "`xor`"), State::Covered);
+    assert_eq!(state(&other, "a constant"), State::Open);
 
     // The submission is right without these, also without both together.
     let better = XOR.replace("select xor", "select better");
@@ -3020,6 +3241,7 @@ fn nobody_sees_the_steps_of_the_proof_helper() {
     let run = resume(model, &folder);
     let mut calls = vec![
         ("work_list", json!({})),
+        ("work_list", json!({ "facts": true })),
         ("find_instructions", json!({})),
         ("check", json!({ "rules": ADD })),
         ("submit_rule", json!({ "rules": ADD })),
@@ -3054,6 +3276,7 @@ fn no_agent_sees_a_time_or_a_method() {
         seen.insert(match &answer {
             Ok(Answer::WorkList(_)) => "work list",
             Ok(Answer::Entry(_)) => "entry",
+            Ok(Answer::Facts(_)) => "facts",
             Ok(Answer::Instructions(_)) => "instructions",
             Ok(Answer::Check(_)) => "check",
             Ok(Answer::Ran(_)) => "ran",
@@ -3063,6 +3286,24 @@ fn no_agent_sees_a_time_or_a_method() {
             Ok(Answer::Function(_)) => "function",
             Ok(Answer::Building(_)) => "building",
             Ok(Answer::Report(_)) => "report",
+            // `optimization.rs` checks these.
+            Ok(
+                Answer::Submissions(_)
+                | Answer::Submission(_)
+                | Answer::WholeSubmission(_)
+                | Answer::Areas(_)
+                | Answer::Rules(_)
+                | Answer::Notes(_)
+                | Answer::Note(_)
+                | Answer::AllNotes(_)
+                | Answer::Accept(_)
+                | Answer::Done(_)
+                | Answer::NobodyAnswers(_)
+                | Answer::RunOverview(_)
+                | Answer::LeaderNews(_)
+                | Answer::RoundEnded(_)
+                | Answer::WithNews(_),
+            ) => panic!("an answer of an optimization: {answer:?}"),
             Err(_) => "error",
         });
         let answer = json!(answer).to_string();
@@ -3081,6 +3322,7 @@ fn no_agent_sees_a_time_or_a_method() {
     }
     let answer = ask(&run, "work_list", json!({ "entry": "`add`" }));
     assert!(answer.contains("the time was not enough"), "{answer}");
+    ask(&run, "work_list", json!({ "facts": true }));
     // The log still has the limit.
     let Event::Answered { questions, .. } = &lines(&folder.join("proof"))[3].event else {
         panic!("the answer to `check`");
@@ -3162,6 +3404,7 @@ fn no_agent_sees_a_time_or_a_method() {
         "compiled",
         "entry",
         "error",
+        "facts",
         "function",
         "instructions",
         "ran",
@@ -3174,8 +3417,9 @@ fn no_agent_sees_a_time_or_a_method() {
     // What an agent reads before its first call.
     let descriptions = json!(harness::tools::descriptions()).to_string();
     assert_eq!(time_in(&descriptions), None);
-    let prompts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts/selection");
-    let folders = [&prompts, &prompts.join("compile")].map(|folder| fs::read_dir(folder).unwrap());
+    let prompts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts");
+    let folders = ["selection", "selection/compile", "shared", "optimization"]
+        .map(|folder| fs::read_dir(prompts.join(folder)).unwrap());
     let files = folders
         .into_iter()
         .flatten()

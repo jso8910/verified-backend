@@ -5,6 +5,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     fmt,
     slice::from_ref,
+    sync::Arc,
 };
 
 use isa_abi::registers::{Preservation, ReturnAddress};
@@ -15,14 +16,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Action, Node, Rule, RuleSet,
+    cases::KnownCases,
     check::{unequal_inputs, unusable},
-    compiler::{Answer, Compiler, Endless, Free, Register, Stage, Tree, Undecided},
+    compiler::{
+        Answer, Compiler, Endless, Free, Register, Stage, Tree, Undecided, with_enough_stack,
+    },
     frame_values::MAX_FRAME_VALUES,
     idiom::address_registers,
     number::{Constants, Number, NumberOperator},
     operation::{Binary, Comparison, OPERATIONS, Operation, Ternary},
     paths::{Failure, name as constant_name},
-    registers::Registers,
 };
 
 #[derive(Clone, Debug, Serialize)]
@@ -271,6 +274,12 @@ fn is_replaced(operation: Operation) -> bool {
         Operation::Unary(_) | Operation::Ternary(_) => true,
         _ => false,
     }
+}
+
+/// Whether the legalizer leaves this operation to the rules.
+fn is_legal<'r>(mut rules: impl Iterator<Item = &'r Rule>, operation: Operation) -> bool {
+    let is_for = |rule: &Rule| matches!(&rule.pattern, Node::Operation(o, _) if *o == operation);
+    !is_replaced(operation) || rules.any(|rule| rule.is_general() && is_for(rule))
 }
 
 /// Whether LLVM makes this operation only if there is a rule for it.
@@ -858,6 +867,8 @@ struct Unknown {
 /// compiler's rules.
 struct Review<'a> {
     compiler: &'a Compiler<'a>,
+    /// They cover nothing, but make operations that other rules can be for.
+    combines: &'a [Rule],
     is_used: &'a [bool],
 }
 
@@ -867,22 +878,18 @@ impl<'a> Review<'a> {
         rules.filter(|(index, _)| self.is_used[*index])
     }
 
-    /// Whether the legalizer leaves this operation to the rules.
+    /// See [`is_legal`].
     fn is_legal(&self, operation: Operation) -> bool {
-        let is_for =
-            |rule: &Rule| matches!(&rule.pattern, Node::Operation(o, _) if *o == operation);
-        !is_replaced(operation)
-            || self
-                .rules()
-                .any(|(_, rule)| rule.is_general() && is_for(rule))
+        is_legal(self.rules().map(|(_, rule)| rule), operation)
     }
 
     /// Whether a replacement has this operation.
-    fn is_made_by_rewrite(&self, wanted: Operation) -> bool {
-        self.rules().any(|(_, rule)| {
+    fn is_made_by_rule(&self, wanted: Operation) -> bool {
+        let selecting = self.rules().map(|(_, rule)| rule);
+        selecting.chain(self.combines).any(|rule| {
             let replacement = match &rule.action {
-                Action::Rewrite(node) => node,
-                Action::Select(_) | Action::Combine(_) => return false,
+                Action::Rewrite(node) | Action::Combine(node) => node,
+                Action::Select(_) => return false,
             };
             let mut found = false;
             replacement.visit(&mut |n| found |= matches!(n, Node::Operation(o, _) if *o == wanted));
@@ -919,7 +926,7 @@ impl<'a> Review<'a> {
         } else {
             None
         };
-        let own = own.filter(|_| !self.is_made_by_rewrite(*operation));
+        let own = own.filter(|_| !self.is_made_by_rule(*operation));
         let mut operands = operands.iter();
         own.or_else(|| match operation {
             Operation::Value if is_root => None,
@@ -935,8 +942,8 @@ impl<'a> Review<'a> {
             .select(self.is_used, tree, constants, None, None, &free)
     }
 
-    /// The state of an entry and what is wrong with it. Also adds rewrites that
-    /// may never end, and accesses to the stack frame whose values cannot be counted.
+    /// The state of an entry and what is wrong with it. Also adds rewrites that were not
+    /// followed to their end, and accesses to the stack frame whose values cannot be counted.
     fn state(&self, wanted: &Wanted, unknown: &mut Unknown) -> (State, Option<String>) {
         let Unknown {
             undecided,
@@ -957,28 +964,30 @@ impl<'a> Review<'a> {
         // A required entry that is not decided counts as open. For an optional one,
         // something else can still be an error.
         let mut why_undecided = None;
-        let mut is_decided = |answer: &Answer, text: &str, constants: &[String]| {
+        let mut check = |answer: Result<Answer, String>, text: &str| {
+            let answer = answer?;
+            let constants = &["c".to_owned()];
+            uses_branch |= answer.uses_branch;
+            unanswered.extend(answer.unanswered.iter().copied());
             for case in &answer.undecided {
                 let last = case.chain.last().expect("one was not followed").clone();
                 undecided.entry(last).or_insert_with(|| chain_of(case));
             }
             if let Some(example) = answer.failed.first() {
-                return Err(example_of(text, constants, example));
+                let mut problem = example_of(text, constants, example);
+                if let Some(Endless { cycle, .. }) = &answer.endless {
+                    problem += &format!(". Here, {}", Endless::text(&unique(cycle)));
+                }
+                return Err(problem);
             }
-            match answer.undecided.first() {
-                Some(case) if wanted.entry.is_required => Err(gave_up(text, constants, case)),
-                Some(case) => {
-                    why_undecided.get_or_insert_with(|| gave_up(text, constants, case));
+            match why_no_answer(&answer, text, constants) {
+                Some(why) if wanted.entry.is_required => Err(why),
+                Some(why) => {
+                    why_undecided.get_or_insert(why);
                     Ok(())
                 }
                 None => Ok(()),
             }
-        };
-        let mut check = |answer: Result<Answer, String>, text: &str, constants: &[String]| {
-            let answer = answer?;
-            uses_branch |= answer.uses_branch;
-            unanswered.extend(answer.unanswered.iter().copied());
-            is_decided(&answer, text, constants)
         };
         let result = if let Need::Frame(tasks) = need {
             tasks.iter().try_for_each(|task| {
@@ -990,7 +999,7 @@ impl<'a> Review<'a> {
                     task.result,
                     &task.free,
                 );
-                check(answer, &task.text, &["c".into()])?;
+                check(answer, &task.text)?;
                 if !matches!(task.free, Free::New { is_allocated: true }) {
                     return Ok(());
                 }
@@ -1006,7 +1015,7 @@ impl<'a> Review<'a> {
         } else {
             let constants = usize::from(matches!(need, Need::Constant));
             let mut programs = need.programs().into_iter();
-            programs.try_for_each(|tree| check(self.select(tree, constants), "", &["c".into()]))
+            programs.try_for_each(|tree| check(self.select(tree, constants), ""))
         };
         if let Err(mut problem) = result {
             for (_, rule) in self.rules().filter(|(index, _)| unanswered.contains(index)) {
@@ -1019,7 +1028,7 @@ impl<'a> Review<'a> {
             }
             return (bad, Some(problem));
         }
-        // The compiler tries no other rule after a rewrite.
+        // The compiler calculates these numbers before it knows whether it uses the rewrite.
         let rewrites = self.rules().filter(|(_, rule)| {
             let is_rewrite = match rule.action {
                 Action::Rewrite(_) => true,
@@ -1029,15 +1038,9 @@ impl<'a> Review<'a> {
                 && need.is_about(&rule.pattern)
                 && self.why_never_made(&rule.pattern, true).is_none()
         });
-        for (index, rule) in rewrites {
-            if let Err(problem) = self.check_rewrite(index, &mut is_decided) {
-                return (
-                    bad,
-                    Some(format!(
-                        "the result of the rewrite `{}`: {problem}",
-                        rule.name
-                    )),
-                );
+        for (index, _) in rewrites {
+            if let Err(problem) = self.compiler.check_numbers(index) {
+                return (bad, Some(problem));
             }
         }
         let state = match (&why_undecided, uses_branch) {
@@ -1083,57 +1086,29 @@ impl<'a> Review<'a> {
                 place(example)
             )));
         }
-        if let Some(case) = answer.undecided.first() {
+        if let Some(why) = why_no_answer(&answer, &task.text, &constants) {
             return Err(format!(
-                "{}. Fewer rewrites, or fewer rules for different constants, can help",
-                gave_up(&task.text, &constants, case)
+                "{why}. Fewer rewrites, or fewer rules for different constants, can help"
             ));
         }
         match answer.failed.first() {
-            Some(example) => Err(format!("no rule applies, for example {}", place(example))),
             // The first walk stops at values with an entry of their own, so only this one
-            // sees all of it.
-            None if answer.uses_branch => Ok(Some(format!(
+            // sees all of it. Before register allocation, a branch is enough for them.
+            Some(example) if answer.lacks_late_branch => Ok(Some(format!(
                 "it needs a `select` without a rule, and the compiler cannot make a branch here \
                  any more, for example {}",
-                task.text
+                place(example)
             ))),
+            Some(example) => Err(format!("no rule applies, for example {}", place(example))),
             None => Ok(None),
         }
     }
 
-    /// Selects the program that a rewrite is for, also with constants as its
-    /// operands.
-    fn check_rewrite(
-        &self,
-        index: usize,
-        mut is_decided: impl FnMut(&Answer, &str, &[String]) -> Result<(), String>,
-    ) -> Result<(), String> {
-        for (tree, constants) in programs_of(self.compiler, index)? {
-            let answer = self.select(tree, constants.len())?;
-            is_decided(&answer, "", &constants)?;
-        }
-        Ok(())
-    }
-
     /// Rules without any effect.
     fn warnings(&self) -> Result<Vec<Warning>, String> {
-        // The registers that all of a rule's values can be in, and those that at
-        // least one can.
-        let registers = |rule: &Rule| -> Result<_, String> {
-            let registers = Registers::new(self.compiler.model, rule)?;
-            let classes = registers.classes().map(|(_, class)| class.to_vec());
-            let classes: Vec<_> = classes.collect();
-            let some: HashSet<_> = classes.iter().flatten().copied().collect();
-            let all = move |register: &_| classes.iter().all(|class| class.contains(register));
-            Ok((all, some))
-        };
         let mut warnings = vec![];
         for (index, rule) in self.rules() {
-            let (_, own) = registers(rule)?;
-            let is_wide =
-                |other: &Rule| registers(other).is_ok_and(|(in_all, _)| own.iter().all(in_all));
-            let hidden = self.compiler.why_hidden(index, is_wide)?;
+            let hidden = self.compiler.why_hidden(index)?;
             let Some(text) = hidden.or_else(|| self.why_never_made(&rule.pattern, true)) else {
                 continue;
             };
@@ -1182,7 +1157,7 @@ fn programs_of(compiler: &Compiler, index: usize) -> Result<Vec<(Tree, Vec<Strin
     programs.collect()
 }
 
-/// Rewrites that surely lead back to each other, so the compiler never finishes.
+/// Rewrites that surely lead back to each other, so they help nobody.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Cycle {
     /// The names of the rules, each one once, in the order in which they lead to each
@@ -1194,11 +1169,23 @@ pub struct Cycle {
     pub values: Option<String>,
 }
 
+/// Each name once, in the same order.
+fn unique(names: &[String]) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    let names = names.iter().filter(|name| seen.insert(*name));
+    names.cloned().collect()
+}
+
 /// Follows every rewrite, also those for operations that nothing covers yet. Rewrites
 /// that may end are not in the answer, however long they take: the list calls such an
-/// entry undecided, and some of them never end either.
-pub fn cycles(model: &TargetModel, rules: &RuleSet) -> Result<Vec<Cycle>, NoList> {
-    let compiler = Compiler::new(model, rules).map_err(NoList::Refused)?;
+/// entry undecided. Neither are those after which another rule has a way, because the
+/// compiler takes that one.
+pub fn cycles(cases: &Arc<KnownCases>, rules: &RuleSet) -> Result<Vec<Cycle>, NoList> {
+    with_enough_stack(|| find_cycles(cases, rules))
+}
+
+fn find_cycles(cases: &Arc<KnownCases>, rules: &RuleSet) -> Result<Vec<Cycle>, NoList> {
+    let compiler = Compiler::with_cases(cases, rules).map_err(NoList::Refused)?;
     let mut cycles: Vec<Cycle> = vec![];
     for (index, rule) in compiler.rules().enumerate() {
         match rule.action {
@@ -1211,9 +1198,8 @@ pub fn cycles(model: &TargetModel, rules: &RuleSet) -> Result<Vec<Cycle>, NoList
             else {
                 continue;
             };
-            let mut seen = BTreeSet::new();
-            let mut rules = cycle;
-            rules.retain(|name| seen.insert(name.clone()));
+            let rules = unique(&cycle);
+            let seen: BTreeSet<_> = rules.iter().cloned().collect();
             let is_known = |old: &Cycle| old.rules.iter().cloned().collect::<BTreeSet<_>>() == seen;
             if !cycles.iter().any(is_known) {
                 cycles.push(Cycle {
@@ -1264,28 +1250,46 @@ impl WorkList {
     /// If a question to the solver has no answer, this is an error, or the entry that it
     /// is about has the error as its problem.
     pub fn new(model: &TargetModel, rules: &RuleSet) -> Result<Self, String> {
-        Self::of(&Compiler::new(model, rules)?)
+        Self::with_combines(model, rules, &[])
+    }
+
+    /// The same for a compiler that also has these `combine` rules, which
+    /// [`RuleSet::split_combines`] gives. They change only the warnings.
+    pub fn with_combines(
+        model: &TargetModel,
+        rules: &RuleSet,
+        combines: &[Rule],
+    ) -> Result<Self, String> {
+        with_enough_stack(|| Self::of(&Compiler::new(model, rules)?, combines))
     }
 
     /// The same list, but only if every question to the solver had an answer. Otherwise,
     /// an entry could look open or broken only because the computer was busy.
     pub fn decided(model: &TargetModel, rules: &RuleSet) -> Result<Self, NoList> {
-        let compiler = Compiler::new(model, rules).map_err(NoList::Refused)?;
-        Self::decided_by(&compiler)
+        Self::decided_with(&KnownCases::new(model), rules)
+    }
+
+    /// The same list, but the solver only gets the questions that are new.
+    pub fn decided_with(cases: &Arc<KnownCases>, rules: &RuleSet) -> Result<Self, NoList> {
+        with_enough_stack(|| {
+            let compiler = Compiler::with_cases(cases, rules).map_err(NoList::Refused)?;
+            Self::decided_by(&compiler)
+        })
     }
 
     fn decided_by(compiler: &Compiler) -> Result<Self, NoList> {
-        let list = Self::of(compiler);
+        let list = Self::of(compiler, &[]);
         match compiler.failure() {
             Some(failure) => Err(failure.into()),
             None => list.map_err(NoList::Refused),
         }
     }
 
-    fn of(compiler: &Compiler) -> Result<Self, String> {
+    fn of(compiler: &Compiler, combines: &[Rule]) -> Result<Self, String> {
         let model = compiler.model;
         let review = Review {
             compiler,
+            combines,
             is_used: &vec![true; compiler.rules().count()],
         };
         let mut unknown = Unknown::default();
@@ -1310,7 +1314,7 @@ impl WorkList {
         }
         let undecided = unknown.undecided.into_iter().map(|(rule, chain)| Warning {
             rule,
-            text: format!("the tool {chain}. If no condition ends it, the compiler never finishes"),
+            text: format!("the tool {chain}. The compiler does not follow them any further either"),
         });
         let mut warnings = review.warnings()?;
         warnings.extend(undecided);
@@ -1529,15 +1533,69 @@ impl fmt::Display for Warning {
     }
 }
 
+/// The first operation of a tree that LLVM replaces before the rules see it. It becomes
+/// other operations, or a library call.
+pub fn replaced_operation(tree: &Node, selecting: &RuleSet) -> Option<Operation> {
+    let mut found = None;
+    tree.visit(&mut |node| {
+        if let Node::Operation(operation, _) = node
+            && found.is_none()
+            && !is_legal(selecting.rules.iter(), *operation)
+        {
+            found = Some(*operation);
+        }
+    });
+    found
+}
+
 impl RuleSet {
+    /// Whether the compiler with the selection rules of this set can have these `combine`
+    /// rules, which [`RuleSet::split_combines`] gives. It is an error if a replacement has
+    /// an operation that no selection rule covers for any registers: a larger rule can
+    /// cover it, but not in each program. The warnings name the rules without an effect.
+    pub fn check_combines(&self, combines: &[Rule]) -> Result<Vec<Warning>, String> {
+        let mut warnings = vec![];
+        let mut errors = vec![];
+        for rule in combines {
+            let Action::Combine(replacement) = &rule.action else {
+                panic!("`{}` is no `combine` rule", rule.name);
+            };
+            if let Some(operation) = replaced_operation(replacement, self) {
+                errors.push(format!(
+                    "the rule `{}`: its replacement has `{}`, which no selection rule covers for \
+                     any registers",
+                    rule.name,
+                    operation.name()
+                ));
+            }
+            if let Some(operation) = replaced_operation(&rule.pattern, self) {
+                warnings.push(Warning {
+                    rule: rule.name.clone(),
+                    text: format!(
+                        "it has no effect. LLVM replaces `{}` before `combine` rules apply, \
+                         because no selection rule covers it for any registers",
+                        operation.name()
+                    ),
+                });
+            }
+        }
+        match errors.is_empty() {
+            true => Ok(warnings),
+            false => Err(errors.join("\n")),
+        }
+    }
+
     /// Leaves out every rule without which no required entry is open. What is
     /// left still compiles all programs, if the list is right.
     pub fn only_required(&self, model: &TargetModel) -> Result<Self, String> {
-        let compiler = Compiler::new(model, self)?;
-        let is_used = needed(&compiler)?;
-        let rules = compiler.rules().zip(is_used);
-        let left: Vec<_> = rules.filter(|(_, is_used)| *is_used).collect();
-        let is_left = |rule: &&Rule| left.iter().any(|(other, _)| other.name == rule.name);
+        let left = with_enough_stack(|| {
+            let compiler = Compiler::new(model, self)?;
+            let is_used = needed(&compiler)?;
+            let rules = compiler.rules().zip(is_used);
+            let left = rules.filter(|(_, is_used)| *is_used);
+            Ok::<_, String>(left.map(|(rule, _)| &rule.name).collect::<HashSet<_>>())
+        })?;
+        let is_left = |rule: &&Rule| left.contains(&rule.name);
         Ok(Self {
             rules: self.rules.iter().filter(is_left).cloned().collect(),
         })
@@ -1551,7 +1609,11 @@ fn needed(compiler: &Compiler) -> Result<Vec<bool>, String> {
     let wanted = Wants::all(compiler)?;
     let mut is_used = vec![true; compiler.rules().count()];
     let is_complete = |is_used: &[bool]| {
-        let review = Review { compiler, is_used };
+        let review = Review {
+            compiler,
+            combines: &[],
+            is_used,
+        };
         let mut unknown = Unknown::default();
         let is_complete = wanted.iter().all(|wanted| {
             let (state, _) = review.state(wanted, &mut unknown);
@@ -1595,15 +1657,23 @@ fn example_of(text: &str, constants: &[String], example: &Constants) -> String {
 }
 
 /// Why it is not known whether the rules cover a case.
-fn gave_up(text: &str, constants: &[String], case: &Undecided) -> String {
-    let values = values_of(constants, &case.example);
+/// If the search has no answer, at least for some constants.
+fn why_no_answer(answer: &Answer, text: &str, constants: &[String]) -> Option<String> {
+    let (values, why) = match (&answer.gave_up, answer.undecided.first()) {
+        (Some(why), _) => (None, format!("has no answer: {why}")),
+        (None, Some(case)) => {
+            let values = values_of(constants, &case.example);
+            (values, chain_of(case))
+        }
+        (None, None) => return None,
+    };
     let place = [Some(text.to_owned()), values].into_iter().flatten();
     let place: Vec<_> = place.filter(|part| !part.is_empty()).collect();
     let place = match place.is_empty() {
         true => String::new(),
         false => format!(", for example {}", place.join(", ")),
     };
-    format!("not decided{place}. The tool {}", chain_of(case))
+    Some(format!("not decided{place}. The tool {why}"))
 }
 
 fn chain_of(case: &Undecided) -> String {
@@ -1648,6 +1718,24 @@ mod tests {
         rules
     }
 
+    /// With the hand-written rules of all eight ISAs.
+    fn for_each_target(check: impl Fn(&TargetModel, &RuleSet)) {
+        for (machine, abi) in [
+            (toy_isas::toymin::machine(), toy_isas::toymin::abi()),
+            (toy_isas::toyflags::machine(), toy_isas::toyflags::abi()),
+            (toy_isas::toyshort::machine(), toy_isas::toyshort::abi()),
+            (toy_isas::toymixed::machine(), toy_isas::toymixed::abi()),
+            (isa_riscv::machine(), isa_riscv::abi::ilp32()),
+            (isa_lanai::machine(), isa_lanai::abi::abi()),
+            (isa_or1k::machine(), isa_or1k::abi::abi()),
+            (isa_arm::machine(), isa_arm::abi::aapcs32()),
+        ] {
+            let model = TargetModel::derive(&machine, &abi).unwrap();
+            let rules = hand_written_rules(&model);
+            check(&model, &rules);
+        }
+    }
+
     #[test]
     fn says_which_comparisons_an_entry_is_for() {
         for (comparison, names) in COMPARISONS.into_iter().zip([
@@ -1678,6 +1766,7 @@ mod tests {
         let mut compiler = Compiler::new(&model, &rules).unwrap();
         let review = Review {
             compiler: &compiler,
+            combines: &[],
             is_used: &vec![true; rules.rules.len()],
         };
         for wanted in Wants::all(&compiler).unwrap() {
@@ -1694,23 +1783,55 @@ mod tests {
     /// finds, and nothing in the list may change.
     #[test]
     fn examples_and_the_solver_find_the_same_hidden_rules() {
-        for (machine, abi) in [
-            (toy_isas::toymin::machine(), toy_isas::toymin::abi()),
-            (toy_isas::toyflags::machine(), toy_isas::toyflags::abi()),
-            (toy_isas::toyshort::machine(), toy_isas::toyshort::abi()),
-            (toy_isas::toymixed::machine(), toy_isas::toymixed::abi()),
-            (isa_riscv::machine(), isa_riscv::abi::ilp32()),
-            (isa_lanai::machine(), isa_lanai::abi::abi()),
-            (isa_or1k::machine(), isa_or1k::abi::abi()),
-            (isa_arm::machine(), isa_arm::abi::aapcs32()),
-        ] {
-            let model = TargetModel::derive(&machine, &abi).unwrap();
-            let rules = hand_written_rules(&model);
-            let list = WorkList::decided(&model, &rules).unwrap();
-            let mut compiler = Compiler::new(&model, &rules).unwrap();
+        for_each_target(|model, rules| {
+            let list = WorkList::decided(model, rules).unwrap();
+            let mut compiler = Compiler::new(model, rules).unwrap();
             compiler.ask_everything();
             let asked = WorkList::decided_by(&compiler).unwrap();
             assert_eq!(format!("{list:#?}"), format!("{asked:#?}"));
+        });
+    }
+
+    /// One of two better rules can be enough for all constants. An example can only show that it
+    /// is not, because it does not apply there or is not the best. No example of the tool has
+    /// 0x1234567, so that only the search for all constants shows it there.
+    #[test]
+    fn an_example_never_shows_that_one_better_rule_is_enough() {
+        let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let both = "one of the rules `r0`, `r1`";
+        for (rules, with) in [
+            // `r0` is the best for each example, but does not apply to one constant.
+            (["c != 0x1234567", "c == 0x1234567"], both),
+            // The examples show that neither is enough. But no constant is above 0x7fffffff.
+            (["c < 0x80000000", "c >= 0x80000000"], "the rule `r0`"),
+            (["c < 0", "c >= 0"], both),
+            // `r0` is not needed.
+            (["c == 7", ""], "the rule `r1`"),
+        ] {
+            let mut all = rules.to_vec();
+            all.push("");
+            let all = all.into_iter().enumerate().map(|(index, condition)| {
+                let condition = match condition {
+                    "" => String::new(),
+                    condition => format!("  if {condition}\n"),
+                };
+                format!("select r{index}\n  (add $a #c)\n{condition}  ADDI rd=$dst ra=$a imm=0\n")
+            });
+            let all = all.collect::<Vec<_>>().join("\n");
+            let set = RuleSet::parse(&model, &all).unwrap();
+            let mut compiler = Compiler::new(&model, &set).unwrap();
+            let expected = format!("there is always a better way without it, with {with}");
+            let check = |compiler: &Compiler| {
+                let found = compiler.why_hidden(2).unwrap();
+                assert_eq!(found.as_ref(), Some(&expected), "{all}");
+            };
+            check(&compiler);
+            // An example without an answer says nothing.
+            compiler.give_up_on_examples();
+            check(&compiler);
+            compiler.ask_everything();
+            check(&compiler);
         }
     }
 
@@ -1727,11 +1848,12 @@ mod tests {
         let mut compiler = Compiler::new(&model, &rules).unwrap();
         let review = Review {
             compiler: &compiler,
+            combines: &[],
             is_used: &vec![true; rules.rules.len()],
         };
         review.warnings().unwrap();
         compiler.set_question_limit(Duration::ZERO);
-        let list = WorkList::of(&compiler).unwrap();
+        let list = WorkList::of(&compiler, &[]).unwrap();
         let mut problems = list.errors().filter_map(|entry| entry.problem.as_deref());
         let start = "toymin: the solver has no answer";
         assert!(problems.any(|problem| problem.contains(start)));
@@ -1749,5 +1871,77 @@ mod tests {
         compiler.fail(broken("second"));
         let decided = WorkList::decided_by(&compiler);
         assert_eq!(decided.unwrap_err(), NoList::Failed("first".into()));
+    }
+
+    /// Lists that share answers are the same as those that do not, also if the answers come
+    /// from other rules, and if several are made at the same time.
+    #[test]
+    fn kept_answers_change_no_list() {
+        for_each_target(|model, rules| {
+            let isa = &model.machine.name;
+            let text = |list: Result<WorkList, NoList>| format!("{:#?}", list.unwrap());
+            let alone = |rules: &RuleSet| {
+                let cases = KnownCases::new(model);
+                let list = text(WorkList::decided_with(&cases, rules));
+                (list, cases.asked())
+            };
+            // Without the last rule with a condition, as if somebody submits it now.
+            let mut fewer = rules.clone();
+            let last = rules
+                .rules
+                .iter()
+                .rposition(|rule| rule.condition.is_some());
+            if let Some(last) = last {
+                fewer.rules.remove(last);
+            }
+            let ((list, asked), (shorter, asked_first)) = (alone(rules), alone(&fewer));
+
+            let cases = KnownCases::new(model);
+            let shared = |rules| text(WorkList::decided_with(&cases, rules));
+            assert_eq!(shared(&fewer), shorter, "{isa}");
+            assert_eq!(cases.asked(), asked_first, "{isa}");
+            assert_eq!(shared(rules), list, "{isa}");
+            let all = cases.asked();
+            // Some have an answer already, and the last check shows that none is asked twice.
+            assert!(all < asked_first + asked, "{isa}");
+            println!(
+                "{isa}: {asked_first} questions, then {} of {asked}",
+                all - asked_first
+            );
+            std::thread::scope(|scope| {
+                for (rules, expected) in [(rules, &list), (&fewer, &shorter), (rules, &list)] {
+                    scope.spawn(move || assert_eq!(&shared(rules), expected, "{isa}"));
+                }
+            });
+            assert_eq!((cases.asked(), cases.answered()), (all, all), "{isa}");
+        });
+    }
+
+    /// An agent can submit a rule again with the same name and another text.
+    #[test]
+    fn a_name_says_nothing_about_the_answer() {
+        let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let cases = KnownCases::new(&model);
+        for (condition, is_possible) in [
+            ("c == 0x1234567", true),
+            ("c == 0x1234567 && c == 0x1234568", false),
+            ("c == 0x1234568", true),
+            ("c == 0x1234567", true),
+        ] {
+            let text = format!(
+                "select rule\n  (add $a #c)\n  if {condition}\n  ADDI rd=$dst ra=$a imm=0\n"
+            );
+            let set = RuleSet::parse(&model, &text).unwrap();
+            let compiler = Compiler::with_cases(&cases, &set).unwrap();
+            let why = compiler.why_hidden(0).unwrap();
+            let never = "no constants meet its conditions";
+            assert_eq!(
+                why.as_deref(),
+                (!is_possible).then_some(never),
+                "{condition}"
+            );
+        }
+        assert_eq!(cases.answered(), 3);
     }
 }

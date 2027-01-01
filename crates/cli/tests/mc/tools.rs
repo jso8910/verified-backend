@@ -85,7 +85,7 @@ impl<'a> Tools<'a> {
     pub fn with_installed_clang(&self, clang: InstalledClang<'a>) -> Self {
         let tools = self.with_clang(Path::new("clang"), clang.target, "installed-clang");
         Self {
-            tools: tools.unwrap(),
+            tools: tools.unwrap().with_machine_number(self.abi.elf.machine),
             installed_clang: Some(Arc::new(clang)),
             ..self.clone()
         }
@@ -126,13 +126,16 @@ impl<'a> Tools<'a> {
         run.unwrap_or_else(|error| panic!("{error}"))
     }
 
-    /// The option for `llc` with which reaching the limit of combining steps is an error, so
-    /// that our tests notice it. Users do not. Nothing if `options` have a limit of their own.
-    pub fn fails_at_limit(&self, options: &[&str]) -> Option<String> {
+    /// The options for `llc` with which reaching the limit of combining steps, or of the
+    /// search for the cheapest instructions, is an error, so that our tests notice it. Users
+    /// do not. One is not there if `options` have a limit of their own.
+    pub fn fails_at_limit(&self, options: &[&str]) -> Vec<String> {
         let architecture = self.triple().split('-').next().unwrap();
-        let limit = format!("-{architecture}-test-PostLegalizer-steps");
-        let is_chosen = options.iter().any(|option| option.starts_with(&limit));
-        (!is_chosen).then(|| format!("{limit}-error"))
+        let limits =
+            ["PostLegalizer", "cost"].map(|what| format!("-{architecture}-test-{what}-steps"));
+        let is_free = |limit: &String| !options.iter().any(|option| option.starts_with(limit));
+        let limits = limits.into_iter().filter(is_free);
+        limits.map(|limit| format!("{limit}-error")).collect()
     }
 
     /// Options for `llc` that print the machine code for `undefined_values`.
@@ -160,17 +163,6 @@ impl Deref for Tools<'_> {
     fn deref(&self) -> &programs::Tools {
         &self.tools
     }
-}
-
-/// Changes the ISA that an ELF file names.
-pub fn set_machine_number(file: &Path, number: u16) {
-    let mut elf = fs::read(file).unwrap();
-    let number = match elf[5] {
-        1 => number.to_le_bytes(),
-        _ => number.to_be_bytes(),
-    };
-    elf[18..20].copy_from_slice(&number);
-    fs::write(file, elf).unwrap();
 }
 
 /// The instruction that does nothing.

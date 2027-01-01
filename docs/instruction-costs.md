@@ -1,6 +1,6 @@
 # Instruction costs
 
-**State: approved on 29 December 2026, and built in part.** `isa-spec` has the tables, and the simulator counts cycles. The tool calculates the cost of a rule, and [the order of the rules](instruction-selection.md#applying-rules) uses it. The average sizes of ARM's factors are not in the table yet. [Costs of instructions](decisions.md#costs-of-instructions) has the decision.
+**State: approved on 29 December 2026, and built in part.** `isa-spec` has the tables, and the simulator counts cycles. The compiler [chooses by them](instruction-selection.md#applying-rules). The average sizes of ARM's factors are not in the table yet. [Costs of instructions](decisions.md#costs-of-instructions) has the decision.
 
 ## What it does
 
@@ -19,7 +19,49 @@ The tables are in `isa-spec`, in `src/costs.rs` of each ISA's crate, and [its do
 
 - **Running a program:** the simulator adds up the exact cost of each instruction, with its real operands and its real condition, and returns it as [`cycles`](simulator.md).
 - **Comparing two sides of a rule:** `PreparedInstruction::expected_cycles` answers for one instruction. It uses the higher cost if there is a condition, and ARM's typical m, or the real one if the factor is known.
-- **The instructions of a rule:** `Rule::cost` in `crates/rules/src/cost.rs` adds up their costs, without delay slots. The real m of a factor counts only if the rule itself calculates it from numbers. For a constant of the program, such as `#c`, the typical one counts. A `rewrite` has no cost yet.
+- **The instructions of a rule:** `Rule::cost` in `crates/rules/src/cost.rs` adds up their costs, without delay slots. The real m of a factor counts only if the rule itself calculates it from numbers. For a constant of the program, such as `#c`, the typical one counts. A `rewrite` has no cost of its own.
+- **A whole expression:** `Compiler::costs` in `crates/rules` finds the [cheapest way to write it](#the-cheapest-way-to-write-an-expression) with a set of rules.
+
+### The cheapest way to write an expression
+
+**State: built.** The compiler [selects instructions](instruction-selection.md#applying-rules) this way, and [the work list](work-list.md#how-it-is-decided) predicts it. The search exists twice: `RuleSelector::Search` in `Rules.cpp`, and `crates/rules/src/compiler/cheapest.rs`. The test `work_list` compares both.
+
+The search tries every rule for an operation. The values that a rule needs are written in the cheapest way too, and the cheapest of all these ways wins, [in the decided order](decisions.md#choosing-by-the-cost-of-whole-expressions). `RuleCost` in `cost.rs` has this order, and `orderOf` in `Rules.cpp` compares the same numbers from the compiler's table.
+
+- **A value between two rules** does not count as an additional register, but one between two instructions of the same rule does ([decision](decisions.md#choosing-by-the-cost-of-whole-expressions)). So with equal cycles, separate rules win over one large rule with the same instructions, if the large one needs a register inside. For example, on toyshort `x + 85 == 7` costs 3 cycles and 6 bytes either way, but one large rule counts 1 additional register, and two rules count none.
+- **Unknown constants:** only the tool has them. The answer is a list of cases with a cost for each. Each case has some of the constants, and together they have all. So the costs of two expressions can be compared for every constant: ask about the second one for each case of the first.
+- **Values with other uses** cost nothing for whoever only uses them. This includes constants and symbols. The caller says which parts of the expression these are.
+- **A value in a register** costs nothing either. Only if the result must be in a certain register, it needs a copy.
+- **`x + 0`** is only left out if the compiler made the addition itself, as for the offset of a load. An addition in the program needs a rule, because the compiler does not leave it out either.
+- **A `select` or a comparison without a rule** takes its last resort, a branch and a copy. First, `by_rules` finds out for which constants rules can write the operation when nothing is around it. For those, only rules count, even if they cannot be used here because they lead back to something around the operation. So the cost does not depend on where the search starts. If rules cannot write it, they can still lead to another operation with a last resort. The operation takes [the cheapest last resort of all that it leads to](decisions.md#choosing-by-the-cost-of-whole-expressions), its own included. So one more rewrite never takes away the only way.
+- **No cost at all** is the answer if the rules cannot write the expression. That is also so if every way leads back to itself, or needs more than 20 rewrites inside each other.
+- **Whether there is a way at all** is a simpler question. If only this matters, as in `Compiler::has_way`, the first way is taken. With several unknown constants, this is much faster, because their costs would give a case for each combination.
+- **After a limit, the cost is an estimate** ([decision](decisions.md#choosing-by-the-cost-of-whole-expressions)). If the search takes more than 1,000,000 steps, or looks at more than 200 operations inside each other, `Compiler::costs` searches again with at most 1, 2 and 4 rewrites inside each other, and answers with the cheapest cost of these. One that reaches a limit too does not count. The compiler [does the same](instruction-selection.md#applying-rules), but:
+  - It can be cheaper, because it also knows the best way that the first search found before the limit.
+  - In rare cases it can be dearer, because it counts other steps than the tool. So one of these searches can reach the limit only in the compiler.
+- **The operations one by one** are not in the answer. The compiler [splits an expression](instruction-selection.md#applying-rules) if a limit leaves no way for it as a whole. The tool then has no cost, or no answer.
+- **No answer** is something else, and only in the tool. `Compiler::costs` then returns an error:
+  - If a cost does not fit into 32 bits, or if the searches after a limit leave some constants without a way, it is `NoCosts::Undecided`. [A step](decisions.md#choosing-by-the-cost-of-whole-expressions) is one operation that the search looks at, or one rule that fits there and is tried. Each operation in a constant that a rewrite makes is a step too, because the tool keeps `(c + 1) * 2` as an expression if `c` is unknown. The compiler only has a number there.
+  - The work list does not search again after a limit, because it asks whether there is a way, and not for its cost. Only the entry that needs this answer is undecided, and the work list says why.
+  - It is the same if one constant has more than 1,000 operations, also for `Compiler::costs`. A rewrite that names its constant twice can double it each time, so a few of them could need more than 4 GB. The hand-written rules make no constant with an operation (31 December 2026). The designer saw this last number on 31 December 2026: with it, the worst rules that we tried needed 374 MB for a whole work list.
+  - If a question to Z3 has no answer, it is `NoCosts::Failed`. `Compiler::failure` has the error too, and then there is no work list at all.
+
+It would be far too slow to calculate everything again each time:
+
+- A rule is skipped if it alone already costs more than the best way so far. Rules that cost less are tried first.
+- The result for an operation is remembered. It does not count for others if a way was left out only because it led back to an operation around this one. If the limit of 20 rewrites mattered, it counts only for the same number of rewrites around the operation.
+- While `by_rules` looks for an answer, a way that leads back also decides which last resorts there are. So a remembered result only counts there if the search for it looked at nothing that is open now, and for the same conditions on the unknown constants.
+- A question to Z3 about one constant leaves out what is known about unrelated ones, so the same question comes back in more cases.
+- If a rewrite matches in both orders and only swaps operands of its result, such as `$a ^ $b` and `$b ^ $a`, only the first order is tried. Otherwise, a rewrite that matches its own result has a million results after 20 times.
+- The list of the rules used shares its parts, so an expression that becomes millions of instructions needs little memory.
+
+**What a `combine` rule saves.** `Compiler::compare_sides` in `crates/rules/src/compiler/worthwhile.rs` gives the costs of both sides of a `combine` rule, by cases of its constants. The cases have exactly the constants that meet its condition, each one once. Only selection rules are used to write the sides, never another `combine` rule. `Cost::is_cheaper_step` compares two costs [as decided for these rules](decisions.md#costs-before-the-proof): first the cycles, then the bytes, and nothing else. A side without a cost is neither cheaper nor more expensive.
+
+**Whether a rule is ever used** has a limit of its own, 2,000 steps for each rule (`MAX_STEPS_FOR_WARNING`). After that, there is no warning about the rule. The hand-written rules need at most 734 (31 December 2026).
+
+Rewrites that make an operation larger in several ways reach the limit of steps. The patterns of the hand-written rules do not, and a test checks this for those without symbols, labels and certain registers. With pairs of such rewrites for one subtraction, this took at most 10 s, and at most 0.9 GB for all pairs together (31 December 2026, in a test on a laptop).
+
+**Very deep expressions** need much stack, because the search calls itself for each operation inside another one: up to 13 KB for each in a test build (31 December 2026). So whoever asks `Compiler` runs it in `with_enough_stack`, a thread with 16 MB. The work list does. The limit of 200 always fits there.
 
 ### RV32IM
 
@@ -108,8 +150,9 @@ The numbers decide which correct code is preferred. A wrong number can make prog
 - In `isa-spec`, `cargo test --test costs` reads the tables a second time by the names of the assembly forms, and compares random words of every form. It also runs small programs whose cycles are counted by hand, and ARM's multiplications with factors at every limit.
 - `cargo test -p isa-spec --test machine` checks that the default is 1, and that a table is refused if it leaves out an instruction form or names one that does not exist.
 - `cargo test -p sim` compares the cycles of two compiled functions with numbers counted by hand.
-
 - `cargo test -p rules --test rules cost` compares the costs of rules with numbers calculated by hand.
+- `cargo test -p rules --test cheapest` tests the cheapest way to write an expression, with rules in circles, rules that grow, chains up to the limit, and each criterion of the order. `the_least_cost_is_that_of_all_ways` writes random expressions in every way with at most 4 rewrites inside each other, one by one, and compares the least cost. `unknown_constants_cost_the_same_as_known_ones` and `the_place_of_an_operation_changes_nothing` check for rules in circles that each constant is in exactly one case, with the cost that it has if it is known. The tests in `sides.rs` compare both sides of `combine` rules, also for a rule that is cheaper only for some of its constants. The second program for the least cost shares no code with the search, except for what one rule costs and whether its condition holds.
+- `scripts/compare-costs.sh OUT` asks a generated compiler the same questions as these tests, with the same rules, which are mostly wrong on purpose. The cost and the instructions must be the same as in the tool. It leaves out what no program can ask, for example a calculation that occurs twice but is not one shared value. The compiler [reads only four operations inside each other](instruction-selection.md#applying-rules), but the tool sees the whole expression. So the questions with deeper expressions are fixed ones, and the test says the right answer. It asks each question four times: without a smaller limit, and with at most 1, 2 and 4 rewrites inside each other, as [after a limit](instruction-selection.md#applying-rules). Then it lowers the limit of steps, and the cheapest way of all searches must win. An expression that does not reach the limit must have the same way after the same steps. Some ways can then be cheaper than without the limit: if a rule for a `select` or a comparison costs more than its last resort, a search that ends early does not know yet that the last resort may not be used. The script prints how many. The script also compiles four expressions that reach a usual limit: 20 rewrites inside each other, 1,000,000 steps, or 200 operations inside each other. Two of them must become a single instruction. `limits_in_larger_expressions` in `scripts/e2e.sh ISA mc` tests the same with random expressions and the real rules. The script needs its own LLVM build, so it is not a part of `cargo test`: run it after a change of the search.
 
 ### The sizes of ARM's factors
 

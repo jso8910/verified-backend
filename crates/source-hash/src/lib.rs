@@ -1,5 +1,6 @@
 //! Hashes for results that are only valid for what made them, such as source files.
 //! Build scripts use most of it.
+pub mod files;
 pub mod packages;
 
 use std::{

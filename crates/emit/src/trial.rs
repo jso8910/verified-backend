@@ -104,6 +104,16 @@ impl Target {
         Ok(target)
     }
 
+    /// These rules for the compiler that has `built`. That is only right if the targets
+    /// differ in nothing but what the instructions cost, for a test of the search: the table
+    /// of the rules has the costs, and LLVM keeps its own ones for all else.
+    pub fn for_compiler_of(self, built: Self) -> Self {
+        Self {
+            table: self.table,
+            ..built
+        }
+    }
+
     fn with(
         model: &TargetModel,
         machine_number: u16,
@@ -140,7 +150,8 @@ impl Target {
         let new_classes = new_classes.cloned().collect();
         // The final compiler has the classes that a description from nothing gives.
         let mut last = Described::default();
-        description::emit(model, Some(rules), &mut last, &mut Files::new())?;
+        let (selecting, _) = rules.clone().split_combines();
+        description::emit(model, Some(&selecting), &mut last, &mut Files::new())?;
         let unneeded = described.classes.iter();
         let unneeded = unneeded.filter(|class| !last.classes.contains(class));
         let unneeded_classes = unneeded.cloned().collect();
@@ -420,16 +431,30 @@ mod tests {
     ) {
         let model = TargetModel::derive(&machine, &abi).unwrap();
         let mut rules = RuleSet::parse(&model, text).unwrap();
+        mark(&mut rules);
+        check(&model, abi.elf.machine, &rules);
+    }
+
+    /// Gives the rules the answer of the prover that the generator needs.
+    fn mark(rules: &mut RuleSet) {
         for rule in &mut rules.rules {
             rule.moves_sp = Some(rules::stack_pointer::StackPointer::May);
         }
-        check(&model, abi.elf.machine, &rules);
     }
 
     fn folder(name: &str) -> PathBuf {
         let folder = std::env::temp_dir().join(format!("vb-trial-{name}-{}", process::id()));
         let _ = fs::remove_dir_all(&folder);
         folder
+    }
+
+    /// With a `combine` rule, for which LLVM needs nothing new.
+    fn with_combine(model: &TargetModel, rules: &RuleSet) -> RuleSet {
+        let text = "combine twice\n (add $a $a)\n (shl $a 1)\n";
+        let mut all = RuleSet::parse(model, text).unwrap();
+        mark(&mut all);
+        all.rules.extend(rules.rules.clone());
+        all
     }
 
     /// Without the rules whose names begin with `prefix`.
@@ -443,6 +468,7 @@ mod tests {
     #[test]
     fn the_final_compiler_cannot_load_rules() {
         with_rules(|model, number, rules| {
+            let rules = &with_combine(model, rules);
             let mut last = crate::emit(model, number, Some(rules), "").unwrap();
             for (path, text) in &last {
                 assert!(!path.contains("Trial"), "{path}");
@@ -460,6 +486,7 @@ mod tests {
             // Everything else is the same in both, so a trial shows what the final one does.
             let trial = Target::new(model, number, rules, "", &folder("none")).unwrap();
             assert_eq!(last.remove("Rules.inc").as_ref(), Some(&trial.table));
+            assert!(trial.table.contains("\"twice\""));
             let mut files = trial.files;
             files.retain(|path, _| !path.starts_with("Trial/"));
             let start = "#include \"Rules.inc\"";
@@ -502,12 +529,15 @@ mod tests {
                 &turned,
                 &without(&few, "branch_eq"),
                 &without(&few, "branch_"),
+                &with_combine(model, &few),
             ] {
                 let trial = target(set);
                 assert!(trial.new.is_empty(), "{:?}", trial.new);
                 assert_eq!(trial.files, first.files);
+                assert_eq!(trial.fingerprint, first.fingerprint);
             }
             assert_ne!(target(&turned).table, first.table);
+            assert_ne!(target(&with_combine(model, &few)).table, first.table);
 
             let more = target(rules);
             let new: BTreeSet<_> = more.new.iter().map(|name| &**name).collect();

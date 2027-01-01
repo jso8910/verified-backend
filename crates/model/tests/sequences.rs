@@ -43,6 +43,8 @@ struct Seen {
     /// Accesses that wrap around to address 0.
     wrapped: usize,
     broken: HashSet<RequirementKind>,
+    /// Registers that got a value that the manual does not say.
+    left_unknown: usize,
 }
 
 impl Seen {
@@ -53,6 +55,7 @@ impl Seen {
         self.partly_after_stores += other.partly_after_stores;
         self.wrapped += other.wrapped;
         self.broken.extend(other.broken);
+        self.left_unknown += other.left_unknown;
     }
 }
 
@@ -200,6 +203,7 @@ impl<'m> Tester<'m> {
         let [byte, word] = [1, 4].map(|bytes| sequence.memory(&address, bytes).unwrap());
         before.set(&register, isa.sp.register.identifier.into());
         before.set(&address, 0);
+        before.fill_unknown(&sequence, &mut self.rng);
 
         let Some(after) = self.run(steps, &mut sequence, &before, &text) else {
             return;
@@ -275,6 +279,9 @@ impl<'m> Tester<'m> {
         let mut state = before.state.clone();
         for (index, step) in steps.iter().enumerate() {
             state.take_loads();
+            state.take_left();
+            let left = before.left(sequence, index);
+            state.set_answers(&left);
             let writes = step.writes(self.model, &state);
             // Without an instruction, there is nothing else to require.
             for kind in [
@@ -302,6 +309,8 @@ impl<'m> Tester<'m> {
                 return None;
             }
             let writes = writes.unwrap();
+            assert_eq!(left, state.take_left(), "{text}: {index}");
+            self.seen.left_unknown += left.len();
             let bytes_at = |address: &Expr, bytes: u16| {
                 let start = value(address).value as u32;
                 (0..u32::from(bytes)).map(move |i| start.wrapping_add(i))
@@ -388,6 +397,13 @@ fn check(machine: Machine, abi: Abi, runs: usize) -> Seen {
     let mut forms = model.syntax.forms.iter();
     let can_be_undefined = forms.any(|form| !form.encoding.undefined.is_empty());
     assert_eq!(can_be_undefined, seen.broken.iter().any(defined));
+    let effects = machine.isa.instructions.iter().flat_map(|i| &i.effects);
+    let can_leave_unknown = |effect: &Effect| match effect {
+        Effect::WriteRegister { value, .. } => value.known().is_none(),
+        Effect::WriteMemory { .. } => false,
+    };
+    let leaves_unknown = effects.into_iter().any(can_leave_unknown);
+    assert_eq!(leaves_unknown, seen.left_unknown > 0, "{seen:?}");
     let accesses = model.instructions.iter().flat_map(|form| &form.memory);
     if accesses.clone().any(|access| access.write) {
         assert!(seen.loads_after_stores > 20, "{seen:?}");
@@ -467,6 +483,50 @@ fn shared_toys() {
 fn toys_with_rare_features() {
     for Target { machine, abi } in [stack16(), slots2()] {
         check(machine, abi, 200);
+    }
+}
+
+/// The evaluator gets the values that the sequence leaves open, and everything after them
+/// must be the same.
+#[test]
+fn instructions_can_leave_values_unknown() {
+    let Target { machine, abi } = leaves_unknown();
+    let seen = check(machine, abi, 300);
+    assert!(seen.left_unknown > 1000, "{seen:?}");
+}
+
+/// Deriving the model accepts an operand that can name the PC. Then a sequence must refuse
+/// the operands for which the address is unknown, or could be.
+#[test]
+fn a_jump_to_an_unknown_address_is_refused() {
+    let Target { machine, abi } = rare_unknown("%rd:4", register_field("rd"));
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let semantics = Semantics::new(&model);
+    let form = form_index(&model, "LEAVE");
+    let can_be_pc = [
+        (constant(PC.into(), 4), true),
+        (semantics.unknown(0, 4), true),
+        (constant(5, 4), false),
+    ];
+    let can_be_unknown = [
+        (constant(RARE, 20), true),
+        (semantics.unknown(1, 20), true),
+        (constant(1, 20), false),
+    ];
+    for (rd, is_pc) in &can_be_pc {
+        for (imm, is_unknown) in &can_be_unknown {
+            let operands = model.syntax.forms[form].operands.iter();
+            let operands = operands.map(|operand| match &*operand.operand.name {
+                "rd" => rd.clone(),
+                "ra" => constant(3, 4),
+                _ => imm.clone(),
+            });
+            let operands: Vec<_> = operands.collect();
+            let result = semantics.sequence().push(form, &operands);
+            let refused = "LEAVE: it can jump to an address that nobody knows";
+            let expected = (*is_pc && *is_unknown).then(|| refused.to_string());
+            assert_eq!(result.err(), expected, "{rd:?} {imm:?}");
+        }
     }
 }
 

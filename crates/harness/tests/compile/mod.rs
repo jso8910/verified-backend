@@ -14,7 +14,7 @@ use harness::{
 };
 
 use super::{
-    compiler::{PROGRAM, StandIn, rv32im},
+    compiler::{PROGRAM, StandIn, machine_number, rv32im},
     *,
 };
 
@@ -148,6 +148,8 @@ fn shows_a_program_and_its_functions() {
     for name in ["picojpeg", "statemate", "runtime", "../c/crc32", "crc32.c"] {
         assert_eq!(unknown(name), expected);
     }
+    // Only LLVM's own rules could reach the limit of combining steps, so no agent hears of it.
+    assert!(!stand_in.place.join("limit-is-error").exists());
     assert_eq!(stand_in.builds().len(), 1);
     assert_eq!(failures(&folder), []);
 }
@@ -640,7 +642,8 @@ fn hidden_programs_stay_hidden() {
 fn real_llvm() {
     let model = model("toymin");
     let folder = folder("compile-real");
-    let mut compiler = Compiler::of_run(&folder, "test-of-compile", model.abi.elf.machine).unwrap();
+    let number = machine_number(model.abi.elf.machine);
+    let mut compiler = Compiler::of_run(&folder, "test-of-compile", number).unwrap();
     let count = Arc::new(AtomicUsize::new(0));
     let build = compiler.build.clone();
     compiler.command = {

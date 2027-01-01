@@ -9,7 +9,7 @@ pub mod toys;
 
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
 };
 
 use isa_abi::{
@@ -20,7 +20,9 @@ use isa_spec::{
     bit::Bit,
     claim::Example,
     effect_analysis::{Accesses, KnownAccesses, analyze},
-    evaluator::{EvalError, Fault, PreparedInstruction, ReadState, WriteSet},
+    evaluator::{
+        EvalError, Fault, PreparedInstruction, ReadState, WriteSet, evaluate_with_endianness,
+    },
     instruction_semantics::Expr,
     isa_specification::{ArchitecturalRegister, DecodeMatch, DecodedInstruction},
     machine::{Machine, word_to_bits},
@@ -29,7 +31,7 @@ use isa_spec::{
 };
 use model::{
     Access, Address, Base, Destination, Idiom, IdiomOperand, TargetModel, Write,
-    sequence::RequirementKind,
+    sequence::{RequirementKind, Sequence},
 };
 use rand::{RngExt, SeedableRng, rngs::StdRng, seq::IndexedRandom};
 
@@ -42,6 +44,11 @@ pub struct TestState<'a> {
     /// Bytes that differ from the random contents.
     stored: BTreeMap<u32, u8>,
     loads: RefCell<BTreeSet<u32>>,
+    /// What the next instruction leaves where the manual does not say it. Without any, or
+    /// after these, it gets random values.
+    answers: RefCell<VecDeque<BitWord>>,
+    /// The selectors of the registers that got such values, with these.
+    left: RefCell<Vec<(BitWord, BitWord)>>,
 }
 
 impl<'a> TestState<'a> {
@@ -63,6 +70,8 @@ impl<'a> TestState<'a> {
             memory: rng.random(),
             stored: BTreeMap::new(),
             loads: RefCell::default(),
+            answers: RefCell::default(),
+            left: RefCell::default(),
         };
         let own = rng.random::<u32>() / machine.instruction_alignment;
         state.set_own_address(own.wrapping_mul(machine.instruction_alignment));
@@ -96,6 +105,16 @@ impl<'a> TestState<'a> {
     /// The addresses that were loaded since the last call.
     pub fn take_loads(&self) -> BTreeSet<u32> {
         self.loads.take()
+    }
+
+    /// The registers that got an unknown value since the last call, with the value.
+    pub fn take_left(&self) -> Vec<(BitWord, BitWord)> {
+        self.left.take()
+    }
+
+    /// The next instruction leaves these values.
+    pub fn set_answers(&self, left: &[(BitWord, BitWord)]) {
+        *self.answers.borrow_mut() = left.iter().map(|(_, value)| *value).collect();
     }
 
     pub fn stored(&self) -> &BTreeMap<u32, u8> {
@@ -178,6 +197,18 @@ impl ReadState for TestState<'_> {
                 && u16::from(r.identifier_width) == selector.width
         });
         Ok(found.ok_or(Fault::Unmapped)?.width.into())
+    }
+
+    fn unknown_value(&self, selector: BitWord) -> Result<BitWord, Fault> {
+        let width = self.register_width(selector)?;
+        let mut left = self.left.borrow_mut();
+        let answer = self.answers.borrow_mut().pop_front();
+        let value = answer.unwrap_or_else(|| {
+            let seed = self.memory ^ (left.len() as u64) << 32;
+            BitWord::new(StdRng::seed_from_u64(seed).random(), width)
+        });
+        left.push((selector, value));
+        Ok(value)
     }
 
     fn read_byte(&self, address: u128) -> Result<u8, Fault> {
@@ -1018,18 +1049,32 @@ impl<'m> Before<'m> {
     }
 
     pub fn set(&mut self, unknown: &Expr, value: u128) {
-        let Expr::ReadRegister { register, width } = unknown else {
-            panic!("{unknown:?} is not an unknown value");
-        };
-        let Expr::Const {
-            value: number,
-            width: bits,
-        } = **register
-        else {
-            panic!("{unknown:?} is not an unknown value");
-        };
-        let number = BitWord::new(number, bits);
-        self.unknown.insert(number, BitWord::new(value, *width));
+        let width = unknown.expr_width().unwrap();
+        let number = unknown_selector(unknown);
+        self.unknown.insert(number, BitWord::new(value, width));
+    }
+
+    /// Chooses a value for everything that the instructions leave unknown, if it has none.
+    pub fn fill_unknown(&mut self, sequence: &Sequence, rng: &mut StdRng) {
+        for write in sequence.unknown_writes() {
+            if self.read_register(unknown_selector(&write.value)).is_err() {
+                self.set(&write.value, rng.random());
+            }
+        }
+    }
+
+    /// What this instruction of the sequence leaves unknown: the selectors of the registers,
+    /// and their values.
+    pub fn left(&self, sequence: &Sequence, instruction: usize) -> Vec<(BitWord, BitWord)> {
+        let order = self.state.machine.data_endianness;
+        let defined = sequence.in_state(self).unwrap();
+        let value = |expr: &Expr| evaluate_with_endianness(expr, &defined, order).unwrap();
+        let writes = sequence.unknown_writes().iter();
+        let writes = writes.filter(|w| w.instruction == instruction);
+        let writes = writes.filter(|w| value(&w.condition).value == 1);
+        writes
+            .map(|w| (value(&w.register), value(&w.value)))
+            .collect()
     }
 
     /// Takes everything that a counterexample has, and leaves the rest. What it
@@ -1079,6 +1124,16 @@ impl ReadState for Before<'_> {
     fn check_store(&self, _address: u128) -> Result<(), Fault> {
         Ok(())
     }
+}
+
+/// The register that no ISA has and that stands for an unknown value.
+fn unknown_selector(unknown: &Expr) -> BitWord {
+    if let Expr::ReadRegister { register, .. } = unknown
+        && let Expr::Const { value, width } = **register
+    {
+        return BitWord::new(value, width);
+    }
+    panic!("{unknown:?} is not an unknown value");
 }
 
 /// How instructions name a register.

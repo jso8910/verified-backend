@@ -1,20 +1,31 @@
 //! Compiles, links and runs a list of programs with one set of rules.
-use std::{fs, path::PathBuf};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 use sim::Options;
 
-use super::{Cost, Measure, Run, hash_of};
-use crate::{ElfFile, Output, Tools, at, compile_file, in_parallel, link};
+use super::{Cost, Failure, Measure, Problem, Run, hash_of};
+use crate::{
+    ElfFile, Output, Tools, at, compile_file, in_parallel, is_from_outside, library_files, link,
+    stem,
+};
 
 /// The optimization levels: the first is for speed and the second for size.
 pub const LEVELS: [&str; 2] = ["-O2", "-Os"];
+
+/// Every measured program and its library functions are compiled with this option. Clang leaves
+/// out frame pointers by itself only for processors in a list of its own, and our targets are not
+/// in it. Without the option, the numbers would show this default and not the rules.
+pub const OMIT_FRAME_POINTER: &str = "-fomit-frame-pointer";
 
 #[derive(Clone, Debug)]
 pub struct Program {
     pub name: String,
     /// The C files.
     pub files: Vec<PathBuf>,
-    /// Options for Clang, besides the level.
+    /// Options for Clang, besides the level and [`OMIT_FRAME_POINTER`].
     pub clang: Vec<String>,
     /// Options for the linker.
     pub linker: Vec<String>,
@@ -31,9 +42,19 @@ pub struct Rules {
     pub tools: Tools,
     /// Clang's options that load the rules.
     pub options: Vec<String>,
-    /// The object files of the functions that programs can call. The caller compiles them
-    /// with these rules, always at `-O2`.
+    /// The object files of the functions that programs can call. [`library`] makes
+    /// them, always at `-O2` and with [`OMIT_FRAME_POINTER`].
     pub library: Vec<PathBuf>,
+}
+
+/// What a compiler made of the functions that programs can call.
+#[derive(Debug, Default)]
+pub struct Library {
+    /// The object files.
+    pub objects: Vec<PathBuf>,
+    /// The name of each function that does not compile, with the error. A program that needs it
+    /// cannot be linked.
+    pub failed: Vec<(String, String)>,
 }
 
 /// A linked program, and its run.
@@ -48,16 +69,45 @@ pub struct Linked {
 
 /// One program at one level, or why there is no linked file. Each error names the program
 /// and the level.
-pub type Outcome = Result<Linked, String>;
+pub type Outcome = Result<Linked, Failure>;
 
 impl Linked {
     /// The size and the cost, or why the run failed.
-    pub fn numbers(&self) -> Result<(usize, Cost), &str> {
+    pub fn numbers(&self) -> Result<(usize, Cost), &Failure> {
         match &self.run.cost {
             Ok(cost) => Ok((self.size, *cost)),
             Err(error) => Err(error),
         }
     }
+}
+
+impl Failure {
+    /// With the name of the program and the level.
+    pub(super) fn of(self, program: &Program, level: &str) -> Self {
+        Self {
+            text: format!("{} at {level}: {}", program.name, self.text),
+            ..self
+        }
+    }
+}
+
+/// Compiles the functions that programs can call for [`Rules::library`]. `llvm` is the source of
+/// LLVM. Fails only if the list of functions cannot be read.
+pub fn library(llvm: &Path, tools: &Tools, options: &[String]) -> Result<Library, String> {
+    let files = library_files(llvm)?;
+    let options = options.iter().map(|option| &**option);
+    let options: Vec<_> = options.chain(["-O2", OMIT_FRAME_POINTER]).collect();
+    let compiled = in_parallel(&files, |file| {
+        compile_file(tools, "library-", file, Output::Object, &options)
+    });
+    let mut library = Library::default();
+    for (file, compiled) in files.iter().zip(compiled) {
+        match compiled {
+            Ok((object, _)) => library.objects.push(object),
+            Err(error) => library.failed.push((stem(file).to_owned(), error)),
+        }
+    }
+    Ok(library)
 }
 
 impl Measure<'_> {
@@ -74,12 +124,13 @@ impl Measure<'_> {
     }
 
     fn program(&self, program: &Program, index: usize, level: &str, rules: &Rules) -> Outcome {
-        let named = |error| format!("{} at {level}: {error}", program.name);
+        let named = |failure: Failure| failure.of(program, level);
         let (hash, size, file) = built(program, index, level, rules).map_err(named)?;
         let mut run = self.run(&file, program.options, Some(&program.expected));
         // No ratio is possible with 0.
         if run.cost.as_ref().is_ok_and(|cost| cost.cycles == 0) || size == 0 {
-            run.cost = run.cost.and(Err("the size or the cycles are 0".to_owned()));
+            let error = Failure::new(Problem::NoNumbers, "the size or the cycles are 0");
+            run.cost = run.cost.and(Err(error));
         }
         run.cost = run.cost.map_err(named);
         Ok(Linked { hash, size, run })
@@ -87,26 +138,40 @@ impl Measure<'_> {
 }
 
 /// The hash, the size and the content of the linked program.
-fn built(
+pub(super) fn built(
     program: &Program,
     index: usize,
     level: &str,
     rules: &Rules,
-) -> Result<(String, usize, Vec<u8>), String> {
+) -> Result<(String, usize, Vec<u8>), Failure> {
+    let failed = |problem: Problem, what: &'static str| {
+        move |error: String| {
+            let problem = match is_from_outside(&error) {
+                true => Problem::Stopped,
+                false => problem,
+            };
+            Failure::new(problem, format!("{what}{error}"))
+        }
+    };
     // Programs and their files can have the same names.
     let prefix = format!("{index}{level}-");
     let options = rules.options.iter().chain(&program.clang);
-    let options: Vec<_> = [level].into_iter().chain(options.map(|o| &**o)).collect();
+    let always = [level, OMIT_FRAME_POINTER].into_iter();
+    let options: Vec<_> = always.chain(options.map(|o| &**o)).collect();
     let mut objects = vec![];
     for (number, file) in program.files.iter().enumerate() {
         let prefix = format!("{prefix}{number}-");
         let compiled = compile_file(&rules.tools, &prefix, file, Output::Object, &options);
-        objects.push(compiled.map_err(|errors| format!("Clang: {errors}"))?.0);
+        objects.push(compiled.map_err(failed(Problem::NotBuilt, "Clang: "))?.0);
     }
     let options: Vec<_> = program.linker.iter().map(|option| &**option).collect();
     let name = format!("{prefix}linked");
     let path = link(&rules.tools, &name, &objects, &rules.library, &options);
-    let path = path.map_err(|errors| format!("linker: {errors}"))?;
-    let file = fs::read(&path).map_err(|error| at(&path, error))?;
-    Ok((hash_of(&[&file]), ElfFile::read(&path)?.text.len(), file))
+    let path = path.map_err(failed(Problem::NotLinked, "linker: "))?;
+    let file = fs::read(&path).map_err(|error| failed(Problem::NotBuilt, "")(at(&path, error)))?;
+    let size = ElfFile::read(&path)
+        .map_err(failed(Problem::NotBuilt, ""))?
+        .text
+        .len();
+    Ok((hash_of(&[&file]), size, file))
 }

@@ -11,7 +11,7 @@
 //! [`Semantics::prove`] shows these before it uses the expressions, so it is the
 //! way to prove anything about sequences.
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fmt,
     ops::Range,
@@ -25,8 +25,8 @@ use isa_spec::{
     claim::{Answer, Claim, ClaimError, Defined, Definition, Example, Reason, Unknown},
     evaluator::{EvalError, ReadState, evaluate_with_endianness},
     instruction_semantics::{
-        Effect, Expr, bool_const, concat, constant, equal, extract, read_memory, read_register,
-        sub, unsigned_less_than,
+        Effect, Expr, RegisterValue, bool_const, concat, constant, equal, extract, read_memory,
+        read_register, sub, unsigned_less_than,
     },
     isa_specification::ArchitecturalRegister,
     semantic_matching::BitWord,
@@ -43,6 +43,7 @@ use crate::{
         Reached, Read, Resolved, choose, chosen, encodable, encodable_after_linking, fold, offset,
         reads, resolve, written_value,
     },
+    inputs,
     instruction::is_multiple,
     products::{self, Shared},
     refuse_undescribed_effect,
@@ -111,6 +112,7 @@ impl<'a> Semantics<'a> {
             names: HashMap::new(),
             possible: bool_const(true),
             register_writes: vec![],
+            unknown_writes: vec![],
             memory_writes: vec![],
             memory_reads: vec![],
             requirements: vec![],
@@ -177,8 +179,35 @@ impl<'a> Semantics<'a> {
         help: Help,
         conclusion: &Expr,
         limit: Duration,
-        otherwise: &dyn Fn(&Claim, &[Optional]) -> Result<Option<Answer>, NoVerdict>,
+        otherwise: Otherwise,
     ) -> Result<Verdict, NoVerdict> {
+        let conclusion = Conclusion {
+            claim: conclusion,
+            has_time: true,
+            otherwise,
+        };
+        let conclusions = slice::from_ref(&conclusion);
+        self.prove_each(sequences, assumptions, help, conclusions, limit, otherwise)
+            .map(|(verdict, _)| verdict)
+    }
+
+    /// Like [`Self::prove_with`] for all of these conclusions together. They are shown one
+    /// after the other, up to the first that is not. Also says how many of them are shown.
+    ///
+    /// `otherwise` is for the requirements. The time that it takes, or that of a conclusion,
+    /// does not count for `limit`.
+    pub fn prove_each(
+        &self,
+        sequences: &[&Sequence],
+        assumptions: &[Expr],
+        help: Help,
+        conclusions: &[Conclusion],
+        limit: Duration,
+        otherwise: Otherwise,
+    ) -> Result<(Verdict, usize), NoVerdict> {
+        if conclusions.is_empty() {
+            return Err("a claim has no conclusion".into());
+        }
         let deadline = Instant::now().checked_add(limit);
         let mut sources = sequences.iter();
         if !sources.all(|s| ptr::eq(s.semantics.model, self.model)) {
@@ -199,16 +228,25 @@ impl<'a> Semantics<'a> {
         let steps_before = steps.before(is_before);
         let requirements = sequences.iter().enumerate().flat_map(|(index, sequence)| {
             let all = sequence.requirements.iter();
-            all.map(move |requirement| (Some((index, requirement)), &requirement.holds))
+            all.map(move |requirement| (Some((index, requirement)), &requirement.holds, 0, None))
         });
-        let mut conclusions = vec![];
-        conjuncts(conclusion, &mut conclusions);
-        if conclusions.is_empty() {
-            // It is always true, but the assumptions can still be a contradiction.
-            conclusions.push(conclusion.clone());
-        }
-        let conclusions = conclusions.iter().map(|part| (None, part));
-        let parts: Vec<_> = requirements.chain(conclusions).collect();
+        let each = conclusions.iter().map(|conclusion| {
+            let mut parts = vec![];
+            conjuncts(conclusion.claim, &mut parts);
+            if parts.is_empty() {
+                // It is always true, but the assumptions can still be a contradiction.
+                parts.push(conclusion.claim.clone());
+            }
+            (conclusion, parts)
+        });
+        let each: Vec<_> = each.collect();
+        // Each part comes with the number of conclusions before it.
+        let each = each.iter().enumerate();
+        let each = each.flat_map(|(before, (conclusion, parts))| {
+            let parts = parts.iter();
+            parts.map(move |part| (None, part, before, Some(*conclusion)))
+        });
+        let parts: Vec<_> = requirements.chain(each).collect();
         // These have values that instructions calculate. So they can only be
         // assumptions once the requirements hold. Each requirement already says
         // that it is about what was possible up to its instruction.
@@ -230,7 +268,7 @@ impl<'a> Semantics<'a> {
                 .ok_or("the claim uses a value of a sequence that is not in it")
         };
         // Before any answer, so that this mistake is always an error.
-        needed(&Vec::from_iter(parts.iter().map(|(_, part)| *part)))?;
+        needed(&Vec::from_iter(parts.iter().map(|(_, part, ..)| *part)))?;
         // For each list of assumptions, what was asked about factors, and whether it is true.
         // The parts ask the same again and again. A name means the same in all of them, and
         // no two have the same new names for products.
@@ -238,12 +276,29 @@ impl<'a> Semantics<'a> {
         // For each list of assumptions, states in which these are true and two values were
         // different. They answer most questions about two values that are not equal.
         let examples: RefCell<HashMap<Vec<Expr>, Vec<Example>>> = RefCell::default();
-        let left = || {
+        // How long `otherwise` took. A later conclusion still needs the time that is left.
+        let elsewhere = Cell::new(Duration::ZERO);
+        let left_for_all = || {
+            let deadline = deadline.and_then(|deadline| deadline.checked_add(elsewhere.get()));
             deadline.map_or(limit, |deadline| {
                 deadline.saturating_duration_since(Instant::now())
             })
         };
-        for (requirement, part) in parts {
+        // Each was shown to be possible: some state makes all of it true.
+        let possible_lists: RefCell<HashSet<PossibleList>> = RefCell::default();
+        for (requirement, part, shown, conclusion) in parts {
+            let has_time = conclusion.is_none_or(|conclusion| conclusion.has_time);
+            let left = || match has_time {
+                true => left_for_all(),
+                false => Duration::ZERO,
+            };
+            let otherwise = |claim: &Claim, optional: &[Optional]| {
+                let otherwise = conclusion.map_or(otherwise, |conclusion| conclusion.otherwise);
+                let start = Instant::now();
+                let answer = otherwise(claim, optional);
+                elsewhere.set(elsewhere.get() + start.elapsed());
+                answer
+            };
             let mut definitions = needed(&[part])?;
             // Without products, the facts say nothing about the claim.
             let has_products = products::are_in(slice::from_ref(part), &definitions);
@@ -271,7 +326,13 @@ impl<'a> Semantics<'a> {
                         .map_err(|error| NoVerdict::new(&claim, error))
                 };
             let check = |definitions: &[Definition], conclusion: &Expr, limit| {
-                ask(definitions, assumptions, conclusion, limit)
+                let claim = Claim {
+                    definitions,
+                    assumptions,
+                    conclusion,
+                    data_endianness: self.model.machine.data_endianness,
+                };
+                self.check(&claim, &possible_lists, limit)
             };
             // Whether two values are equal wherever these assumptions are true.
             let remember =
@@ -616,8 +677,23 @@ impl<'a> Semantics<'a> {
                 }
                 answer => answer,
             };
+            // The claim itself is shown. Only whether its assumptions contradict each other is
+            // open, and any state in which they are true answers that.
+            let answer = match answer {
+                Answer::Unknown(Unknown::Assumptions(Reason::TimeLimit(_)))
+                    // Whole numbers can have the uses as assumptions too.
+                    if self
+                        .inputs(&[assumptions, &steps.uses].concat(), &[], defined())
+                        .is_some() =>
+                {
+                    let list = PossibleList::new(self, assumptions, &needed(&[part])?);
+                    possible_lists.borrow_mut().extend(list);
+                    Answer::AlwaysTrue
+                }
+                answer => answer,
+            };
             let requirement = requirement.map(|(index, requirement)| (index, requirement.clone()));
-            return Ok(match (answer, requirement) {
+            let verdict = match (answer, requirement) {
                 (Answer::AlwaysTrue, _) => continue,
                 (Answer::Contradiction, _) => Verdict::Contradiction,
                 (Answer::Counterexample(example), None) => Verdict::Refuted(example),
@@ -635,9 +711,10 @@ impl<'a> Semantics<'a> {
                         reason,
                     }
                 }
-            });
+            };
+            return Ok((verdict, shown));
         }
-        Ok(Verdict::Proved)
+        Ok((Verdict::Proved, conclusions.len()))
     }
 
     /// Shows that at least one of these cases holds wherever all assumptions do, so that a
@@ -653,7 +730,7 @@ impl<'a> Semantics<'a> {
         help: Help,
         cases: Vec<Case>,
         limit: Duration,
-        otherwise: &dyn Fn(&Claim, &[Optional]) -> Result<Option<Answer>, NoVerdict>,
+        otherwise: Otherwise,
     ) -> Result<Result<Cases, Verdict>, NoVerdict> {
         if help.cases.is_some() {
             return Err("cases cannot cover each other".into());
@@ -673,6 +750,69 @@ impl<'a> Semantics<'a> {
             }
             verdict => Err(verdict),
         })
+    }
+
+    /// Asks the solver about a claim: whether its assumptions imply the conclusion, and whether
+    /// they are possible at all. It gets the second question only once for each list.
+    fn check(
+        &self,
+        claim: &Claim,
+        possible: &RefCell<HashSet<PossibleList>>,
+        limit: Duration,
+    ) -> Result<Answer, NoVerdict> {
+        let ask = |claim: &Claim| {
+            let answer = claim.check(limit);
+            answer.map_err(|error| NoVerdict::new(claim, error))
+        };
+        let list = PossibleList::new(self, claim.assumptions, claim.definitions);
+        if let Some(list) = &list
+            && possible.borrow().contains(list)
+        {
+            let assumed = all(claim.assumptions.iter().cloned());
+            return ask(&Claim {
+                assumptions: &[],
+                conclusion: &either(negate(assumed), claim.conclusion.clone()),
+                ..*claim
+            });
+        }
+        let answer = ask(claim)?;
+        // An example has shown both that the conclusion is false and that they are possible.
+        if let Answer::AlwaysTrue | Answer::Counterexample(_) = answer {
+            possible.borrow_mut().extend(list);
+        }
+        Ok(answer)
+    }
+
+    /// Looks for a state in which the evaluator finds all of `wanted` true, without the
+    /// solver, for example if this ran out of time. `None` says nothing.
+    ///
+    /// `wanted` can have values of the sequences. If every requirement of these is shown, the
+    /// example is one for their claims. It must agree with them, or there is none.
+    pub fn example(&self, sequences: &[&Sequence], wanted: &[Expr]) -> Option<Example> {
+        let possible = sequences.iter().map(|sequence| sequence.possible.clone());
+        let wanted: Vec<_> = wanted.iter().cloned().chain(possible).collect();
+        let requirements = sequences.iter().flat_map(|sequence| &sequence.requirements);
+        let shown: Vec<_> = requirements.map(|r| r.holds.clone()).collect();
+        let defined = sequences.iter().flat_map(|sequence| &sequence.definitions);
+        self.inputs(&wanted, &shown, defined)
+    }
+
+    /// The same for expressions with these definitions. Nobody looks for a state in which
+    /// `shown` is true, but it must be.
+    fn inputs<'d>(
+        &self,
+        wanted: &[Expr],
+        shown: &[Expr],
+        known: impl Iterator<Item = &'d Definition> + Clone,
+    ) -> Option<Example> {
+        let all = [wanted, shown].concat();
+        let definitions = self.needed(&all, known.clone())?;
+        let parts = self.split(wanted, known).into_iter().map(|part| {
+            let used = self.used([&part], &definitions);
+            (part, used)
+        });
+        let order = self.model.machine.data_endianness;
+        inputs::find(&all, parts.collect(), &definitions, order)
     }
 
     /// The definitions that these expressions depend on, in their old order. A name that has
@@ -740,6 +880,19 @@ impl<'a> Semantics<'a> {
         }
         Some(needed.into_values().collect())
     }
+}
+
+/// Gets each question that is still open when the time is over, and the uses that it may add
+/// to the assumptions. It must answer exactly this question, or say `None`.
+pub type Otherwise<'o> = &'o dyn Fn(&Claim, &[Optional]) -> Result<Option<Answer>, NoVerdict>;
+
+/// One of several for [`Semantics::prove_each`].
+#[derive(Clone, Copy)]
+pub struct Conclusion<'c> {
+    pub claim: &'c Expr,
+    /// If not, only `otherwise` can show it.
+    pub has_time: bool,
+    pub otherwise: Otherwise<'c>,
 }
 
 /// What is true in every state, whatever the assumptions of a claim are. The solver does
@@ -843,6 +996,30 @@ impl Steps {
     }
 }
 
+/// A list of assumptions with everything that decides whether some state makes them true.
+#[derive(PartialEq, Eq, Hash)]
+struct PossibleList {
+    assumptions: Vec<Expr>,
+    /// Name and value of each definition that they need, also through others.
+    definitions: Vec<(BitWord, Expr)>,
+}
+
+impl PossibleList {
+    /// `None` if a name in it has no definition here. Then it stands for any value, such as
+    /// that of a product, and what is possible for any value says nothing about the real one.
+    fn new(
+        semantics: &Semantics,
+        assumptions: &[Expr],
+        definitions: &[Definition],
+    ) -> Option<Self> {
+        let needed = semantics.needed(assumptions, definitions)?.into_iter();
+        Some(Self {
+            assumptions: assumptions.to_vec(),
+            definitions: needed.map(|d| (d.name, d.value)).collect(),
+        })
+    }
+}
+
 /// A question in which products and unknown values have names.
 struct Prepared {
     definitions: Vec<Definition>,
@@ -927,6 +1104,22 @@ pub struct RegisterWrite {
     pub value: Expr,
     /// Whether [`Sequence::place`] did this, just before the instruction.
     is_placed: bool,
+}
+
+/// A value that an instruction can leave in a register without anybody knowing it. The
+/// [write](RegisterWrite) has it too, and everything after it. See
+/// [`RegisterValue`](isa_spec::instruction_semantics::RegisterValue).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnknownWrite {
+    /// Position in the sequence.
+    pub instruction: usize,
+    /// The register gets this value if this one-bit expression is 1. Otherwise the value
+    /// means nothing.
+    pub condition: Expr,
+    /// The register's number.
+    pub register: Expr,
+    /// Reads a register that no ISA has. Each one that an instruction leaves is another.
+    pub value: Expr,
 }
 
 /// A store, wherever it goes. Stores to the stack are like all others.
@@ -1023,6 +1216,7 @@ pub struct Sequence<'s> {
     possible: Expr,
     /// In the order in which they happen.
     register_writes: Vec<RegisterWrite>,
+    unknown_writes: Vec<UnknownWrite>,
     memory_writes: Vec<MemoryWrite>,
     memory_reads: Vec<MemoryRead>,
     requirements: Vec<Requirement>,
@@ -1058,6 +1252,12 @@ impl Sequence<'_> {
             ..write
         });
         writes.collect()
+    }
+
+    /// Every value that an instruction can leave unknown. A claim about the sequence holds
+    /// whatever these are, and an example against one needs them to run it.
+    pub fn unknown_writes(&self) -> &[UnknownWrite] {
+        &self.unknown_writes
     }
 
     /// Every write to memory, in the order in which they happen.
@@ -1213,6 +1413,16 @@ impl Sequence<'_> {
             (*kind == OperandKind::Register).then_some(&registers[..])
         };
         check_widths(context, operands_named, &effects, &reads).map_err(|e| at(&e))?;
+        let pc = number(context.machine.isa.pc);
+        let leaves_pc_unknown = |effect: &Effect| match effect {
+            Effect::WriteRegister {
+                register, value, ..
+            } => value.known().is_none() && !is_bool(&same_number(register, &pc), false),
+            Effect::WriteMemory { .. } => false,
+        };
+        if effects.iter().any(leaves_pc_unknown) {
+            return Err(at("it can jump to an address that nobody knows"));
+        }
 
         self.given.get_or_insert(self.definitions.len());
         self.require_that_the_last_one_continues();
@@ -1244,7 +1454,7 @@ impl Sequence<'_> {
                 accesses.push(read);
             }
         }
-        let (mut registers, mut memory) = (vec![], vec![]);
+        let (mut registers, mut memory, mut unknown) = (vec![], vec![], vec![]);
         for effect in &effects {
             let mut part = |expr: &Expr| {
                 let part = self.insert(expr, &operands);
@@ -1258,13 +1468,34 @@ impl Sequence<'_> {
             match effect {
                 Effect::WriteRegister {
                     register, value, ..
-                } => registers.push(RegisterWrite {
-                    instruction,
-                    condition,
-                    register: part(register),
-                    value: part(value),
-                    is_placed: false,
-                }),
+                } => {
+                    let register = part(register);
+                    let value = match value.map(part) {
+                        RegisterValue::Known(value) => value,
+                        RegisterValue::KnownIf {
+                            condition: is_known,
+                            value,
+                        } => {
+                            let width = value.expr_width().expect("the widths are checked");
+                            let left = context.new_unknown(width);
+                            let happens = both(condition.clone(), negate(is_known.clone()));
+                            unknown.push(UnknownWrite {
+                                instruction,
+                                condition: self.name(happens),
+                                register: register.clone(),
+                                value: left.clone(),
+                            });
+                            self.name(choose(is_known, value, left))
+                        }
+                    };
+                    registers.push(RegisterWrite {
+                        instruction,
+                        condition,
+                        register,
+                        value,
+                        is_placed: false,
+                    });
+                }
                 Effect::WriteMemory {
                     address,
                     value,
@@ -1302,6 +1533,7 @@ impl Sequence<'_> {
         }
         self.memory_reads.extend(accesses);
         self.register_writes.extend(registers);
+        self.unknown_writes.extend(unknown);
         self.memory_writes.extend(memory);
         self.length += 1;
         self.size += i64::from(model.instructions[form].size);
@@ -1605,7 +1837,7 @@ fn check_widths<'r>(
         match effect {
             Effect::WriteRegister {
                 register, value, ..
-            } => check_register(register, value.expr_width())?,
+            } => check_register(register, value.width())?,
             Effect::WriteMemory { address, width, .. } => check_access(address, *width)?,
         }
     }
@@ -1678,6 +1910,75 @@ mod tests {
         ] {
             assert_eq!(decided(&answer), expected, "{answer:?}");
         }
+    }
+
+    /// A list of assumptions is only shown to be possible once, but another list needs an
+    /// answer of its own, also if only a definition differs.
+    #[test]
+    fn each_list_of_assumptions_is_shown_to_be_possible() {
+        const LIMIT: Duration = Duration::from_secs(20);
+        let (machine, abi) = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let semantics = Semantics::new(&model);
+        let possible = RefCell::default();
+        let a = semantics.unknown(0, 32);
+        let number = |value| constant(value, 32);
+        let [first, second] = [(); 2].map(|()| semantics.context.new_name());
+        let define = |name, value| Definition { name, value };
+        let read = |name| Definition::read(name, 32);
+        let check = |definitions: &[Definition], assumptions: &[Expr], conclusion: &Expr| {
+            let claim = Claim {
+                definitions,
+                assumptions,
+                conclusion,
+                data_endianness: machine.data_endianness,
+            };
+            semantics.check(&claim, &possible, LIMIT).unwrap()
+        };
+        let known = || possible.borrow().len();
+        let small = unsigned_less_than(a.clone(), number(5));
+        let large = unsigned_less_than(number(5), a.clone());
+        let below = |limit| unsigned_less_than(a.clone(), number(limit));
+
+        // First alone.
+        let never = [small.clone(), large.clone()];
+        let nothing = bool_const(false);
+        for conclusion in [&nothing, &below(9), &bool_const(true)] {
+            assert_eq!(check(&[], &never, conclusion), Answer::Contradiction);
+            assert_eq!(known(), 0);
+        }
+        // And after parts with possible ones, which still need every other answer.
+        let small = [small];
+        for (limit, is_true) in [(9, true), (6, true), (4, false), (5, true)] {
+            let answer = check(&[], &small, &below(limit));
+            assert_eq!(answer == Answer::AlwaysTrue, is_true, "{answer:?}");
+            assert_eq!(matches!(answer, Answer::Counterexample(_)), !is_true);
+            assert_eq!(known(), 1);
+        }
+        assert_eq!(check(&[], &[large], &bool_const(true)), Answer::AlwaysTrue);
+        assert_eq!(check(&[], &never, &nothing), Answer::Contradiction);
+        assert_eq!(known(), 2);
+
+        // The same assumption about a name, which gets its value through another one.
+        let is_seven = [equal(read(second), number(7))];
+        let through = |value| {
+            let increased = add(read(first), number(1));
+            [define(first, value), define(second, increased)]
+        };
+        let is_true = bool_const(true);
+        assert_eq!(check(&through(a), &is_seven, &is_true), Answer::AlwaysTrue);
+        assert_eq!(known(), 3);
+        for value in [5, 7] {
+            let answer = check(&through(number(value)), &is_seven, &nothing);
+            assert_eq!(answer, Answer::Contradiction);
+        }
+        // Without a definition, a name stands for any value, such as that of a product.
+        let any_value = [equal(read(first), number(3))];
+        let answer = check(&[], &any_value, &is_true);
+        assert_eq!(answer, Answer::AlwaysTrue);
+        assert_eq!(known(), 3);
+        let answer = check(&[define(first, number(4))], &any_value, &nothing);
+        assert_eq!(answer, Answer::Contradiction);
     }
 
     /// The texts are those of `replay` and `add_inputs` in `isa-spec`.

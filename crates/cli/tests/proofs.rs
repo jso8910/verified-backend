@@ -1,13 +1,21 @@
 //! The proofs beside the rule files belong to these rules, these specifications and this
 //! prover.
 use std::{
+    fs,
     io::{Write, stderr},
+    path::Path,
+    process::Command,
     time::Duration,
 };
 
-use cli::{rule_files, targets, unseen::PUBLIC, versions, with_model};
-use proofs::{Allowed, Answer, Entry, Origin, ProofFile, Task, prove};
-use rules::RuleSet;
+use cli::{
+    rule_files::{self, proofs_of},
+    targets,
+    unseen::PUBLIC,
+    versions, with_model,
+};
+use proofs::{Allowed, Answer, Entry, Origin, ProofFile, Steps, Task, prove, rule_hash};
+use rules::{RuleSet, steps};
 
 #[path = "../../../tests/hand_written.rs"]
 mod hand_written;
@@ -99,6 +107,7 @@ fn a_contradiction_in_a_file_is_found() {
         hash: String::new(),
         answer: Answer::Wrong,
         origin: Origin::HandWritten,
+        steps: None,
         contradicted,
     };
     let file = |entries| ProofFile {
@@ -181,4 +190,100 @@ fn some_proofs_are_repeated() {
         })
         .unwrap();
     }
+}
+
+/// `vb prove` with steps in the file: it leaves them alone, repeats them, tries them on a
+/// changed rule, and says so if they are lost.
+#[test]
+fn proofs_with_steps_are_repeated() {
+    const RULE: &str = "rewrite remu\n  (remu $a $b)\n  (sub $a (mul (divu $a $b) $b))\n";
+    const STEPS: &str = "  fact division $x $y
+    if (ne $y 0)
+    (eq $x (add (mul (divu $x $y) $y) (remu $x $y)))
+    with whole-numbers
+  use division $a $b
+";
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("proofs-with-steps");
+    fs::create_dir_all(&folder).unwrap();
+    let rules = folder.join("toymin.rules");
+    let path = proofs_of(&rules);
+    let file = with_model("toymin", |model, _| {
+        let rule = &RuleSet::parse(model, RULE).unwrap().rules[0];
+        let proof = &steps::proofs(model, &format!("proof remu\n{STEPS}")).unwrap()[0];
+        let limit = Duration::from_secs(60);
+        let decided =
+            prover::decide_in_steps(model, rule, proof, prover::StepSettings::default(), limit);
+        let (decision, facts) = decided.unwrap();
+        let steps = Steps::new(model, rule, proof, &facts).unwrap();
+        let entry = Entry {
+            name: "remu".into(),
+            hash: rule_hash(model, rule, Some(&steps)).unwrap(),
+            answer: Answer::new(&Ok(decision), Some(&steps)).unwrap(),
+            steps: Some(steps),
+            contradicted: false,
+            origin: Origin::HandWritten,
+        };
+        Ok(ProofFile {
+            versions: versions(model)?,
+            entries: vec![entry],
+        })
+    });
+    file.unwrap().save(&path).unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+
+    let vb_prove = |rule: &str, options: &[&str]| {
+        fs::write(&rules, rule).unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_vb"));
+        command.args(["prove", "toymin"]).arg(&rules);
+        command.args(["--seconds", "60"]).args(options);
+        let output = command.output().unwrap();
+        let [printed, messages] =
+            [output.stdout, output.stderr].map(|text| String::from_utf8(text).unwrap());
+        // Only the rule without `$b` is not proved.
+        let is_proved = rule.contains("$b");
+        assert_eq!(output.status.success(), is_proved, "{printed}{messages}");
+        (printed, fs::read_to_string(&path).unwrap())
+    };
+    let (printed, same) = vb_prove(RULE, &[]);
+    assert!(
+        printed.contains(" 1 of the proofs were stored before") && same == text,
+        "{printed}{same}"
+    );
+    let (printed, same) = vb_prove(RULE, &["--again"]);
+    assert!(
+        printed.contains("): proved") && same == text,
+        "{printed}{same}"
+    );
+
+    let (printed, new) = vb_prove(
+        &RULE.replace("(remu $a $b)", "(remu $b $a)").replace(
+            "(sub $a (mul (divu $a $b) $b))",
+            "(sub $b (mul (divu $b $a) $a))",
+        ),
+        &[],
+    );
+    assert!(printed.contains("): proved") && new != text, "{printed}");
+    assert!(
+        new.contains(&format!(" proved steps hand-written\n{STEPS}")),
+        "{new}"
+    );
+
+    let without_b = "rewrite remu\n  (remu $a 1)\n  0\n";
+    let (printed, new) = vb_prove(without_b, &[]);
+    assert!(
+        printed.contains("the stored steps cannot be used: "),
+        "{printed}"
+    );
+    assert!(
+        new.contains(&format!(" error hand-written\n{STEPS}")),
+        "{new}"
+    );
+
+    let (printed, new) = vb_prove(&RULE.replace("rewrite remu", "rewrite other"), &[]);
+    let lost = "remu: the rule file has no rule with this name any more";
+    assert!(
+        printed.contains(lost) && printed.contains(STEPS),
+        "{printed}"
+    );
+    assert!(new.contains("\nother ") && !new.contains("steps"), "{new}");
 }

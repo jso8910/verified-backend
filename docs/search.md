@@ -41,11 +41,13 @@ An operand of an instruction can be:
 
 The random tester would take too long for all candidates. So `trial.rs` runs one instruction once for each input, and compares the result with all patterns of the same shape. The inputs are fixed, and constants are chosen so that the instruction can hold them.
 
-A trial only leaves out candidates. Whatever it cannot run stays, for example everything with a symbol, because only the linker fills in the address. It also leaves out rules for shifts that apply only to distances of 0, or of 32 and more.
+A trial only leaves out candidates. Whatever it cannot run stays, for example everything with a symbol, because only the linker fills in the address. A trial decides nothing if the register of the result gets [a value that nobody knows](target-model.md#values-that-an-instruction-leaves-unknown). It also leaves out rules for shifts that apply only to distances of 0, or of 32 and more.
 
 ### Decisions
 
 For each pattern, the best candidate is proved first. The order is [that of the compiler](decisions.md#rules-that-change-less), `Rule::priority`: fewer cycles, then fewer additional registers, bytes and flags. If all of this is equal, the one with the fewest fixed numbers comes first. The place is `quality` in `judge.rs`.
+
+The names of found rules begin with `search.`, such as `search.add`. Agents often choose names such as `add` themselves, so the mark avoids two rules with one name (Q415).
 
 If a rule is proved, others for the same pattern are only tried if they apply to constants that it does not apply to. So the output does not list every way to add two registers. Which constants a rule applies to is tried for about 200 numbers, so a rule that only helps for others can be missing.
 
@@ -138,13 +140,14 @@ For constants, each of the two instructions can also have a part: the lower or t
 
 The second instruction can use the results of the first one, and the flags that it always writes. A register that nobody wrote before is unknown, so such a pair is no candidate.
 
-The search looks at most 30 minutes for the pairs of one shape, which is a kind of pattern with a number of registers and constants (`SHAPE_LIMIT`). All repeated searches of a shape count together, and so does the time to put its candidates in order. The time for decisions does not count. If the time is over, nothing that was found with two instructions counts for the patterns that were still searched, and `vb find-operations` names each of its patterns as not searched for sequences. The work list then says `not_searched` instead of "nothing fits".
+The search looks at most 30 minutes for the pairs of one shape, which is a kind of pattern with a number of registers and constants (`SHAPE_LIMIT`). All repeated searches of a shape count together, and so does the time to put its candidates in order. The time for decisions does not count. If the time is over, nothing that this search has found until then counts for the patterns that were still searched, and `vb find-operations` names each of them as not searched for sequences. If it was a repeated search, the rules that the complete searches before it have proved stay, and so do their undecided candidates ([decided](decisions.md#the-search-inside-a-run), Q441 and Q508). The work list then says `found` for an entry with such a rule, `undecided` if there are only undecided candidates, and `not_searched` instead of "nothing fits" if there is neither.
 
-This leaves out a pair only if it is wrong for some input, or for one of these reasons, which do not depend on luck. The result counts or names the last two:
+This leaves out a pair only if it is wrong for some input, or for one of these reasons, which do not depend on luck. The result counts or names the last three:
 
 - **It cannot be better.** Proved rules with one instruction cover all constants that are tried, and none costs as many cycles as the sequence. `least_cycles` in `crates/rules` first leaves out pairs whose forms always cost more, whatever their operands are. Then the real cost of each remaining pair decides.
 - **The second instruction uses nothing from the first one.** Then one instruction does the same alone. The only exception would be two stores that each write a part.
 - **It applies to none of the constants that are tried.** Then no entry with this pattern says that nothing fits.
+- **The pattern has no defined result for any tried input to which it applies.** Each constant is first tried with one set of registers, so a pair for a single constant can have only one input. An example on toymin is a store of 16 bits that applies only to the constant 0: the address for this constant is odd, and such a store has no defined behavior. The pair is right, but nothing was compared. Then no entry with this pattern says that nothing fits either ([decided](decisions.md#the-search-inside-a-run), Q476).
 - **An instruction cannot run in the trial.** Then no entry says that nothing fits.
 
 ### The log
@@ -257,7 +260,7 @@ Nothing. A mistake here can miss a rule, or take longer, but cannot make a wrong
 - `cargo test -p source-hash` changes files in several ways and expects another hash.
 - `cargo test -p search`
   - compares the trials with the random tester: for three toy ISAs, the tester must find an example against every candidate that the trials leave out. The only exception is a rule that shifts only by 0.
-  - does the same for about 14,000 random sequences on each of four toy ISAs. If the tester finds nothing, the prover must find the mistake. Rules for constants that are not tried are an exception too. It also checks that the lower bound for the order is never behind the exact order.
+  - does the same for about 14,000 random sequences on each of four toy ISAs. If the tester finds nothing, the prover must find the mistake. Rules for constants that are not tried are an exception too. A sequence that is proved to be right may be missing only if the search names its pattern as not compared, and if the random tester says for every tried input to which it applies that the pattern has no defined result. Another test checks that both conditions are needed. It also checks that the lower bound for the order is never behind the exact order.
   - compares `code.rs` with the evaluator, for random operands of every form
   - checks that the trials keep an instruction that the evaluator cannot run, that a question about the target without an answer is an error, and that the hash covers every crate that the search is built from
   - checks on two ISAs that leaving out pairs early by the cost of their forms leaves out exactly those that cost more

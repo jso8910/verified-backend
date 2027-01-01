@@ -5,7 +5,7 @@ use rand::{RngExt, SeedableRng, rngs::StdRng};
 use super::*;
 
 const AND: &str = "select and\n  (and $a $b)\n  AND rd=$dst ra=$a rb=$b";
-const OR: &str = "select or\n  (or $a $b)\n  OR rd=$dst ra=$a rb=$b";
+pub const OR: &str = "select or\n  (or $a $b)\n  OR rd=$dst ra=$a rb=$b";
 /// What a part of another text must never become.
 const EVIL: &str = "select evil\n  (or $a $b)\n  XOR rd=$dst ra=$a rb=$b";
 

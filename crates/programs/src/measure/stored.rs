@@ -2,7 +2,9 @@
 use std::{fmt::Write as _, fs, io, path::Path};
 
 use super::{Cost, Results, Stored, hash_of};
-use crate::{at, replace, unseen};
+use source_hash::files::replace;
+
+use crate::{at, unseen};
 
 impl Results {
     /// Reads what [`Self::write`] wrote. A file that does not exist has no results. Any other

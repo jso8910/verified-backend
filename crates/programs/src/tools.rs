@@ -10,6 +10,9 @@ use std::{
 
 use crate::{at, create, unseen};
 
+/// How the error about a program that used up its time begins.
+const TIME_IS_OVER: &str = "more than ";
+
 /// The most data that a program may have, in bytes.
 const MEMORY: u64 = 4 << 30;
 
@@ -80,9 +83,16 @@ pub fn output_of(command: &mut Command, seconds: u32) -> Result<Output, String> 
     let was_killed = output.status.signal() == Some(9) || output.status.code() == Some(137);
     let is_late = start.elapsed() >= Duration::from_secs(seconds.into());
     match output.status.code() == Some(124) || was_killed && is_late {
-        true => Err(format!("more than {seconds} seconds: {command:?}")),
+        true => Err(format!("{TIME_IS_OVER}{seconds} seconds: {command:?}")),
         false => Ok(output),
     }
+}
+
+/// Whether the error of [`Tools::try_run`] is about its time limit, or about a program that
+/// something else killed, such as the kernel without enough memory. Then it says nothing about
+/// the input, and the same call can work the next time.
+pub fn is_from_outside(error: &str) -> bool {
+    error.starts_with(TIME_IS_OVER) || error.contains(" crashed, signal: 9 ")
 }
 
 #[test]
@@ -160,6 +170,8 @@ pub struct Tools {
     directory: PathBuf,
     /// If it compiles the C programs, instead of the Clang in `bin`.
     other_clang: Option<OtherClang>,
+    /// The ELF machine number that object files get, instead of the one from Clang.
+    pub(crate) machine_number: Option<u16>,
     /// What limits a program further, before its path.
     limits: Vec<String>,
 }
@@ -183,6 +195,7 @@ impl Tools {
             triple,
             directory,
             other_clang: None,
+            machine_number: None,
             limits: vec![],
         })
     }
@@ -199,6 +212,15 @@ impl Tools {
             directory,
             ..self.clone()
         })
+    }
+
+    /// The same tools, but the object files of C programs get this ELF machine number. The linker
+    /// of our LLVM knows an ISA only by the number of our target.
+    pub fn with_machine_number(self, number: u16) -> Self {
+        Self {
+            machine_number: Some(number),
+            ..self
+        }
     }
 
     /// The same tools, which get only so many seconds of processor time. Unlike the

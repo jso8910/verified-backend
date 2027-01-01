@@ -13,14 +13,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use isa_spec::{
-    instruction_semantics::{Effect, constant, register_field, select},
-    isa_specification::Undefined,
-};
+use cli::mature::{UNDEFINED_SHIFT, with_meaningless_shifts};
 use model::TargetModel;
 use programs::{
-    FAR_CALLS, ONLY_USED, Output, PROGRAMS, host_output, in_parallel, options_of, programs,
-    run_limited, stem,
+    FAR_CALLS, ONLY_USED, Output, PROGRAMS, host_output, in_parallel,
+    measure::{self, OMIT_FRAME_POINTER},
+    options_of, programs, run_limited, set_machine_number, stem,
     suites::{
         self, Suite, limits,
         lists::{Excuse, excuse_of},
@@ -31,16 +29,13 @@ use sim::{Caller, Exit, Program, Reason, Simulator};
 use crate::{
     codegen::return_mir,
     suites::{downloaded, read_lists},
-    tools::{
-        ElfFile, InstalledClang, Mistake, Tools, decode, has_code, set_machine_number,
-        undefined_values,
-    },
+    tools::{ElfFile, InstalledClang, Mistake, Tools, decode, has_code, undefined_values},
     unread::wrong_marks,
 };
 
 /// Compiles a file of LLVM's assembly language or machine code text, and links
 /// it. `arguments` are for `llc`. Also checks that the program is the same if
-/// LLVM writes it as assembly text first. Reaching the limit of combining steps is an error.
+/// LLVM writes it as assembly text first. Reaching a limit of steps is an error.
 pub fn compile<'a>(
     tools: &Tools<'a>,
     name: &str,
@@ -54,7 +49,7 @@ pub fn compile<'a>(
         let filetype = format!("-filetype={kind}");
         let limit = tools.fails_at_limit(arguments);
         let own = [&*filetype, "-o", output.to_str().unwrap()];
-        let own = own.into_iter().chain(limit.as_deref());
+        let own = own.into_iter().chain(limit.iter().map(String::as_str));
         let arguments: Vec<_> = own.chain(arguments.iter().copied()).collect();
         tools.llc(&arguments, &input).succeeded();
         output
@@ -188,7 +183,6 @@ pub fn compile_file(
         |options: &[&str]| programs::compile_file(tools, prefix, file, Output::Object, options);
     if tools.installed_clang.is_some() {
         let (object, _) = compile(options)?;
-        set_machine_number(&object, tools.abi.elf.machine);
         return Ok(object);
     }
     let limit = tools.fails_at_limit(options);
@@ -245,11 +239,20 @@ pub fn library(tools: &Tools) -> Vec<PathBuf> {
     })
 }
 
+/// The source of the library.
+pub fn library_files() -> Vec<PathBuf> {
+    programs::library_files(&llvm()).unwrap_or_else(|error| panic!("{error}"))
+}
+
+fn llvm() -> PathBuf {
+    source("VB_ROOT", "llvm-verified-backend")
+}
+
 /// Compiles the library with more options for Clang.
 fn compile_library(tools: &Tools, prefix: &str, options: &[&str]) -> Vec<PathBuf> {
-    let llvm = source("VB_ROOT", "llvm-verified-backend");
     let options = [&["-O2"], options].concat();
-    let objects = programs::library(&llvm, |file| compile_file(tools, prefix, file, &options));
+    let compile = |file: &Path| compile_file(tools, prefix, file, &options);
+    let objects = programs::library(&llvm(), compile);
     objects.unwrap_or_else(|error| panic!("{error}"))
 }
 
@@ -307,11 +310,6 @@ enum Machine {
     /// QEMU knows the ISA from its own source, not from ours.
     Qemu(Qemu),
 }
-
-/// The reason that the Lanai specification gives.
-const UNDEFINED_SHIFT: &str = "the shift amount in Rs2 is not from -31 to 31";
-/// Easy to recognize in a wrong result, and no address of a program.
-const MEANINGLESS: u128 = 0x5bad_f00d;
 
 struct Qemu {
     command: &'static str,
@@ -401,7 +399,7 @@ impl Machine {
                 exit.map_err(|failure| failure.to_string())
             }
             Self::Qemu(qemu) => {
-                set_machine_number(program, qemu.machine_number);
+                set_machine_number(program, qemu.machine_number).unwrap();
                 let mut permissions = fs::metadata(program).unwrap().permissions();
                 permissions.set_mode(0o755);
                 fs::set_permissions(program, permissions).unwrap();
@@ -639,7 +637,7 @@ pub fn run_all(isa: &str, model: &TargetModel, tools: &Tools, kind: &str, tests:
                 let seconds = start.elapsed().as_secs_f64();
                 test.check(&exit)?;
                 let elf = ElfFile::read(&program)?;
-                let ran = exit.executed.iter().flatten().filter_map(|address| {
+                let ran = exit.executed.iter().flatten().filter_map(|(address, _)| {
                     let bytes = &elf.text[(address - elf.text_address) as usize..];
                     Some(decode(model, bytes)?.0.form)
                 });
@@ -697,39 +695,13 @@ pub fn run_all(isa: &str, model: &TargetModel, tools: &Tools, kind: &str, tests:
 /// can show a mistake in it. Prints which forms ran.
 ///
 /// Its programs also shift by amounts that the manual leaves undefined, and then
-/// do not use the result. Only for them, such a shift writes [`MEANINGLESS`], so
+/// do not use the result: see [`with_meaningless_shifts`]. Only for them, so
 /// a program that does use it goes wrong.
 pub fn check_installed_clang(isa: &str, model: &TargetModel, tools: &Tools) {
     if isa != "lanai" {
         return;
     }
-    let mut machine = model.machine.clone();
-    for name in ["sh_rr", "sha_rr"] {
-        let mut instructions = machine.isa.instructions.iter_mut();
-        let instruction = instructions.find(|i| i.name == name).unwrap();
-        let mut condition = None;
-        for form in &mut instruction.forms {
-            let is_shift = |case: &Undefined| case.reason == UNDEFINED_SHIFT;
-            let index = form.undefined.iter().position(is_shift).unwrap();
-            condition = Some(form.undefined.remove(index).condition);
-        }
-        for effect in &mut instruction.effects {
-            let Effect::WriteRegister {
-                register, value, ..
-            } = effect
-            else {
-                panic!("a shift only writes registers");
-            };
-            // All others are flags.
-            let width = if *register == register_field("rd") {
-                32
-            } else {
-                1
-            };
-            let meaningless = constant(MEANINGLESS & ((1 << width) - 1), width);
-            *value = select(condition.clone().unwrap(), meaningless, value.clone());
-        }
-    }
+    let machine = with_meaningless_shifts(model.machine);
     // The errors name the first line that is wrong, but not the wrong value if that
     // can be an address.
     let mistake = |why: &str, errors: &[&str], programs| Mistake {
@@ -864,18 +836,47 @@ pub fn check_programs(isa: &str, model: &TargetModel, tools: &Tools) -> Forms {
         }
         for ((file, object), expected) in files.iter().zip(objects).zip(&expected) {
             let name = format!("{}{level}", stem(file));
-            tests.push(Test {
-                excuse: tools.excuse(&name),
-                name,
-                objects: object.map(|object| vec![object]),
-                expected: Some(expected.clone()),
-                options: &[],
-                is_large: false,
-                note: String::new(),
-            });
+            let excuse = tools.excuse(&name);
+            tests.push(own_test(name, object, expected, excuse));
         }
     }
     run_all(isa, model, tools, "C", &tests)
+}
+
+/// The programs in `tests/c` as [`check_programs`], but without a frame pointer where none is
+/// needed, and only at the levels that are measured. All measured programs are compiled so, and
+/// Clang does not do it by itself for our targets.
+pub fn check_without_frame_pointer(isa: &str, model: &TargetModel, tools: &Tools) {
+    let files = programs().unwrap();
+    let expected = expected_output(tools, "without-frame-pointer-", &files);
+    let mut tests = vec![];
+    for level in measure::LEVELS {
+        let prefix = format!("without-frame-pointer{level}-");
+        let objects = compile_c(tools, &prefix, &files, &[level, OMIT_FRAME_POINTER]);
+        for ((file, object), expected) in files.iter().zip(objects).zip(&expected) {
+            let name = format!("{}{level}", stem(file));
+            tests.push(own_test(name, object, expected, None));
+        }
+    }
+    run_all(isa, model, tools, "C-without-frame-pointer", &tests);
+}
+
+/// The test of a program of ours.
+pub fn own_test(
+    name: String,
+    object: Result<PathBuf, String>,
+    expected: &Result<Vec<u8>, String>,
+    excuse: Option<Excuse>,
+) -> Test {
+    Test {
+        excuse,
+        name,
+        objects: object.map(|object| vec![object]),
+        expected: Some(expected.clone()),
+        options: &[],
+        is_large: false,
+        note: String::new(),
+    }
 }
 
 /// Runs the programs of Embench.

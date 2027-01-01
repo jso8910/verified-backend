@@ -12,12 +12,15 @@ use isa_spec::machine::Machine;
 use programs::{
     Arithmetic, Tools,
     measure::{
-        Changed, Comparison, Cost, Group, LEVELS, List, Measure, Program, Ratios, Results, Rules,
-        Run, SAVE_EVERY, Totals,
+        Changed, Comparison, Cost, Group, LEVELS, List, Measure, Problem, Program, Ratios, Results,
+        Rules, Run, SAVE_EVERY, Totals,
     },
     unseen,
 };
 use sim::Options;
+
+#[path = "measure/time.rs"]
+mod time;
 
 const DATA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../sim/tests/data");
 
@@ -146,7 +149,7 @@ fn what_failed_is_not_stored() {
     let run = |steps, expected| measure.run(&file, Options::steps(steps), expected);
     let error = |run: Run| {
         assert!(!run.was_stored);
-        run.cost.unwrap_err()
+        run.cost.unwrap_err().text
     };
     for _ in 0..2 {
         assert!(error(run(394, Some(&output))).contains("394"));
@@ -436,6 +439,46 @@ fn a_kind_without_groups_has_no_mean() {
     assert_eq!(error(&list), "there are two groups same");
 }
 
+/// For more than two compilers: a program counts only if it has all results in all of them.
+#[test]
+fn only_programs_with_all_results_stay() {
+    let place = Place::new("only-with-results");
+    let (old, new) = (
+        place.rules("old", &OLD, (10, 100)),
+        place.rules("new", &NEW, (10, 100)),
+    );
+    // At one level each: `s` fails with the old rules, and `p1` with the new ones.
+    let mut limited = list();
+    limited.groups[2].programs[0].options = Options::steps(60);
+    fs::write(place.0.join("old/made/-Os/s"), invented((10, 400))).unwrap();
+    fs::write(place.0.join("new/made/-Os/s"), invented((10, 100))).unwrap();
+    fs::write(place.0.join("new/made/-Os/p1"), "").unwrap();
+    let all = with(|measure| [&old, &new].map(|rules| measure.measure(&limited, rules).unwrap()));
+    let (counted, only) = limited.only_with_results(&all).unwrap();
+    let names = |list: &List| {
+        let groups = list.groups.iter().map(|group| {
+            let programs = group.programs.iter().map(|program| program.name.clone());
+            (group.name.clone(), programs.collect::<Vec<_>>())
+        });
+        groups.collect::<Vec<_>>()
+    };
+    let mut expected = names(&limited);
+    expected.pop();
+    expected[1].1.remove(0);
+    assert_eq!(names(&counted), expected);
+    assert_eq!(counted.others.len(), 1);
+    // The numbers still belong to the right programs.
+    let compared = Comparison::of(&counted, &only[0], &only[1], vec![]).unwrap();
+    assert!(compared.failures.is_empty() && compared.totals.iter().all(Option::is_some));
+    let p2 = compared
+        .programs
+        .iter()
+        .find(|program| program.name == "p2");
+    is_near(p2.unwrap().ratios(0), 1.0, 2.0);
+    let error = "the measurements have other programs than the list";
+    assert_eq!(counted.only_with_results(&all).unwrap_err(), error);
+}
+
 /// Each failure is named, and no mean leaves out a program without a word.
 #[test]
 fn failures_come_first_and_leave_no_mean() {
@@ -506,6 +549,65 @@ fn failures_come_first_and_leave_no_mean() {
             assert!(compared.groups[2].levels.iter().all(Option::is_some));
         }
     }
+}
+
+/// Only [`Problem::Stopped`] can be another time.
+#[test]
+fn each_failure_has_its_kind() {
+    let place = Place::new("problems");
+    let rules = place.rules("old", &OLD, (10, 100));
+    let change: [(Problem, fn(&mut Program)); 6] = [
+        (Problem::NotBuilt, |p| p.clang.push("-fail".into())),
+        (Problem::NotLinked, |p| p.linker.push("-fail".into())),
+        (Problem::Stopped, |p| p.linker.push("-killed".into())),
+        (Problem::TooLong, |p| p.options = Options::steps(5)),
+        (Problem::WrongResult, |p| p.expected = Ok(b"text".to_vec())),
+        (Problem::NoNumbers, |p| p.expected = Err("reason".into())),
+    ];
+    for (problem, change) in change {
+        let mut list = list();
+        change(&mut list.others[0]);
+        let measured = with(|measure| measure.measure(&list, &rules).unwrap());
+        let failures: Vec<_> = measured.failures().collect();
+        assert_eq!(failures.len(), 2, "{failures:?}");
+        assert!(
+            failures.iter().all(|(_, _, f)| f.problem == problem),
+            "{failures:?}"
+        );
+        let name = &*list.others[0].name;
+        let places = failures
+            .iter()
+            .map(|(program, level, _)| (*program, *level));
+        assert!(places.eq(LEVELS.map(|level| (name, level))));
+    }
+}
+
+/// The accepted rules are measured once for many submissions.
+#[test]
+fn a_set_of_rules_is_measured_once() {
+    let place = Place::new("once");
+    let (old, new) = (
+        place.rules("old", &OLD, (10, 100)),
+        place.rules("new", &NEW, (10, 100)),
+    );
+    let together = compare(&list(), &old, &new);
+    with(|measure| {
+        let of = |rules| measure.measure(&list(), rules).unwrap();
+        let measured = of(&old).stored();
+        // Nothing makes these files again.
+        fs::remove_dir_all(place.0.join("old")).unwrap();
+        let compared = Comparison::of(&list(), &measured, &of(&new), vec![]).unwrap();
+        assert_eq!(compared.totals, together.totals);
+        assert_eq!(compared.changed, together.changed);
+        assert!(compared.stored >= 14 && compared.ran <= 14);
+
+        let mut other = list();
+        other.groups[0].programs[0].name = "g1".into();
+        assert!(Comparison::of(&other, &measured, &measured, vec![]).is_err());
+        other = list();
+        other.groups.swap(0, 1);
+        assert!(Comparison::of(&other, &measured, &measured, vec![]).is_err());
+    });
 }
 
 /// Otherwise there would be a ratio that is infinite or no number.

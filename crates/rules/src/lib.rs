@@ -3,6 +3,7 @@
 //! An LLM will write these, and later a prover checks them. Until then the
 //! rules are stand-ins: [`test`] runs each one on random inputs, which finds
 //! mistakes but proves nothing. `docs/rules.md` describes the file format.
+pub mod cases;
 mod check;
 pub mod choices;
 pub mod compiler;
@@ -65,8 +66,8 @@ pub enum Action {
     Select(Vec<Step>),
     /// Other operations, which need rules of their own.
     Rewrite(Node),
-    /// Better operations for a pattern that has instructions of its own. It can be proved
-    /// and stored, but no compiler applies it yet: see [`refuse_combines`].
+    /// Better operations for a pattern that has instructions of its own. It applies before
+    /// the others, which must cover everything without it: see [`refuse_combines`].
     Combine(Node),
 }
 
@@ -198,24 +199,24 @@ impl Rule {
 }
 
 /// An error with the names of all `combine` rules, if there are some. For everything that
-/// is about the generated compiler, which has no pass that applies them yet. Without this,
-/// they would count there as rules that have no instructions and cost nothing.
+/// is about selecting instructions, or takes no such rules. Without this, they would count
+/// there as rules that have no instructions and cost nothing.
 pub fn refuse_combines<'r>(rules: impl IntoIterator<Item = &'r Rule>) -> Result<(), String> {
     let combines = rules.into_iter().filter(|rule| rule.is_combine());
     let names: Vec<_> = combines.map(|rule| &*rule.name).collect();
     match names[..] {
         [] => Ok(()),
         _ => Err(format!(
-            "the compiler cannot apply `combine` rules yet: {}",
+            "`combine` rules are not allowed here: {}",
             names.join(", ")
         )),
     }
 }
 
 impl RuleSet {
-    /// The rules that the compiler can apply, and the `combine` rules. Only for those that
-    /// name the `combine` rules afterwards, so that nobody thinks that they have an effect.
-    /// All others use [`refuse_combines`].
+    /// The rules that select instructions, and the `combine` rules. Only for those that use
+    /// the `combine` rules or name them, so that nobody thinks that they have an effect. All
+    /// others use [`refuse_combines`].
     pub fn split_combines(self) -> (Self, Vec<Rule>) {
         let (combines, rules) = self.rules.into_iter().partition(Rule::is_combine);
         (Self { rules }, combines)

@@ -13,10 +13,10 @@ use std::{
 use harness::{
     Group, Logged,
     log::{
-        CompilerNote, Event, Line, MovesSp, Questions, Reason, RunnerEvent, SearchChecked,
-        Searched, word,
+        CompilerNote, Event, Line, MovesSp, OptimizationEvent, Questions, Reason, RunnerEvent,
+        SearchChecked, Searched, word,
     },
-    rules_after,
+    origin_mismatches, rules_after,
     tools::{self, Call, ProblemKind, ReportProblemArguments},
     work_list,
 };
@@ -37,12 +37,84 @@ pub struct Options<'a> {
     /// Whether a text from the log may be in the breakdown. Agents write what they like, so
     /// it could be about something that nobody may see before the last run.
     pub may_show: &'a dyn Fn(&str) -> bool,
+    /// What [`origins`] said about the files of the run.
+    pub origins: &'a Origins,
+}
+
+/// Whether the files of a run say the same as its log about where its rules come from.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Origins {
+    Same,
+    /// The differences. The result of the run does not count (Q220).
+    Mismatch(Vec<String>),
+    /// The run wrote files, or has finished, but one of them is not there. That is an error.
+    NoFiles,
+    /// The run has not finished and has written no files, so there is nothing to compare.
+    NothingWritten,
+    /// The run has not finished, and its log has no line about writing files, but there are
+    /// some. So the log is incomplete, or they are from somewhere else. That is an error.
+    UnknownFiles,
+    /// An optimization writes no rule files yet, so there is nothing to compare.
+    Optimization,
+}
+
+impl Origins {
+    /// Why the origins were not checked, if they were not. The result of the run does not count
+    /// as final until they are (Q567).
+    pub fn not_checked(&self) -> Option<&'static str> {
+        match self {
+            Self::Same | Self::Mismatch(_) => None,
+            Self::NoFiles => {
+                Some("the rule file of the run or its file with the proofs is not there")
+            }
+            Self::UnknownFiles => {
+                Some("there are files of the run, but its log does not say that it wrote them")
+            }
+            Self::Optimization => Some("an optimization writes no rule files yet"),
+            Self::NothingWritten => Some("the run has not finished and has written no files yet"),
+        }
+    }
+}
+
+/// Compares the origins in the files of a run with its log, up to the line where the run wrote
+/// them last. Other answers and versions are no difference, because somebody can have used
+/// `vb prove` later (Q567). `None`
+/// means that the rule file or the file with the proofs is not there.
+pub fn origins(
+    model: &TargetModel,
+    run: &str,
+    lines: &[Line],
+    rules: Option<&str>,
+    proofs: Option<&str>,
+) -> Result<Origins, String> {
+    let events = || lines.iter().map(|line| &line.event);
+    if matches!(events().next(), Some(Event::Optimizes(_))) {
+        return Ok(Origins::Optimization);
+    }
+    // A run that is stopped writes its files too. What it changed later is not in them.
+    let is_writing = |line: &Line| matches!(line.event, Event::Writing { .. });
+    let is_finished = events().any(|event| matches!(event, Event::Finished));
+    let end = match lines.iter().rposition(is_writing) {
+        _ if is_finished => lines.len(),
+        Some(written) => written + 1,
+        None if rules.or(proofs).is_some() => return Ok(Origins::UnknownFiles),
+        None => return Ok(Origins::NothingWritten),
+    };
+    let (Some(rules), Some(proofs)) = (rules, proofs) else {
+        return Ok(Origins::NoFiles);
+    };
+    let found = origin_mismatches(model, run, &lines[..end], rules, proofs)?;
+    Ok(match found.is_empty() {
+        true => Origins::Same,
+        false => Origins::Mismatch(found),
+    })
 }
 
 /// The ISA of a run, from the first line of its log.
 pub fn isa(lines: &[Line]) -> Result<&str, String> {
     match lines.first().map(|line| &line.event) {
         Some(Event::Started { isa, .. }) => Ok(isa),
+        Some(Event::Optimizes(start)) => Ok(&start.isa),
         _ => Err("the log does not begin with the start of a run".into()),
     }
 }
@@ -65,7 +137,7 @@ pub fn breakdown(
     if *isa != model.machine.name {
         return Err(format!("the run is for {isa}"));
     }
-    let list = work_list(model, &RuleSet::parse(model, "")?)?;
+    let list = work_list(model, &RuleSet::parse(model, "")?, &[])?;
     let mut run = Reading::new(&list.entries);
     for line in lines {
         run.add(model, line)
@@ -120,6 +192,8 @@ struct Reading<'a> {
     reports: Vec<Report<'a>>,
     /// Of `compile`, with their lines.
     compiler_failures: Vec<(u64, &'a str)>,
+    /// The programs with a wrong result in the measurements of an optimization.
+    wrong_measured: Vec<(u64, String)>,
     /// The programs that `compile` stopped, with their options and the first line of each.
     stopped_programs: BTreeMap<&'a str, u64>,
     unknown_proofs: Vec<UnknownProof<'a>>,
@@ -241,6 +315,7 @@ impl<'a> Reading<'a> {
             search: Search::default(),
             reports: vec![],
             compiler_failures: vec![],
+            wrong_measured: vec![],
             stopped_programs: BTreeMap::new(),
             unknown_proofs: vec![],
             helped: BTreeSet::new(),
@@ -258,17 +333,36 @@ impl<'a> Reading<'a> {
     /// of the harness also follows submissions and entries that were given up. Both must
     /// understand them in the same way.
     fn add(&mut self, model: &TargetModel, line: &'a Line) -> Result<(), String> {
-        let is_start = matches!(line.event, Event::Started { .. } | Event::Continued { .. });
+        let is_start = matches!(
+            line.event,
+            Event::Started { .. } | Event::Optimizes(_) | Event::Continued { .. }
+        );
         match self.parts.last_mut() {
             Some((_, last)) if !is_start => *last = line.milliseconds,
             None if !is_start => return Err("the run has not started".into()),
             _ => self.parts.push((line.milliseconds, line.milliseconds)),
         }
         match &line.event {
-            Event::Started { .. } if line.number > 0 => {
+            Event::Started { .. } | Event::Optimizes(_) if line.number > 0 => {
                 return Err("the run starts a second time".into());
             }
             Event::Started { .. } | Event::Assigned { .. } => {}
+            Event::Optimizes(start) => self.ask(None, &start.questions),
+            Event::Optimization(OptimizationEvent::Moved {
+                submission,
+                questions,
+                ..
+            }) => {
+                let rules = Rc::clone(&self.called(*submission)?.rules);
+                self.ask(Some((*submission, &rules)), questions);
+            }
+            Event::Optimization(OptimizationEvent::Measured { result, .. }) => {
+                let wrong = result.wrong_results().into_iter();
+                self.wrong_measured
+                    .extend(wrong.map(|program| (line.number, program)));
+            }
+            // The rest of the report of an optimization is not built yet.
+            Event::Optimization(_) => {}
             Event::Continued { questions, .. } => {
                 self.end = End::Unknown;
                 // Without a line about the stop, the program was killed.
@@ -283,6 +377,7 @@ impl<'a> Reading<'a> {
             Event::Called { agent, call } => {
                 let text = match call {
                     Call::SubmitRule(arguments) => &*arguments.rules,
+                    Call::SubmitChange(arguments) => &arguments.rules,
                     Call::Check(arguments) => arguments.rules.as_deref().unwrap_or_default(),
                     _ => "",
                 };
@@ -346,6 +441,8 @@ impl<'a> Reading<'a> {
                 called.refused = refused;
                 let (agent, is_changed, call_of) = (called.agent, called.is_changed, called.call);
                 match (answer, call_of) {
+                    // Its answer has no entries.
+                    (Ok(_), Call::SubmitChange(_) | Call::Accept(_)) => {}
                     (Ok(answer), call) if call.is_change() => self.states_from(answer)?,
                     (Err(_), _) if is_changed => self.forget_states(),
                     (Ok(_), Call::ReportProblem(arguments)) => self.reports.push(Report {

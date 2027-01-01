@@ -26,6 +26,8 @@ The designer allowed this on 30 December 2026. The coordinator may settle a smal
 
 **If in doubt, the coordinator asks the designer.** Subagents still ask the coordinator, and never settle anything themselves. Each such detail goes in docs/decisions.md, marked as "chosen by Claude" with its date, and once a day the designer gets a list with one line for each. The designer can change any of them.
 
+**More for the optimization harness,** allowed by the designer on 31 December 2026 until they say otherwise. The coordinator may also settle names of tools, texts for agents, error cases, and limits that are settings, if the coordinator, the author and the reviewer recommend the same option. This does not hold for what counts as proved, what is accepted, total budgets, the hidden half, the unseen ISA, or anything that makes a check weaker. These go in the daily list too. The designer sees the complete final prompts before the first run.
+
 ## MicroBlaze is off limits
 
 **⚠ MicroBlaze is our unseen test ISA. If you develop the tool, stop here. Reading this makes the test worthless.** Only the author and the reviewer of its specification may continue, and later whoever analyses the runs.

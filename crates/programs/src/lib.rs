@@ -5,10 +5,8 @@
 use std::{
     env,
     fmt::Display,
-    fs::{self, File},
-    io::{self, Write},
+    fs, io,
     path::{Path, PathBuf},
-    process,
     sync::{
         Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -26,9 +24,9 @@ mod tools;
 pub mod unseen;
 
 pub use assembly::functions;
-pub use elf::ElfFile;
+pub use elf::{ElfFile, set_machine_number};
 pub use measure::Arithmetic;
-pub use tools::{Run, Tools, limited, output_of, prevent_core_dumps, run_limited};
+pub use tools::{Run, Tools, is_from_outside, limited, output_of, prevent_core_dumps, run_limited};
 
 pub const PROGRAMS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/c");
 
@@ -143,6 +141,9 @@ pub fn compile_file(
     if !run.success {
         return Err(run.errors);
     }
+    if let (Output::Object, Some(number)) = (output, tools.machine_number) {
+        set_machine_number(&to, number)?;
+    }
     Ok((to, run.errors))
 }
 
@@ -256,36 +257,8 @@ pub fn check(exit: &Exit, expected: Option<&Result<Vec<u8>, String>>) -> Result<
     Err(format!("wrong output: {different:?}"))
 }
 
-/// The folder of a file.
-fn folder_of(file: &Path) -> &Path {
-    let folder = file.parent().filter(|path| !path.as_os_str().is_empty());
-    folder.unwrap_or(Path::new("."))
-}
-
-/// Replaces a file, or makes it. If the program or the computer stops meanwhile, the whole
-/// old file or the whole new one is there, and the same for everybody who reads it.
-/// `Proofs::save` in the crate `proofs` does it too, and cannot share it: a change there
-/// makes all stored proofs invalid.
-pub fn replace(path: &Path, text: &str) -> io::Result<()> {
-    // Two threads can write the same file.
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let number = NEXT.fetch_add(1, Ordering::Relaxed);
-    let new = path.with_added_extension(format!("{}-{number}.new", process::id()));
-    let written = File::create(&new).and_then(|mut file| {
-        file.write_all(text.as_bytes())?;
-        // Otherwise, the name could be on the disk before the content.
-        file.sync_all()?;
-        fs::rename(&new, path)?;
-        File::open(folder_of(path))?.sync_all()
-    });
-    if written.is_err() {
-        let _ = fs::remove_file(&new);
-    }
-    written
-}
-
 /// An error about a file.
-fn at(path: &Path, error: impl Display) -> String {
+pub fn at(path: &Path, error: impl Display) -> String {
     format!("{}: {error}", path.display())
 }
 
