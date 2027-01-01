@@ -5709,6 +5709,11 @@ mod tests {
 
     /// The change makes every program better.
     fn measured(run: &Optimization, number: u64, version: u64) {
+        measured_as(run, number, version, [2, 1]);
+    }
+
+    /// With these cycles before and after the change.
+    fn measured_as(run: &Optimization, number: u64, version: u64, cycles: [u64; 2]) {
         let numbers = |cycles| ProgramResult::Numbers {
             cycles,
             instructions: 1,
@@ -5724,7 +5729,7 @@ mod tests {
             programs: vec![ComparedProgram {
                 name: "program".into(),
                 group: Some(0),
-                levels: [[2, 1].map(numbers), [2, 1].map(numbers)],
+                levels: [cycles.map(numbers), cycles.map(numbers)],
             }],
             groups: vec![ComparedGroup {
                 name: "group".into(),
@@ -5951,6 +5956,32 @@ mod tests {
         submit("(add $a $a)", true);
         let far = "(shl $a 30)";
         submit(&format!("(add (add {far} {far}) {far})"), false);
+    }
+
+    /// Q512, also if nothing goes away: here the solver cannot say for which constants the new
+    /// rule applies, so nobody would know the cost of the accepted one any more. The work list
+    /// has no entry for so large patterns, so that it has no question for the solver.
+    #[test]
+    fn a_new_rule_can_hide_the_costs_of_an_accepted_one() {
+        let and = "select and\n  (and $a $b)\n  AND rd=$dst ra=$a rb=$b";
+        let xor = "select xor\n  (xor $a $b)\n  XOR rd=$dst ra=$a rb=$b";
+        let zero = "select zero\n  (and (xor $a $a) #c)\n  XOR rd=$t ra=$a rb=$a\n  \
+                    MOV rd=$dst ra=$t";
+        let combine = "combine same\n  (xor (and (xor $a $a) #c) $b)\n  $b";
+        let rules = [and, xor, zero, combine].map(|text| StartRule {
+            text: text.into(),
+            line: 0,
+            optimization: None,
+        });
+        let name = "optimization-new-rule-hides";
+        let folder = folder(name);
+        let mut run = start_in(&folder, name, rules.into());
+        run.model = model_within("toymin", Duration::ZERO);
+        let new = "select new\n  (and (xor $a $a) #c)\n  if c * 3 == 9\n  \
+                   XOR rd=$dst ra=$a rb=$a";
+        submit_as_first(&run, new, json!([]));
+        let why = why_it_waits_now(&run, 1);
+        assert!(why.contains("`same` is an accepted rule"), "{why}");
     }
 
     /// `LONG` is worthwhile now, but has a question for the orchestrator, and there is no room.
@@ -6183,6 +6214,21 @@ mod tests {
         // `sub` is accepted, so only the old review misses it.
         let why = accept(&run).unwrap().why.unwrap();
         assert!(why.contains("`shl`") && !why.contains("`sub`"), "{why}");
+    }
+
+    /// The same with a new result for the same rules. No program notices the change any more, so
+    /// its costs decide, and `accept` has not looked at them yet.
+    #[test]
+    fn a_new_result_that_nobody_notices_needs_a_look_at_the_costs() {
+        let (run, folder) = start_complete("optimization-accept-unnoticed");
+        at(&run, Step::Described, |run| {
+            measured_as(run, 1, 0, [2, 2]);
+        });
+        let answer = accept_first(&run);
+        assert_eq!(answer["is_accepted"], false, "{answer}");
+        let why = answer["why"].to_string();
+        assert!(why.contains("costs of `rewrite` rules"), "{why}");
+        assert!(!log_of(&folder).contains("\"changed\":{\""));
     }
 
     /// The same between the moment when a thread takes a submission to measure it and the

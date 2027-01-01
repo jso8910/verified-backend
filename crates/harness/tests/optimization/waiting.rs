@@ -46,7 +46,7 @@ fn asked_proofs(folder: &Path) -> usize {
 #[test]
 fn a_wrong_combine_rule_is_refused_before_its_costs() {
     let model = model("toymin");
-    let folder = base("waiting-wrong");
+    let folder = small_base("waiting-wrong");
     let run = with_agents(model, &folder);
     note(&run, "a", "idea", "text");
     let answer = submit(&run, "a", FALSE, json!([])).unwrap();
@@ -58,7 +58,7 @@ fn a_wrong_combine_rule_is_refused_before_its_costs() {
 #[test]
 fn a_cheaper_combine_rule_is_proved() {
     let model = model("toymin");
-    let folder = base("waiting-cheaper");
+    let folder = small_base("waiting-cheaper");
     let run = with_agents(model, &folder);
     note(&run, "a", "idea", "text");
     let answer = submit(&run, "a", CANCEL, json!([])).unwrap();
@@ -92,7 +92,7 @@ fn a_cheaper_combine_rule_is_proved() {
 #[test]
 fn a_combine_rule_that_is_not_cheaper_waits_without_a_proof() {
     let model = model("toymin");
-    let folder = base("waiting-not-cheaper");
+    let folder = small_base("waiting-not-cheaper");
     let run = with_agents(model, &folder);
     let rules = run.rules().unwrap();
     note(&run, "a", "idea", "a secret plan");
@@ -166,7 +166,7 @@ const LONG: &str = "select long\n  (add $a $b)\n  SUB rd=$u ra=$a rb=$a\n  \
 #[test]
 fn a_select_rule_waits_only_if_it_always_costs_more() {
     let model = model("toymin");
-    let folder = base("waiting-select");
+    let folder = small_base("waiting-select");
     let run = with_agents(model, &folder);
     note(&run, "a", "idea", "text");
     let answer = submit(&run, "a", LONG, json!([])).unwrap();
@@ -195,7 +195,7 @@ fn a_select_rule_waits_only_if_it_always_costs_more() {
 /// It costs more than `add` for all constants, but `add` is gone afterwards.
 #[test]
 fn removed_rules_do_not_count_for_the_costs() {
-    let folder = base("waiting-removed");
+    let folder = small_base("waiting-removed");
     let run = with_agents(model("toymin"), &folder);
     note(&run, "a", "idea", "text");
     let old = id(&run, "a", "add");
