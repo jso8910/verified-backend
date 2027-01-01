@@ -23,7 +23,7 @@ use crate::{
     progress::Progress,
     spent,
     swarm::{StopOnPanic, TICK},
-    with_agents,
+    unless_contradicted, with_agents,
 };
 
 /// The texts of the places without an area. They are only in the log.
@@ -135,30 +135,11 @@ pub(crate) fn until_end<R: Record>(
     let mut is_retry = false;
     loop {
         let before = spent(&run, weights)?;
-        let ended = work(&run, is_retry);
-        // Ctrl-C can come first, and a proof that still runs finds it then. The result would be
-        // worthless, and a hint to continue wrong.
-        if let Some(contradiction) = run.contradiction() {
-            return Err(with_other_reason(contradiction, ended));
-        }
-        match ended? {
+        match unless_contradicted(&run, work(&run, is_retry))? {
             Err(Stop::Run(reason)) => run = open_again(run, reason, before, weights, &resume)?,
             ended => return Ok((run, ended)),
         }
         is_retry = true;
-    }
-}
-
-/// After a contradiction, Ctrl-C and a used budget do not matter any more, but an error does.
-fn with_other_reason(contradiction: String, ended: Result<Result<(), Stop>, String>) -> String {
-    let other = match ended {
-        Ok(Ok(()) | Err(Stop::BudgetUsed | Stop::Interrupted)) => return contradiction,
-        Ok(Err(stop)) => stop.reason(),
-        Err(reason) => reason,
-    };
-    match contradiction.contains(&other) {
-        true => contradiction,
-        false => format!("{contradiction}. Also, the work stopped for another reason: {other}"),
     }
 }
 

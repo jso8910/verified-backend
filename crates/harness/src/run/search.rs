@@ -151,7 +151,16 @@ impl<'m> Run<'m> {
     ///
     /// Nobody waits for the search or the proofs. But it must come before every other
     /// change of the rules.
+    ///
+    /// The error after a contradiction is that of [`Shared::contradiction`].
+    ///
+    /// [`Shared::contradiction`]: crate::shared::Shared::contradiction
     pub fn search(&self, limit: Duration) -> Result<(), String> {
+        let searched = self.search_and_add(limit);
+        searched.map_err(|reason| self.contradiction().unwrap_or(reason))
+    }
+
+    fn search_and_add(&self, limit: Duration) -> Result<(), String> {
         let searching = self.harness.searching.lock();
         let _searching = searching.map_err(|_| "the search crashed before")?;
         let list = {
@@ -552,7 +561,7 @@ mod tests {
     use crate::{
         Settings,
         common::{LIMIT, folder, model, versions},
-        log::Contradiction,
+        log::{Contradiction, Log},
         proved::tests::AtOnce,
         run::tests::{at, names, submit},
         saved::found,
@@ -817,6 +826,39 @@ mod tests {
             settings,
         );
         assert_eq!(again.err(), Some("first".into()));
+    }
+
+    /// No log has it then, so only the error can say that nobody may continue.
+    #[test]
+    fn a_contradiction_in_the_search_is_in_the_error_if_the_log_fails() {
+        let model = model("toymin");
+        for is_alone in [false, true] {
+            let folder = folder(&format!("search-log-fails-{is_alone}"));
+            let settings = Settings::new(LIMIT);
+            let limits = Limits {
+                candidate: LIMIT,
+                pattern: settings.pattern_limit,
+            };
+            let run = Run::start(model, &folder, "run", settings).unwrap();
+            write_file(&run.folder.join(FILE), &found(model, ADD).save()).unwrap();
+            // The log has the result of the search already, so the proofs come next.
+            let list = Arc::clone(&run.state().unwrap().own.list);
+            run.found(&list, limits).unwrap();
+            run.state().unwrap().log = Log::broken(&folder.join("elsewhere"));
+            *run.contradicts.lock().unwrap() = Some((About::Rule, "add".into()));
+            let error = match is_alone {
+                true => run
+                    .finish_search(LIMIT, &folder.join("rules"), &versions(model))
+                    .unwrap_err(),
+                false => run.search(LIMIT).unwrap_err(),
+            };
+            assert!(error.starts_with("SERIOUS MISTAKE"), "{error}");
+            for part in ["the log does not say this", "Do not continue it"] {
+                assert!(error.contains(part), "{part}\n{error}");
+            }
+            let log = fs::read_to_string(run.folder.join("log.jsonl")).unwrap();
+            assert!(!log.contains("SERIOUS MISTAKE"), "{log}");
+        }
     }
 
     /// In the search, and in the proofs after it.
