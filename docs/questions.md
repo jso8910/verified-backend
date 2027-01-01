@@ -6,7 +6,7 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-The next question is Q567.
+The next question is Q568.
 
 **Q562, what remains: does "Lanai's flags after a false condition are unknown" (Q409) also mean `select`?** The effect is built now, and only its use for `select` depends on this. `select` has a condition too and can set flags. But it always writes its result, and the flags come from this result. So the writer and the coordinator read [Q409](decisions.md#an-unknown-value-and-a-load-that-is-thrown-away) as not being about `select`.
 
@@ -63,3 +63,16 @@ Recommendation of the writer and the coordinator: a for all six. "Q564: a" is en
 2. **May the orchestrator give an area less than the normal 400,000 tokens?** a) Not in this run: every area gets the normal limit, and the tool refuses a smaller one and says why (recommended). On OpenRISC it always left the normal limit by itself. This changes [the description](../prompts/optimization/orchestrator.md) of what it can choose. b) Yes, but at least 300,000. c) Yes, as now.
 
 What comes before the run in any case, without a question, because it is decided or only a setting: a shorter limit for the answers of `list_rules`, and the same limit for `find_instructions`; the faster checks, which save time for each submission on ARM (the largest part of it only with Q565 a); and a new measurement of the waits, this time with four agents at once and without an LLM.
+
+**Q567: when does the result of a run count, if the origins of its rules cannot be compared, or only in part?** [Q220](decisions.md#a-run-uses-only-its-own-rules) says that a wrong origin is an error, and that the result of the run then does not count. `vb breakdown` will compare the files of a run with its log. Three cases are not decided. Only the merge of this check waits for it, since 31 December 2026, 22:45. It is needed before a run whose results count. The facts come from the logs of our runs and from the code of the tool.
+
+1. **The run has finished, but its files are not there.** This also holds for ten older runs, whose tool did not write the proofs yet.
+   - a) Show everything, say at the top that the origins were not checked and why, and end with an error code (recommended). Nobody then takes an unchecked result for a checked one, and the tool does not claim a mistake that nobody found.
+   - b) Say that the result does not count, as for a wrong origin.
+   - c) Compare the copy of the files that is in the log. But this is not the file that `vb generate` uses.
+2. **The run has not finished,** for example because it was stopped hard. Its log can then have rules that are not in the files yet.
+   - a) Compare the files with the log up to the point where they were written last (recommended). Without such a point, say that there is nothing to compare, without an error code.
+   - b) Compare them with the end of the log. Then a run that was stopped hard can look wrong, although nobody made a mistake.
+3. **Somebody ran `vb prove` on the files later,** for example with a newer version.
+   - a) Compare only the rules and their origins (recommended). A rule that somebody changed is still an error. Other answers and versions are not.
+   - b) The files must be exactly those of the run. Then every later `vb prove` is an error.
