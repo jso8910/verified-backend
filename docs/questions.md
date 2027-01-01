@@ -6,27 +6,27 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-The next question is Q596.
+The next question is Q598.
 
-**Q594: does an optimization read the logs of all others before it writes its final rules?** It is about a rare case. Optimization B starts with the rules of optimization A. Later, A continues, and the prover contradicts itself about a rule that only A and B have, not the run. B has no files yet, so [Q577](decisions.md#starting-and-continuing-an-optimization) marks nothing for B. At its end, B reads only its own log and the log of the run (Q475). Today's prover proves each rule again first. If it says "proved" this time, B writes the rule as proved, although A's log says that the prover contradicts itself about it.
+**Q596: how does `vb breakdown` show the `combine` rules of an optimization?** `combine` rules change operations before instructions are chosen. Today `vb breakdown RUN/NAME` ends with an error if an optimization has accepted one. So the origins of its rules are never compared with the log, and by [Q574](decisions.md#starting-and-continuing-an-optimization) its result can never be final. The comparison itself works with them. The open part is only the tables with lengths and entries, which are made for rules that choose instructions.
 
-- a) Before it writes, it reads the logs of all optimizations of the run. If one has a contradiction about a rule that would be written, or cannot be read, it refuses. A start already does the same for the rules of the run (Q483, Q484).
-- b) It reads only its own log and that of the run, as `--continue` does today. The documents name the gap.
+- a) The tables leave them out, and one line says how many there are. Their origins are compared as for all other rules.
+- b) They get a row of their own in the tables.
+- c) For such an optimization, only the origins are compared, and the breakdown says that the rest is not built.
 
-**Recommended:** a, by the writer and the coordinator. It only refuses more, and costs one reading of the logs. A damaged log of another optimization then blocks the final files until somebody repairs or moves it, as with Q484.
+**Recommended:** a, by the reviewer and the coordinator. It is small, and hides nothing. A row can be added later if the numbers are interesting.
 
-**Source:** read in the code by both (`tell_first` and `Place::tell` in `crates/harness/src/optimization.rs`), not tried.
+**Source:** tried by the reviewer of #169 with a copy of the first optimization of OpenRISC: "`combine` rules are not allowed here: add_add_imm". The log of the first one of RV32IM has such a rule too.
 
-**Waits:** the merge of the final rules ([Q573 to Q577](decisions.md#starting-and-continuing-an-optimization)), probably from the evening of 1 January. The writer builds everything else first.
+**Waits:** the merge of the final rules (#169), from the afternoon of 1 January.
 
-**Q595: does the work list check directly that Rust and the solver mean the same by a condition?** The conditions of a rule, such as "the constant is below 2048", are calculated in two ways: in Rust for example values, and by Z3 for all values. If the two ever disagreed, the work list could take a case for impossible that is possible. Today this is noticed only by chance, if a question contains the conditions that exclude each other. The faster work list ([Q580](decisions.md#more-details-of-the-optimization-harness)) asks fewer questions, so this chance gets a little smaller. The coordinator knows of no such disagreement.
+**Q597: does the prover itself forget flags that the next instruction does not read?** It is about a second safeguard against a mistake in our own tool. Some instructions of a rule pass a flag to the next one, such as the carry of an addition. Then the compiler must keep them together. It decides this with a list of which instructions read flags. If the list were wrong, other instructions could come in between and change the flag, and the program would be wrong. The prover does not notice this today: it assumes that the flag keeps its value. Only the random tester notices it, because it also runs the instructions in other orders. The lists are right for all eight public ISAs, as far as the tests show.
 
-- a) No direct check, as now.
-- b) Each new condition is calculated for one example value in both ways, without Z3. This has a gap: after a later split, the example can be another one, for which the earlier conditions were never compared.
-- c) For one example of each case, all conditions that were not compared for it yet are calculated in both ways. This finds every case that has no values for Z3 although Rust has one, so it is stronger than what we had.
+- a) Yes. Between two instructions, the prover forgets each flag that the next one does not read according to the list. If the instruction reads it after all, the value is unknown, and the rule is not proved.
+- b) No. The random tester stays the only safeguard, and the documents say so.
 
-**Recommended:** c, as a small change of its own, by the reviewer and the coordinator. Its cost is not measured. If a list takes more than about 5% longer, you hear the numbers before it is merged.
+**Recommended:** a, by the reviewer and the coordinator. Then a mistake in the list cannot lead to a proof of a wrong rule in this way. It changes the prover, so it gets a strict review, and all stored proofs are made again, which takes some minutes. Whether proofs get slower is not measured. If something gets clearly slower, you hear the numbers before the merge.
 
-**Source:** the strict review of #166, and read in `crates/rules/src/paths.rs` by the coordinator.
+**Source:** the strict review of #163, which tried it: with a deliberately wrong list, the prover accepted three wrong rules, and the random tester refused all three.
 
-**Waits:** nothing. #166 is merged without it, because the reviewer finds it not necessary for that.
+**Waits:** nothing. #163 is merged with the documents corrected.
