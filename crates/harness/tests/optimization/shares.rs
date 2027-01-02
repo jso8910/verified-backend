@@ -685,6 +685,21 @@ fn a_replaced_rule_has_one_line() {
     assert_eq!(test.failures(), [""; 0]);
 }
 
+/// Otherwise a missing table would look like an error.
+#[test]
+fn the_answer_says_that_no_share_changed() {
+    let test = test("no-change");
+    let run = start(&test);
+    // No instruction has a mark, so the share of each rule is 0 on both sides.
+    submit_and_measure(&run, 1, SUB_ADD, json!([]));
+    assert_eq!(changed_shares(&run, 1).unwrap(), [""; 0]);
+    let note = &show(&run, "a", 1)["measured"]["changed_shares"];
+    let expected = "The submission makes the programs slower, but no rule's share of the \
+                    benchmark's cycles at -O2 changed by 0.1 percentage points or more";
+    assert_eq!(note, &json!({ "note": expected }));
+    assert_eq!(test.failures(), [""; 0]);
+}
+
 /// Then the answer is as it was without the table, and nobody measures marks.
 #[test]
 fn only_a_slower_submission_shows_changed_shares() {

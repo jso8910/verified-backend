@@ -1418,7 +1418,7 @@ Decided on 29 December 2026, with approval of [the design of both harnesses](har
     - Small details (chosen by Claude, 1 January 2027, and still to be confirmed by the reviewer):
       - "Slower" is the mean that decides: cycles at `-O2` over all groups, exactly above 1, without a failed program and without a library function that is missing or at its limit. A submission that also leaves a required entry without a rule gets the table.
       - A rule that the submission replaces under the same name is one line with both shares, which says so. Two lines would take two of the ten places and say nothing more.
-      - Rules whose two shown shares are the same are left out, and so is a table without any rule.
+      - Rules whose two shown shares are the same are left out. If no rule is left, one line says that no share changed by 0.1 percentage points or more, so that nobody takes a missing table for an error.
       - Ctrl-C does not stop this measurement, as the normal one. A second Ctrl-C ends the program at once.
       - If the tool fails in it, the agent gets the normal answer at once. The reason is in the log, and nobody tries again, because the agent waits and the table decides nothing.
 - **If other rules changed since the measurement**, the benchmark runs again. If the result is still at least as good, the change is accepted. Otherwise nothing changes, and the agent sees the new result and decides again.

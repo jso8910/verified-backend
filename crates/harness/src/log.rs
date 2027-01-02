@@ -704,9 +704,10 @@ pub struct ComparedRules {
     #[serde(default)]
     pub limited_functions: Vec<BrokenFunction>,
     /// The rules whose share of the cycles changed most, if the submission makes the programs
-    /// slower and the shares are wanted (Q646). The largest change comes first.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub changed_shares: Vec<ChangedShare>,
+    /// slower and the shares are wanted (Q646). The largest change comes first. `None` if they
+    /// were not measured, and empty if no change is large enough to show.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_shares: Option<Vec<ChangedShare>>,
     /// Only for people.
     pub notes: Vec<String>,
     /// How often a program ran, and how often a stored result was enough.

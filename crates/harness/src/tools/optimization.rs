@@ -580,6 +580,8 @@ pub struct MeasuredChange {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ChangedShares {
     pub note: &'static str,
+    /// The note says so if there is none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<String>,
 }
 

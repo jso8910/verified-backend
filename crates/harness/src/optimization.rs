@@ -4003,7 +4003,7 @@ impl<'m> Optimization<'m> {
         if wants_shares && is_slower(&compared) {
             let [old, new] = &sides;
             match self.changed_shares((trials, measurer), [(rules, old), (changed.0, new)]) {
-                Ok(changes) => compared.changed_shares = changes,
+                Ok(changes) => compared.changed_shares = Some(changes),
                 Err(why) => {
                     let why = format!("the changed shares of the rules are not known: {why}");
                     self.compiler_failed(call, why, None)?;
@@ -6794,7 +6794,7 @@ mod tests {
             has_unneeded_classes: false,
             broken_functions: vec![],
             limited_functions: vec![],
-            changed_shares: vec![],
+            changed_shares: None,
             notes: vec![],
             ran: 1,
             stored: 0,

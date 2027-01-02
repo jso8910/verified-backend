@@ -297,6 +297,10 @@ not known. It changes the program before instructions are chosen, and the tool c
 
 The submission makes the programs slower. These are the rules whose share of the benchmark's cycles at -O2 changed most. Each share is a part of all cycles with the same set of rules, so it also changes if other rules take more or fewer cycles. Rules of the kinds `rewrite` and `combine` write no instruction, so this list does not show what they do
 
+### changed shares, none
+
+The submission makes the programs slower, but no rule's share of the benchmark's cycles at -O2 changed by 0.1 percentage points or more
+
 ### changed share
 
 {{rule}}: {{accepted}} with the accepted rules, {{submission}} with the submission

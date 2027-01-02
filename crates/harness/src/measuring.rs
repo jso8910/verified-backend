@@ -402,7 +402,7 @@ fn logged(
         has_unneeded_classes,
         broken_functions,
         limited_functions,
-        changed_shares: vec![],
+        changed_shares: None,
         notes: comparison.notes,
         ran: comparison.ran,
         stored: comparison.stored,
@@ -535,13 +535,12 @@ pub fn shown(compared: &ComparedRules) -> MeasuredChange {
         unchanged_programs,
         changed_files_at_o2: at_o2,
         changed_files_at_os: at_os,
-        changed_shares: changed_shares(&compared.changed_shares),
+        changed_shares: compared.changed_shares.as_deref().map(changed_shares),
         notes: notes.into_iter().flatten().collect(),
     }
 }
 
-/// None if there is nothing to show.
-fn changed_shares(changes: &[ChangedShare]) -> Option<ChangedShares> {
+fn changed_shares(changes: &[ChangedShare]) -> ChangedShares {
     let rules = changes.iter().map(|change| {
         let name = match change.is_replaced {
             true => "changed share, replaced",
@@ -554,10 +553,14 @@ fn changed_shares(changes: &[ChangedShare]) -> Option<ChangedShares> {
         ];
         fill(name, &values)
     });
-    (!changes.is_empty()).then(|| ChangedShares {
-        note: text("changed shares"),
+    let note = match changes.is_empty() {
+        true => "changed shares, none",
+        false => "changed shares",
+    };
+    ChangedShares {
+        note: text(note),
         rules: rules.collect(),
-    })
+    }
 }
 
 /// How agents see a share of the cycles.
