@@ -114,6 +114,7 @@ select test_only_inside
 /// The only rule for a comparison whose result is a value. It is right, and much slower than it has
 /// to be. So the opposite comparison is cheaper by a branch than by this rule and `xor`. The
 /// constant only keeps it away from other code: it does not change the sign.
+#[allow(dead_code)]
 pub const SLOW_SIGN: &str = "test_slow_sign";
 const SLOW_SIGNS: &str = "
 select test_slow_sign
@@ -125,6 +126,11 @@ select test_slow_sign
   MOV rd=$f rs=$e
   SRLI rd=$f -> $dst shamt=31
 ";
+
+/// Right, and much slower than comparing with the constant, so it wins only if a test prefers it.
+/// This compiler has no rule for the value of the comparison, which then needs a branch of its
+/// own. That one can need the rule again, until the constant is odd.
+pub const THROUGH_BRANCHES: &str = "test_branch_through_branches";
 
 /// Writes a small constant to the register of the first argument. So it fits only where the
 /// result is there. A test prefers it.
@@ -669,6 +675,9 @@ pub fn all_rules(model: &TargetModel) -> (RuleSet, Vec<Query>) {
          MOVI rd=$z imm=0\n  ADD rd=$t -> $r rs=$x\n  ADD rd=$r -> $s rs=$y\n  \
          ADD rd=$s -> $u rs=$z\n  SW rs=$v imm=0 rb=$u\n\
          select {TO_ARGUMENT}\n  (value #c) -> r0\n  MOVI rd=r0 imm=c\n\
+         rewrite {THROUGH_BRANCHES}\n  (branch (ltu $a #c) @l)\n  \
+         if c > 0 && c <= 64 && (c >> 1) * 2 == c\n  \
+         (branch (ne (ltu (shru $a 1) #(c >> 1)) 0) @l)\n\
          rewrite test_rewritten_constant\n  (value #c)\n  if c == {REWRITTEN}\n  (value 7)\n"
     );
     set.rules.extend(

@@ -70,11 +70,14 @@ bool @ID@TargetLowering::isLegalAddressingMode(const DataLayout &DL,
   return true;
 }
 
-MachineBasicBlock *@ID@TargetLowering::EmitInstrWithCustomInserter(
-    MachineInstr &MI, MachineBasicBlock *MBB) const {
-  assert(MI.getOpcode() == P_SELECT && "no other instruction asks for this");
-  // MBB branches to End if the comparison is true. Otherwise it goes there
-  // through the empty block Else.
+namespace {
+
+/// Replaces a P_SELECT by a branch. Its block goes to End if the comparison is true, and
+/// otherwise through the empty block Else. Returns End. Calculating what the branch compares
+/// can need others, which are added to New.
+MachineBasicBlock *expandSelect(MachineInstr &MI,
+                                SmallVectorImpl<MachineInstr *> &New) {
+  MachineBasicBlock *MBB = MI.getParent();
   MachineFunction &MF = *MBB->getParent();
   MachineBasicBlock *Else = MF.CreateMachineBasicBlock(MBB->getBasicBlock());
   MachineBasicBlock *End = MF.CreateMachineBasicBlock(MBB->getBasicBlock());
@@ -105,6 +108,32 @@ MachineBasicBlock *@ID@TargetLowering::EmitInstrWithCustomInserter(
       .addMBB(MBB)
       .addReg(MI.getOperand(3).getReg())
       .addMBB(Else);
+  for (MachineInstr &Inserted :
+       make_range(std::next(MI.getIterator()), MBB->end()))
+    if (Inserted.getOpcode() == P_SELECT)
+      New.push_back(&Inserted);
   MI.eraseFromParent();
+  return End;
+}
+
+/// So many for a single one are an error. Each costs less than the one that needs it, because
+/// the cost of that one contains its branch and its copy. So they end by themselves, long
+/// before this. But at a limit, the search takes any way, and so do tests with random rules.
+constexpr unsigned MostSelects = 1000;
+
+} // namespace
+
+MachineBasicBlock *@ID@TargetLowering::EmitInstrWithCustomInserter(
+    MachineInstr &MI, MachineBasicBlock *MBB) const {
+  assert(MI.getOpcode() == P_SELECT && "no other instruction asks for this");
+  StringRef Function = MBB->getParent()->getName();
+  SmallVector<MachineInstr *, 4> New;
+  MachineBasicBlock *End = expandSelect(MI, New);
+  // LLVM goes on in End, so it does not see the new ones before it.
+  for (unsigned Count = 1; !New.empty(); ++Count) {
+    if (Count == MostSelects)
+      internalError("selecting a value by a branch does not end", Function);
+    expandSelect(*New.pop_back_val(), New);
+  }
   return End;
 }

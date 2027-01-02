@@ -11,9 +11,9 @@ use rules::{
 };
 
 use super::{
-    ADD, ADDITION, BRANCH, BRANCH_GREATER, CIRCLES, CONSTANT, COPY, EXCLUSIVE, GREATER, LESS, SUB,
-    SUBTRACTION, assert_like_known, choice, chosen_with, costs, found, less, literal, node, probes,
-    register, used_by, used_names, with, with_toy,
+    ADD, ADDITION, BRANCH, BRANCH_GREATER, BRANCH_NOT_ZERO, CIRCLES, CONSTANT, COPY, EXCLUSIVE,
+    GREATER, LESS, SUB, SUBTRACTION, assert_like_known, choice, chosen_with, costs, found, less,
+    literal, node, probes, register, used_by, used_names, with, with_toy,
 };
 
 const OR: Operation = Operation::Binary(Binary::Or);
@@ -397,6 +397,35 @@ fn a_comparison_without_a_negation_takes_a_branch() {
     );
     // No way at all.
     assert_eq!(uses_branch(&[GREATER, COPY, BRANCH]), None);
+}
+
+/// The branch for a value can need another value that a branch selects. Both count. `mc` tests
+/// that the compiler writes both.
+#[test]
+fn a_branch_for_a_branch_counts() {
+    let [x, y, z] = registers();
+    let equal = node(Operation::Compare(Comparison::Eq), &[&x, &y]);
+    let tree = choice(&equal, &y, &z);
+    let through = "rewrite branch_eq\n(branch (eq $a $b) @l)\n\
+                   (branch (ne (ltu (xor $a $b) 1) 0) @l)\n\n";
+    let rules = [
+        through,
+        BRANCH_NOT_ZERO,
+        BRANCH,
+        LESS,
+        EXCLUSIVE,
+        CONSTANT,
+        COPY,
+    ];
+    // The branch on the result and a copy cost 4, and `xor` and the constant 1 cost 11. The
+    // comparison costs 5 for the branch, 2 for the copy, and 2 for the constants 1 and 0.
+    let parts = [("XOR", 10), ("BLTU", 5), ("BNE", 2), ("MOV", 2)];
+    for (by_rule, cycles) in [(8, 15 + 8), (20, 15 + 9)] {
+        let costs = [&parts[..], &[("AND", by_rule)]].concat();
+        with_both_orders(&costs, &rules, |model, rules| {
+            assert_eq!(chosen_with(model, rules, &tree, &[]), found(&["-"], cycles));
+        });
+    }
 }
 
 /// Q653: if rules alone can write something, no branch is needed, also if it is cheaper.
