@@ -4,15 +4,15 @@
 use std::{
     collections::BTreeMap,
     path::Path,
-    sync::{Mutex, PoisonError},
+    sync::{Arc, Mutex, PoisonError},
     thread,
     time::Duration,
 };
 
 use model::TargetModel;
 use programs::measure::{
-    self, Arithmetic, Changed, Comparison, List, Measure, Measured, NoShares, Outcome, Problem,
-    Ratios, Shares,
+    self, Arithmetic, Changed, Comparison, Finished, List, Measure, Measured, NoShares, Outcome,
+    Problem, Ratios, Shares,
 };
 use rules::RuleSet;
 
@@ -109,13 +109,24 @@ pub enum SharesFailed {
     Rules(String),
 }
 
+/// The last value of its kind, and the rules and the build of LLVM that it belongs to.
+type Last<T> = Mutex<Option<((Which, u64), T)>>;
+
+/// The last value, if it belongs to the same rules and the same build of LLVM.
+fn same<T: Clone>(last: &Option<((Which, u64), T)>, side: &Side) -> Option<T> {
+    let (key, value) = last.as_ref()?;
+    (*key == side.key()).then(|| value.clone())
+}
+
 /// Measures for one optimization, in this program.
 pub struct Measurer<'m> {
     measure: Measure<'m>,
     list: List,
     /// The last result of accepted rules, and what it belongs to. The machine, the programs
     /// and the settings are always those of this value.
-    accepted: Mutex<Option<((Which, u64), Measured)>>,
+    accepted: Last<Measured>,
+    /// The programs whose shares are measured, and what they belong to.
+    finished: Last<Arc<Finished>>,
     /// Why the stored results of an earlier program could not be used.
     problem: Option<String>,
 }
@@ -134,6 +145,7 @@ impl<'m> Measurer<'m> {
             measure,
             list: measuring.list.clone(),
             accepted: Mutex::default(),
+            finished: Mutex::default(),
             problem,
         })
     }
@@ -191,10 +203,8 @@ impl<'m> Measurer<'m> {
         // it is still complete.
         let accepted = self.accepted.lock();
         let mut accepted = accepted.unwrap_or_else(PoisonError::into_inner);
-        if let Some((key, measured)) = &*accepted
-            && *key == side.key()
-        {
-            return Ok((measured.clone().stored(), Duration::ZERO));
+        if let Some(measured) = same(&accepted, side) {
+            return Ok((measured.stored(), Duration::ZERO));
         }
         *accepted = None;
         let measured = self.measure(side, false)?;
@@ -279,9 +289,24 @@ impl<'m> Measurer<'m> {
         ))
     }
 
+    /// Of an earlier call with the same rules and the same build of LLVM. Another build can have
+    /// more register classes, which could change which registers LLVM chooses (see
+    /// docs/trust.md), so the times would come from two compilers (Q662).
+    fn finished(&self, side: &Side) -> Arc<Finished> {
+        let last = self.finished.lock();
+        let mut last = last.unwrap_or_else(PoisonError::into_inner);
+        same(&last, side).unwrap_or_else(|| {
+            let finished = Arc::default();
+            *last = Some((side.key(), Arc::clone(&finished)));
+            finished
+        })
+    }
+
     /// The shares of the accepted rules, or None if `is_stopped` said so before the end.
-    /// Nothing is stored. What waits for the end of this waits at most for the files and programs
-    /// that are being compiled or run when `is_stopped` changes.
+    /// After a stop, the next call with the same rules and the same build of LLVM goes on with
+    /// the programs that are missing. They are only in memory. What waits for the end of this
+    /// waits at most for the files and programs that are being compiled or run when `is_stopped`
+    /// changes.
     pub fn shares(
         &self,
         trials: &Trials,
@@ -295,7 +320,8 @@ impl<'m> Measurer<'m> {
         let Some(SharesOf { normal, marked }) = sides.map_err(SharesFailed::Tool)? else {
             return Ok(None);
         };
-        let timed = self.measure.times(&self.list, &normal, &marked, is_stopped);
+        let finished = self.finished(side);
+        let timed = (self.measure).times(&self.list, &normal, &marked, &finished, is_stopped);
         let Some(timed) = timed.map_err(SharesFailed::Rules)? else {
             return Ok(None);
         };

@@ -255,7 +255,15 @@ Ideas of the designer for later. Nobody works on them now, and they need a desig
 - **A tool that finds the costs of instructions** (29 December 2026). The user describes a processor, for example by its name or the repository with its code, and an LLM agent answers with the timing of each instruction. Today, [the designer defines these numbers](decisions.md#combining-).
 - **Rules that jump over their own instructions** (29 December 2026). Only the last instruction of a rule may jump. Look at this again if many ISAs lack rules for minimum, maximum or `select`, which such a jump could write on an ISA without conditional instructions. The prover would have to follow both ways.
 - **A cheaper model first** (29 December 2026), an idea for the final product and not only an experiment. Start an entry with a cheaper model, and move up to a stronger one if it finds no rule within the token limit for an entry. A weaker model cannot make a rule wrong, because every rule is proved. Whether to start with Haiku, and for which kinds of tasks, depends on [the large comparison of models](#is-a-cheaper-model-first-worth-it). If Haiku fails so often that this does not pay off, start with Sonnet.
+- **Compilers for a restricted ISA** (1 January 2027, "far far future"). The user restricts the ISA, also smaller things such as the allowed immediates or shift amounts, and our tool makes the compiler for the final ISA. While another tool still chooses the restrictions, that tool needs a different, faster estimate. Notes of Claude, not checked in depth:
+  - A restriction only removes encodings. So most proofs of what a rule calculates should stay valid, but coverage, copies and registers must be checked again.
+  - Values that only the linker knows, such as addresses and distances of jumps, are hard.
+  - Something must always remain: a way to make any constant, memory accesses and jumps.
 
 ## Future experiments
 
+The ideas are the designer's. Each run needs [the designer's own message](decisions.md#the-chat-that-may-pass-on-decisions) with its budget.
+
 - **Two profiles for the same ISA** (29 December 2026). Generate one backend for each of two [profiles](decisions.md#test-programs), and test both on the hidden programs of both. This shows whether a specialized compiler is really better at its own kind of work, and how much it loses on the other. It needs enough programs of both kinds, the profiles and the optimization harness.
+- **Runs of the optimization harness on ARM** (1 January 2027), after [the new search on ARM](decisions.md#rules-that-change-less) and the automatic removal of bad start rules.
+- **A run for one kind of application** (1 January 2027), such as signal processing. Optimize with programs of this kind, and see how much faster the compiler gets for signal processing in general. Claude's addition, only advice: compare general rules with the rules of such a run, on signal processing programs that neither run has seen. That may need more programs. It needs the [named profiles](decisions.md#test-programs), which are decided but not built.
