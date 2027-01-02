@@ -125,17 +125,19 @@ MachineBasicBlock *expandSelect(NestedSelect Select,
 
 /// So many inside each other are an error, and no endless loop.
 ///
-/// The depth stays far below this. A P_SELECT compares only registers and constants. Without a
-/// rewrite, the next one inside it can only compare the same values, with the same condition
-/// or the opposite one, and the search never comes back to an operation that is still open. It
-/// also limits the rewrites inside each other. The number of all P_SELECTs says nothing: a
-/// rewrite can need two others, each of those two more, and so on.
+/// Each one costs less than the one that needs it, by at least a branch and a copy: the cost of
+/// the outer one contains its own branch and copy, and the cheapest way to calculate what it
+/// compares. The search for the inner one is a new one, and finds a way that costs no more than
+/// this part. So they end by themselves. So many levels need rules whose cheapest way for one
+/// branch costs at least as much as so many branches and copies. We know of no such rules, but
+/// nothing forbids them (Q669). The number of all P_SELECTs says less: a rewrite can need two
+/// others, each of those two more, and so on.
 ///
 /// An endless loop reaches this, because the newest one is always expanded first.
 ///
-/// Two exceptions, where the depth can grow: after a limit of its steps or its depth, the
-/// search takes the best way so far, or writes the operations one by one. And tests can choose
-/// rules at random.
+/// Two exceptions, where an inner one can cost more: after a limit of its steps or its depth,
+/// the search takes the best way so far, or writes the operations one by one. And tests can
+/// choose rules at random.
 constexpr unsigned MostNestedSelects = 1000;
 
 } // namespace
