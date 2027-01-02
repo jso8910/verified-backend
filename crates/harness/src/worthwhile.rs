@@ -262,6 +262,13 @@ pub fn is_rewrite(rule: &Rule) -> bool {
 /// What both sides of a rule cost, or why nobody knows it.
 pub type Known = Result<Vec<Sides>, (Undecided, String)>;
 
+/// The cases of all comparisons of a rule together, for whoever asks whether something holds for
+/// all of them. If nobody knows one comparison, nobody knows that.
+pub fn all_cases(comparisons: Vec<Known>) -> Known {
+    let all = comparisons.into_iter().collect::<Result<Vec<_>, _>>();
+    all.map(|sides| sides.concat())
+}
+
 /// Compares each of these rules with these selection rules, which include its own ones. The
 /// rules have passed all checks. An error says nothing about them. `rewrite` rules are left out.
 pub fn compare(
@@ -271,7 +278,9 @@ pub fn compare(
 ) -> Result<Vec<ComparedSides>, (Reason, String)> {
     let rules: Vec<_> = rules.iter().filter(|rule| !is_rewrite(rule)).collect();
     let rules = rules.iter().map(|rule| (selection, **rule));
-    compare_all(cases, rules, |rule, known| {
+    compare_all(cases, rules, |rule, comparisons| {
+        // A `select` rule waits only if it costs more in both comparisons (Q650).
+        let known = all_cases(comparisons);
         let is_estimate = matches!(&known, Ok(sides) if sides.iter().any(|side| side.is_estimate));
         let costs = without_rule(rule, selection).unwrap_or_else(|| match known {
             Ok(sides) => judge(rule, &sides),
@@ -331,19 +340,20 @@ pub fn lost_costs(
 }
 
 /// The same for rules that each have their own selection rules. `judge` says what the costs of a
-/// rule mean. None of them is a `rewrite` rule.
+/// rule mean. It gets one comparison for a `combine` rule, and for a `select` rule those of
+/// [`Compiler::compare_selection`]. None of them is a `rewrite` rule.
 pub fn compare_all<'a, T: Send>(
     cases: &Arc<KnownCases>,
     rules: impl Iterator<Item = (&'a RuleSet, &'a Rule)> + Send,
-    judge: impl Fn(&Rule, Known) -> T + Sync,
+    judge: impl Fn(&Rule, Vec<Known>) -> T + Sync,
 ) -> Result<Vec<T>, (Reason, String)> {
     let model = cases.model;
     let compare = |(selection, rule): (&RuleSet, &Rule)| {
         // One question without an answer spoils everything that a compiler says afterwards.
         // So each rule has its own.
         let compiler = Compiler::with_cases(cases, selection).map_err(NoList::Refused)?;
-        let sides = match rule.action {
-            Action::Combine(_) => compiler.compare_sides(rule),
+        let comparisons = match rule.action {
+            Action::Combine(_) => vec![compiler.compare_sides(rule)],
             Action::Select(_) | Action::Rewrite(_) => compiler.compare_selection(&rule.name),
         };
         let unknown = |side| match side {
@@ -351,21 +361,25 @@ pub fn compare_all<'a, T: Send>(
             Some(Side::After) => Undecided::Replacement,
             None => Undecided::Constants,
         };
-        let NotCompared { side, why } = match sides {
-            Ok(sides) => return Ok(judge(rule, Ok(sides))),
-            Err(why) => why,
+        let known = |sides| {
+            let NotCompared { side, why } = match sides {
+                Ok(sides) => return Ok(Ok(sides)),
+                Err(why) => why,
+            };
+            let side = unknown(side);
+            let error = match why {
+                NoCosts::Undecided(why) => return Ok(Err((side, why))),
+                NoCosts::Failed(error) => error,
+            };
+            let failure = compiler.failure();
+            match failure.map_or(NoList::Failed(error), NoList::from) {
+                // The time for a question ran out. Another set of rules can have an answer.
+                late @ NoList::NoAnswer(_) => Ok(Err((side, no_list(model, late).1))),
+                failed => Err(failed),
+            }
         };
-        let side = unknown(side);
-        let error = match why {
-            NoCosts::Undecided(why) => return Ok(judge(rule, Err((side, why)))),
-            NoCosts::Failed(error) => error,
-        };
-        let failure = compiler.failure();
-        match failure.map_or(NoList::Failed(error), NoList::from) {
-            // The time for a question ran out. Another set of rules can have an answer.
-            late @ NoList::NoAnswer(_) => Ok(judge(rule, Err((side, no_list(model, late).1)))),
-            failed => Err(failed),
-        }
+        let known = comparisons.into_iter().map(known);
+        Ok(judge(rule, known.collect::<Result<_, _>>()?))
     };
     let compared: Result<_, _> = with_enough_stack(|| rules.map(compare).collect());
     compared.map_err(|why| no_list(model, why))
@@ -430,8 +444,8 @@ pub fn costs_of_sides(
     combine: &Rule,
 ) -> Option<String> {
     let rule = [(selection, combine)].into_iter();
-    let costs = compare_all(cases, rule, |rule, known| {
-        let sides = known.ok()?;
+    let costs = compare_all(cases, rule, |rule, comparisons| {
+        let sides = all_cases(comparisons).ok()?;
         let is_cheaper = |side: &&Sides| side.is_cheaper() == Some(true);
         // Those where it is not cheaper come first, because nobody expects them.
         let (cheaper, others): (Vec<_>, Vec<_>) = sides.iter().partition(is_cheaper);
@@ -571,7 +585,10 @@ mod tests {
     use rules::work_list::WorkList;
 
     use super::*;
-    use crate::common::{model, model_within};
+    use crate::{
+        common::{model, model_within},
+        unnoticed::tests::{EQUAL, WITHOUT_EQUAL, or1k},
+    };
 
     /// They are never proved, so they may be wrong. Only what they cost counts. Nothing here
     /// writes a constant.
@@ -678,6 +695,22 @@ mod tests {
         let shorter = "select shorter\n  (copy $a)\n  MOV rd=$t rs=$a\n  MOV rd=$dst rs=$t\n";
         let answer = selected_on(model, slow, shorter);
         assert!(matches!(answer.costs, Costs::Dearer { .. }), "{answer:?}");
+    }
+
+    /// Q650. This depends on a last resort that never wins, see [`WITHOUT_EQUAL`].
+    #[test]
+    fn a_select_rule_waits_only_if_it_is_dearer_in_both_comparisons() {
+        // 3 cycles, and the last resort costs 2.
+        let longer = "ORI rd=$t ra=$a imm=0\nSFEQI ra=$t imm=c";
+        let longer = EQUAL.replace("SFEQI ra=$a imm=c", longer);
+        let [opposite, general, constant] = WITHOUT_EQUAL;
+        for (others, waits) in [
+            (vec![opposite], true),
+            (vec![opposite, general, constant], false),
+        ] {
+            let answer = selected_on(or1k(), &longer, &others.join("\n\n"));
+            assert_eq!(answer.waits(), waits, "{answer:?}");
+        }
     }
 
     /// Cheaper for small constants, and no way to write the others.

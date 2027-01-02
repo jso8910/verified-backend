@@ -976,8 +976,9 @@ impl<'a> Compiler<'a> {
     }
 
     /// Why the compiler never uses a rule for the program that its pattern
-    /// describes, if it does not. If this needs too many steps, or if the rules that
-    /// count give no way at all, nobody hears about it.
+    /// describes, if it does not, beside the rules that can be used wherever it can, and
+    /// also beside all of them (Q650). If one of the two needs too many steps, or has no way at
+    /// all, nobody hears about it.
     pub fn why_hidden(&self, index: usize) -> Result<Option<String>, String> {
         let prepared = &self.rules[index];
         let (tree, path) = self.own_program(index)?;
@@ -985,8 +986,6 @@ impl<'a> Compiler<'a> {
         let Some(path) = path else {
             return Ok(Some("no constants meet its conditions".into()));
         };
-        let is_used = self.usable_instead(index);
-        let mut left = MAX_STEPS_FOR_WARNING;
         // The rules that the best ways start with, for these constants of the path. The last
         // resort of the compiler is none of them.
         let best = |left: &mut usize, is_used: &[bool], tree: &Rc<Tree>, path: Path| {
@@ -1013,23 +1012,40 @@ impl<'a> Compiler<'a> {
             let is_best = |best: &BTreeSet<_>| best.contains(&Some(index));
             best.as_ref().is_none_or(is_best)
         };
-        // Most rules are the best for an example, and this needs no solver.
-        if !self.asks_everything {
-            for example in path.examples() {
-                let known = Rc::new(with_values(&tree, example)?);
-                if is_needed(&best(&mut left, &is_used, &known, everything(0))?) {
-                    return Ok(None);
+        // None if the rule is needed beside these rules, or if nobody knows. Otherwise what the
+        // best ways start with, and the steps that are left. Each list of rules has the whole limit.
+        let without = |is_used: &[bool]| {
+            let mut left = MAX_STEPS_FOR_WARNING;
+            // Most rules are the best for an example, and this needs no solver.
+            if !self.asks_everything {
+                for example in path.examples() {
+                    let known = Rc::new(with_values(&tree, example)?);
+                    if is_needed(&best(&mut left, is_used, &known, everything(0))?) {
+                        return Ok(None);
+                    }
                 }
             }
+            let found = best(&mut left, is_used, &tree, path.clone())?;
+            // No way at all is not a better one. A `rewrite` has none if the rules for its result
+            // do not count (Q643).
+            let found = found.filter(|best| !best.is_empty() && !best.contains(&Some(index)));
+            Ok::<_, String>(found.map(|found| (found, left)))
+        };
+        let lists = self.compared_with(index);
+        let Some((found, mut left)) = without(&lists[0])? else {
+            return Ok(None);
+        };
+        for all in &lists[1..] {
+            if without(all)?.is_none() {
+                return Ok(None);
+            }
         }
-        let found = best(&mut left, &is_used, &tree, path.clone())?;
-        // No way at all is not a better one. A `rewrite` has none if the rules for its result do not
-        // count (Q643).
-        let has_no_way = found.as_ref().is_some_and(BTreeSet::is_empty);
-        if is_needed(&found) || has_no_way || self.can_reverse(index)? {
+        if self.can_reverse(index)? {
             return Ok(None);
         }
-        let found: Option<Vec<_>> = found.into_iter().flatten().collect();
+        // The names are of rules that can be used wherever this one can.
+        let is_used = &lists[0];
+        let found: Option<Vec<_>> = found.into_iter().collect();
         let mut rules = found.unwrap_or_default();
         // Each constant has its best rule, but one of them can be better than this one for all
         // constants. If the search gives up, all of them are still right.

@@ -34,7 +34,7 @@ use crate::{
         proofs_in, reason_of,
     },
     unused_name::with_unused_name,
-    worthwhile::{Known, compare_all, shown_costs},
+    worthwhile::{Known, all_cases, compare_all, shown_costs},
 };
 
 /// What [`Run::take_better_rules`] has done.
@@ -620,8 +620,8 @@ struct Beside {
 }
 
 /// See [`beside`]. An estimate says nothing, because there can be a cheaper way.
-fn judge(own: &Rule, known: Known) -> Option<Beside> {
-    let sides = known.ok()?;
+fn judge(own: &Rule, comparisons: Vec<Known>) -> Option<Beside> {
+    let sides = all_cases(comparisons).ok()?;
     let is_known = !sides.iter().any(|side| side.is_estimate);
     let is_as_good = |side: &Sides| side.before.is_some() && side.before <= side.after;
     is_known.then(|| Beside {
@@ -632,6 +632,11 @@ fn judge(own: &Rule, known: Known) -> Option<Beside> {
 }
 
 /// Compares `own` with `other`. `None` if nobody knows the costs for all constants.
+///
+/// The other rules of the run do not have to be there, also for the comparison with all of them
+/// (Q650). Both rules have the same pattern, so the only way without `own` is `other` itself. It is
+/// still there beside more rules, and they can only add cheaper ways. A last resort, such as the
+/// opposite condition, would need a rule with another pattern.
 fn beside(cases: &Arc<KnownCases>, own: &Rule, other: &Rule) -> Result<Option<Beside>, String> {
     // They can have the same name.
     let named = |name: &str, rule: &Rule| Rule {
@@ -657,6 +662,7 @@ mod tests {
         common::{LIMIT, model, model_within},
         hand_written::rule_file,
         proved::tests::arm,
+        unnoticed::tests::{EQUAL, WITHOUT_EQUAL, or1k},
     };
 
     fn logged(text: &str, rule: &Rule) -> Logged {
@@ -722,6 +728,27 @@ mod tests {
         }
     }
 
+    /// Q650: the new rule is only better for the constants that fit into it. For the others, the run
+    /// has a last resort that seems cheaper than the old rule, but does not win beside all rules.
+    #[test]
+    fn a_better_rule_must_be_there_for_all_constants() {
+        let model = or1k();
+        let old = EQUAL.replace("rd=$dst ra=$c rb=$b", "rd=$t ra=$c rb=$b");
+        let old = old + "\nORI rd=$u ra=$t imm=0\nORI rd=$v ra=$u imm=0\nORI rd=$dst ra=$v imm=0";
+        let new = "MOVHI rd=$t imm=0\nORI rd=$u ra=$t imm=c\nSFEQ ra=$a rb=$u";
+        let new = EQUAL.replace("SFEQI ra=$a imm=c", new);
+        for (condition, count) in [("", 0), ("if c >= 0 && c < 100\n", 1)] {
+            let with = |rule: &str| rule.replacen("$c)\n", &format!("$c)\n{condition}"), 1);
+            let run = [&[&*with(&old)], &WITHOUT_EQUAL[..]].concat().join("\n\n");
+            let old = with_found(all_logged(model, &run), None);
+            let new = all_logged(model, &with(&new));
+            let settings = Settings::new(LIMIT);
+            let (chosen, not_compared) =
+                choose(&KnownCases::new(model), &old, &new, &settings).unwrap();
+            assert_eq!((chosen.len(), not_compared), (count, vec![]), "{condition}");
+        }
+    }
+
     /// There can be a cheaper way, so the old rule stays, and the output says so.
     #[test]
     fn an_estimate_compares_nothing() {
@@ -733,10 +760,10 @@ mod tests {
             let compared = compare_all(
                 &KnownCases::new(model),
                 iter::once((&set, &set.rules[0])),
-                |own, known| {
-                    let mut sides = known.unwrap();
+                |own, comparisons| {
+                    let mut sides = all_cases(comparisons).unwrap();
                     sides[0].is_estimate = is_estimate;
-                    judge(own, Ok(sides)).map(|beside| beside.is_worse)
+                    judge(own, vec![Ok(sides)]).map(|beside| beside.is_worse)
                 },
             );
             assert_eq!(compared.unwrap(), [(!is_estimate).then_some(true)]);

@@ -133,6 +133,19 @@ impl Compiler<'_> {
         Ok(sides)
     }
 
+    /// Which rules count when a rule is compared with the others: first those that can be used
+    /// wherever it can, and then all of them, like in the real compiler (Q650). Each list has the
+    /// rule itself. There is only one if both are the same.
+    ///
+    /// Fewer rules can have a cheaper way than more, because a last resort never wins against a
+    /// rule. And only the first list shows what is left where the others cannot be used. So a rule
+    /// is only useless if both lists say so.
+    pub(super) fn compared_with(&self, index: usize) -> Vec<Vec<bool>> {
+        let mut lists = vec![self.usable_instead(index), vec![true; self.rules.len()]];
+        lists.dedup();
+        lists
+    }
+
     /// The rules that can be used wherever this one can. It is one of them. The others
     /// - can have each operand in all registers that this one takes for any of its operands, and
     ///   their result in all that it takes for its result (Q637, Q642). The program around the rule
@@ -142,7 +155,7 @@ impl Compiler<'_> {
     ///   there (Q649), and
     /// - are possible at least as late, because some rules are not possible any more while flags are
     ///   in use or after registers are chosen.
-    pub(super) fn usable_instead(&self, index: usize) -> Vec<bool> {
+    fn usable_instead(&self, index: usize) -> Vec<bool> {
         let own = &self.rules[index];
         let has_all = |class: &Vec<_>, taken: &[_]| taken.iter().all(|one| class.contains(one));
         let is_wide = |other: &Prepared| {
@@ -166,31 +179,34 @@ impl Compiler<'_> {
     }
 
     /// What a selection rule of this compiler costs, and what the cheapest instructions for
-    /// its pattern cost without it, by cases like [`Self::compare_sides`]. Only the rules that
-    /// can be used wherever it can count (Q527).
-    pub fn compare_selection(&self, name: &str) -> Result<Vec<Sides>, NotCompared> {
+    /// its pattern cost without it, by cases like [`Self::compare_sides`]. There is one answer
+    /// for each list of [`Self::compared_with`], in that order.
+    pub fn compare_selection(&self, name: &str) -> Vec<Result<Vec<Sides>, NotCompared>> {
         let mut rules = self.rules.iter();
         let own = rules.position(|own| own.rule.name == name && !own.rule.steps().is_empty());
         let Some(index) = own else {
             let error = format!("no `select` rule has the name `{name}`");
-            return Err(NotCompared::failed(error));
+            return vec![Err(NotCompared::failed(error))];
         };
-        let (tree, path) = self.own_program(index).map_err(NotCompared::failed)?;
-        let Some(path) = path else {
-            return Ok(vec![]);
+        let (tree, path) = match self.own_program(index) {
+            Ok((tree, Some(path))) => (Rc::new(tree), path),
+            Ok((_, None)) => return vec![Ok(vec![])],
+            Err(error) => return vec![Err(NotCompared::failed(error))],
         };
-        let mut is_used = self.usable_instead(index);
-        is_used[index] = false;
         let Prepared { rule, cost, .. } = &self.rules[index];
-        let old = self.costs(&is_used, &Rc::new(tree), &[], rule.into, path);
-        let old = old.map_err(NotCompared::at(Side::Before))?;
-        let sides = old.into_iter().map(|old| Sides {
-            path: old.path,
-            before: old.cost,
-            after: Some(cost.cost),
-            is_estimate: old.is_estimate,
-        });
-        Ok(sides.collect())
+        let compare = |mut is_used: Vec<bool>| {
+            is_used[index] = false;
+            let old = self.costs(&is_used, &tree, &[], rule.into, path.clone());
+            let old = old.map_err(NotCompared::at(Side::Before))?;
+            let sides = old.into_iter().map(|old| Sides {
+                path: old.path,
+                before: old.cost,
+                after: Some(cost.cost),
+                is_estimate: old.is_estimate,
+            });
+            Ok(sides.collect())
+        };
+        self.compared_with(index).into_iter().map(compare).collect()
     }
 
     /// The constants for which a `combine` rule applies, if there are any.

@@ -196,20 +196,26 @@ fn a_selection_rule_is_compared_with_the_others() {
     // Two instructions for what two smaller rules do, and one of them with fewer cycles.
     let slow = "select slow\n(add $a (shl $b #c))\nif c >= 0 && c < 32\n\
                 AND rd=$t ra=$b rb=$b\nADD rd=$dst ra=$a rb=$t\n\n";
-    let sides = |rules: &[&str], name: &str, wanted: &[(Option<u32>, u32, bool)]| {
+    // The cases of each comparison (Q650).
+    type Wanted<'w> = &'w [&'w [(Option<u32>, u32, bool)]];
+    let compared = |rules: &[&str], name: &str, wanted: Wanted| {
         with(&COSTS, &rules.concat(), |model, rules| {
             let compiler = Compiler::new(model, rules).unwrap();
-            let sides = compiler.compare_selection(name).unwrap();
             let cycles = |cost: Cost| cost.cycles;
-            let found = sides.iter().map(|side| {
-                let after = side.after.map(cycles).unwrap();
-                (side.before.map(cycles), after, side.is_dearer())
+            let found = compiler.compare_selection(name).into_iter().map(|sides| {
+                let sides = sides.unwrap().into_iter().map(|side| {
+                    let after = side.after.map(cycles).unwrap();
+                    (side.before.map(cycles), after, side.is_dearer())
+                });
+                let mut sides: Vec<_> = sides.collect();
+                sides.sort();
+                sides
             });
-            let mut found: Vec<_> = found.collect();
-            found.sort();
-            assert_eq!(found, wanted, "{name}");
+            assert_eq!(found.collect::<Vec<_>>(), wanted, "{name}");
         });
     };
+    // If all rules can be used wherever it can, there is only one.
+    let sides = |rules: &[&str], name: &str, wanted: &[_]| compared(rules, name, &[wanted]);
     sides(
         &[slow, ADDITION, SHORT_SHIFT],
         "slow",
@@ -229,8 +235,9 @@ fn a_selection_rule_is_compared_with_the_others() {
     let double = "select double\n(add $a $b)\nSRLI rd=$dst ra=$a shamt=0\n\n";
     sides(&[ADDITION, double], "double", &[(Some(1), 9, true)]);
     // The value in between is never in `sp`. So for a result there, `long` needs one more register
-    // than `double`, and does not count for it (Q649).
-    sides(&[long, double], "double", &[(None, 9, false)]);
+    // than `double`, and does not count for it there (Q649).
+    let both: Wanted = &[&[(None, 9, false)], &[(Some(2), 9, true)]];
+    compared(&[long, double], "double", both);
     sides(&[long, double], "long", &[(Some(9), 2, false)]);
     // It counts for rules with as many values in between, which can also write `sp` (Q637).
     let slower = long
@@ -244,7 +251,9 @@ fn a_selection_rule_is_compared_with_the_others() {
         let mut rules = rules.clone();
         rules.rules[1].moves_sp = Some(StackPointer::MustNot);
         let compiler = Compiler::new(model, &rules).unwrap();
-        let sides = compiler.compare_selection("double").unwrap();
+        let [Ok(sides)] = &compiler.compare_selection("double")[..] else {
+            panic!("one comparison is enough");
+        };
         assert!(sides.iter().all(Sides::is_dearer), "{sides:?}");
     });
 }
@@ -271,7 +280,7 @@ fn only_rules_that_can_be_used_as_widely_count() {
             let text = text.replace(copy, &[slow, other].concat());
             let rules = common::marked(model, &text.replace(sum, sum_or_none));
             let sides = Compiler::new(model, &rules).unwrap();
-            let sides = sides.compare_selection("slow").unwrap();
+            let sides = sides.compare_selection("slow").remove(0).unwrap();
             assert!(!sides.is_empty());
             let found = sides.iter().all(Sides::is_dearer);
             assert_eq!(found, is_dearer, "{other}{sum_or_none}: {sides:?}");

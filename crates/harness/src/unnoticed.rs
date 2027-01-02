@@ -10,7 +10,7 @@ use crate::{
     proved::{Marked, set_of},
     review::selection,
     texts::{answer, fill},
-    worthwhile::{Known, compare_all, is_combine, is_rewrite, shown_costs},
+    worthwhile::{Known, all_cases, compare_all, is_combine, is_rewrite, shown_costs},
 };
 
 /// The accepted rules before and after a submission.
@@ -62,7 +62,9 @@ pub fn cost_objections(
     }
     let ask = |asked: &[(RuleSet, Rule)], no_gain| {
         let asked = asked.iter().map(|(rules, rule)| (rules, rule));
-        compare_all(cases, asked, |rule, known| objection(rule, no_gain, &known))
+        compare_all(cases, asked, |rule, comparisons| {
+            objection(rule, no_gain, comparisons)
+        })
     };
     found.extend(ask(&removed, None)?.into_iter().flatten());
     let answers = ask(&added, Some("unnoticed twice"))?;
@@ -103,7 +105,20 @@ fn about(rule: &Rule, what: &str, more: &[(&str, &dyn std::fmt::Display)]) -> St
 }
 
 /// `no_gain` is the text for a new `select` rule that saves nothing. A removed rule has none.
-fn objection(rule: &Rule, no_gain: Option<&str>, known: &Known) -> Option<String> {
+fn objection(rule: &Rule, no_gain: Option<&str>, comparisons: Vec<Known>) -> Option<String> {
+    if no_gain.is_none() || is_combine(rule) {
+        return objection_to(rule, no_gain, &all_cases(comparisons));
+    }
+    // A new `select` rule only has to be better in one comparison (Q650).
+    let each = comparisons.iter();
+    let each: Option<Vec<_>> = each
+        .map(|known| objection_to(rule, no_gain, known))
+        .collect();
+    each?.into_iter().next()
+}
+
+/// The same with the cases that count together.
+fn objection_to(rule: &Rule, no_gain: Option<&str>, known: &Known) -> Option<String> {
     let is_new = no_gain.is_some();
     let sides = match known {
         Ok(sides) => sides,
@@ -139,9 +154,11 @@ fn objection(rule: &Rule, no_gain: Option<&str>, known: &Known) -> Option<String
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::time::Duration;
 
+    use isa_abi::Abi;
+    use isa_spec::machine::Machine;
     use model::TargetModel;
     use rules::{
         compiler::{Compiler, Free, Register, Stage, Tree},
@@ -168,11 +185,34 @@ mod tests {
         asked_on(model("toymin"), before, removed, new)
     }
 
-    fn riscv() -> &'static TargetModel<'static> {
-        let target = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+    fn leaked(target: (Machine, Abi)) -> &'static TargetModel<'static> {
         let (machine, abi) = Box::leak(Box::new(target));
         Box::leak(Box::new(TargetModel::derive(machine, abi).unwrap()))
     }
+
+    fn riscv() -> &'static TargetModel<'static> {
+        leaked((isa_riscv::machine(), isa_riscv::abi::ilp32()))
+    }
+
+    pub(crate) fn or1k() -> &'static TargetModel<'static> {
+        leaked((isa_or1k::machine(), isa_or1k::abi::abi()))
+    }
+
+    /// Q650: 2 cycles for each constant that fits.
+    pub(crate) const EQUAL: &str = "select equal\n(select (ne $a #c) $b $c)\nSFEQI ra=$a imm=c\n\
+                                    CMOV rd=$dst ra=$c rb=$b";
+    /// What is left without [`EQUAL`]. The constant has a value in between, so it does not count
+    /// where the result can be the stack pointer (Q649). Without it, the last resort is the opposite
+    /// condition, for 2 cycles too. Beside it, the rule for two registers wins, for 4 cycles.
+    ///
+    /// **Tests with these rules depend on a last resort that never wins against a rule.** Q337 b
+    /// changes that.
+    pub(crate) const WITHOUT_EQUAL: [&str; 3] = [
+        "select opposite\n(select (eq $a #c) $b $c)\nSFNEI ra=$a imm=c\nCMOV rd=$dst ra=$c rb=$b",
+        "select general\n(select (ne $a $b) $c $d)\nSFEQ ra=$b rb=$a\nCMOV rd=$dst ra=$d rb=$c",
+        "select constant\n(value #c)\nMOVHI rd=$t imm=zext(c + 32768 >> 16, 16)\n\
+         XORI rd=$dst ra=$t imm=c",
+    ];
 
     /// The rules are never proved here, so they may be wrong. Only what they cost counts.
     fn asked_on(
@@ -294,13 +334,31 @@ mod tests {
 
         let removed = asked_on(riscv(), &[far, own], &["move_sp"], &[]);
         refused(&removed, "Without `move_sp`");
-        // So it is also a gain as a new rule, but a second one is useless.
+        // So it is also a gain as a new rule, although it is none beside all rules (Q650). But a second one is useless.
         assert_eq!(asked_on(riscv(), &[far], &[], &[own]), [""; 0]);
         let again = &*own.replace("move_sp", "again");
         let useless = asked_on(riscv(), &[far, own], &[], &[again]);
         refused(&useless, "for the same cost");
         let copied = asked_on(riscv(), &[far, own, again], &["move_sp"], &[]);
         assert_eq!(copied, [""; 0]);
+    }
+
+    /// Q650. This depends on a last resort that never wins, see [`WITHOUT_EQUAL`].
+    #[test]
+    fn a_rule_that_is_needed_beside_all_rules_stays() {
+        let [opposite, general, constant] = WITHOUT_EQUAL;
+        let rules = [EQUAL, opposite, general, constant];
+        refused(
+            &asked_on(or1k(), &rules, &["equal"], &[]),
+            "Without `equal`",
+        );
+        // For the same reason, it is a gain as a new rule.
+        assert_eq!(asked_on(or1k(), &WITHOUT_EQUAL, &[], &[EQUAL]), [""; 0]);
+        // Without the rule for two registers, the last resort is left beside all rules too.
+        let rules = [EQUAL, opposite, constant];
+        assert_eq!(asked_on(or1k(), &rules, &["equal"], &[]), [""; 0]);
+        let useless = asked_on(or1k(), &[opposite, constant], &[], &[EQUAL]);
+        refused(&useless, "for the same cost");
     }
 
     /// An optimization of RV32IM wanted to replace these two by one for more masks each, and could

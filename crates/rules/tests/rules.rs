@@ -1286,6 +1286,56 @@ fn a_rule_hides_another_one_only_where_it_can_be_used() {
         );
         assert!(!hides([again, once]));
         assert!(hides([again, again]) && hides([once, once]));
+
+        // All inputs count, and not only the first one. Each rule reads one of them, or both, after
+        // it has written `r3`.
+        let hides = |rules| hides_the_second(model, &set(model, "(store32 $a $b)", rules));
+        let [a, b, both] = [
+            "SETLR rs=$b\nCMP rs=$a rb=$a",
+            "SETLR rs=$a\nCMP rs=$b rb=$b",
+            "SETLR rs=$a\nCMP rs=$a rb=$b",
+        ]
+        .map(|last| format!("SW rs=$b imm=0 rb=$a\n{last}"));
+        for rule in [&a, &b, &both] {
+            assert!(hides([rule, rule]), "{rule}");
+        }
+        assert!(!hides([&both, &a]), "only the second input is not in `r3`");
+        assert!(!hides([&both, &b]), "only the first input is not in `r3`");
+        assert!(hides([&a, &both]) && hides([&b, &both]));
+    });
+}
+
+/// Q650: a rule is only never used if it is useless beside all rules too. Here the constant does not
+/// count for `second`, because its rule cannot write the stack pointer. Without it, the `select`
+/// inside takes the opposite one as its last resort, for 3 cycles. Beside it, the rule `general`
+/// wins, for 5.
+///
+/// **This depends on a last resort that never wins against a rule.** Q337 b changes that.
+#[test]
+fn a_rule_is_only_hidden_if_it_is_beside_all_rules_too() {
+    let others = "select opposite\n(select (eq $a #c) $b $c)\nSFNEI ra=$a imm=c\n\
+                  CMOV rd=$dst ra=$c rb=$b\n\n\
+                  select sum\n(add $a $b)\nADD rd=$dst ra=$a rb=$b\n\n";
+    let constant = "select constant\n(value #c)\nMOVHI rd=$t imm=zext(c + 32768 >> 16, 16)\n\
+                    XORI rd=$dst ra=$t imm=c\n\n";
+    let general = "select general\n(select (ne $a $b) $c $d)\nSFEQ ra=$b rb=$a\n\
+                   CMOV rd=$dst ra=$d rb=$c\n\n";
+    let second = "select second\n(add (select (ne $a #c) $b $c) $d)\nSFEQI ra=$a imm=c\n\
+                  CMOV rd=$t ra=$c rb=$b\nADD rd=$u ra=$t rb=$d\nORI rd=$dst ra=$u imm=0\n\n";
+    (isa_or1k::machine(), isa_or1k::abi::abi()).with(|model| {
+        for (rules, is_hidden) in [
+            (vec![others, second], true),
+            (vec![others, constant, general, second], false),
+        ] {
+            let mut rules = RuleSet::parse(model, &rules.concat()).unwrap();
+            for rule in &mut rules.rules {
+                rule.moves_sp = Some(match rule.name == "constant" {
+                    true => StackPointer::MustNot,
+                    false => StackPointer::May,
+                });
+            }
+            assert_eq!(hides_the_second(model, &rules), is_hidden);
+        }
     });
 }
 
