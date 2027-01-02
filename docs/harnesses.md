@@ -1692,12 +1692,14 @@ Changes against the start, as means over the groups of the visible half:
 | Sonnet 1 | -5.78% | -4.49% | -5.04% | -4.81% | 55 of 118 | 1,017 | 5.67 million | $11.35 | 62 |
 | Opus 1 | -7.14% | -6.39% | -6.29% | -6.90% | 50 of 127 | 941 | 11.69 million | $46.76 | 85 |
 | Haiku 2 | -2.07% | -1.95% | -2.01% | -1.93% | 19 of 25 | 846 | 3.50 million | $0.35 | 28 |
+| Sonnet 2 | -5.78% | -4.93% | -5.05% | -5.32% | 60 of 137 | 966 | 7.76 million | $15.53 | 78 |
 
 - **No proved rule gave a wrong program so far.** After each run, GCC's complete tests run with its final rules, in the simulator and in QEMU. One known program, `pr44942` at `-O0`, still has [another message than our list](#the-first-real-run-rv32im).
 - **Haiku 1:** two submissions brought nearly everything, `select` with a zero in one arm and rotations by a constant. The orchestrator ended the run after two of three rounds, with 78% of the budget left.
 - **Sonnet 1:** much of the gain comes from removing rules. Without `eq_select`, `ltu_select` and `lts_select`, which choose between two values with five or six instructions and no branch, programs need 3.8% fewer cycles at `-O2`. These rules are from stage 4, and no proof can show that they make programs slower. Haiku 1 and [the first real run](#the-first-real-run-rv32im) kept them. The orchestrator ended the run after two of three rounds, with 53% of the budget left, because the second round had brought much less.
 - **Opus 1:** removing the same three `select` rules brought 3.8% fewer cycles at `-O2` here too, and came first. The largest gains from new rules were high products of signed numbers (0.8%), rotations by a constant (0.7%) and products with a mask of the sign (0.5%). All three rounds ran, and 97% of the budget was used. Removing seven rules of the start gives 58% of the gain in cycles, and the new rules alone bring 3.0% fewer cycles, about twice as much as in Sonnet 1. 33 of the 50 accepted submissions bring less than 0.02%. `accept` wrongly refused one cheaper rule, `bitreverse_rv`, because of [the mistake that Q637 corrects](decisions.md#runs-of-the-optimization-harness). This changes no result of a group.
 - **Haiku 2:** most of the gain came from two submissions: shorter rules for a `select` with a zero (0.9%) and rotations by a constant (0.7%). It kept the three `select` rules that Sonnet 1 and Opus 1 removed, like Haiku 1. The two runs of Haiku differ by 0.4 percentage points in cycles at `-O2`.
+- **Sonnet 2:** as many cycles saved as in Sonnet 1, and a little more size. It also removed `eq_select`, `ltu_select` and `lts_select`, and the same two rules for the signed minimum and maximum. All three rounds ran, but the first one brought nearly everything: 5.4% fewer cycles at `-O2`, and the other two together about 0.4%. 35% of the budget was left.
 
 ## Experiment: areas or a message board
 
