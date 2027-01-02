@@ -10,7 +10,7 @@ use std::{
 };
 
 use harness::{
-    News, OpenQuestion, Optimization, Options, Run, Settings, Subject,
+    Beginning, News, OpenQuestion, Optimization, Options, Run, Settings, Subject,
     areas::{Allowed, Area, Decision, Part},
     log::{
         Asked, DecidedAbout, Event, Limit, Line, OptimizationEvent, Progress, Reason, RoundEndedBy,
@@ -47,6 +47,8 @@ mod measuring;
 mod one_question;
 #[path = "optimization/search_again.rs"]
 mod search_again;
+#[path = "optimization/shares.rs"]
+mod shares;
 #[path = "common/times.rs"]
 mod times;
 #[path = "optimization/waiting.rs"]

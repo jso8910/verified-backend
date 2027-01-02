@@ -12,7 +12,7 @@ use std::{
 use harness::{
     CheckedRules, Group, NotProved, Optimization, Options, Run, Settings, groups,
     log::{Contradiction, Event, Limit, Line, MovesSp, Reason, RunnerEvent},
-    tools::{Answer, Attempt, Call, Changed, EntryDetails, Overview, RuleId},
+    tools::{Answer, Attempt, Call, Changed, EntryDetails, Overview, RuleId, RuleWarning},
 };
 use model::TargetModel;
 use proofs::{Allowed, ProofFile, Versions};
@@ -3145,6 +3145,51 @@ fn remove(run: &Run, rule: &RuleId) -> Changed {
     change(run, "a", "remove_rule", json!({ "rule": rule }))
 }
 
+/// Q622: nobody knows whether these two end. They are accepted, and the agent hears it once.
+/// Every later `work_list` says it too.
+#[test]
+fn rewrites_that_nobody_can_follow_get_a_warning() {
+    let run = start_alone(model("toymin"), &folder("unfollowed"));
+    let [one, two] = [("one", 1), ("two", 2)].map(|(name, number)| {
+        format!(
+            "rewrite {name}\n  (sub (xor $a $b) $c)\n  \
+             (sub (xor (xor $a {number}) (xor $b {number})) $c)"
+        )
+    });
+    let both = add(&run, "a", &[&one, &two]);
+    let ids = ["one", "two"].map(|name| id(name, &both));
+    let warned_about: Vec<_> = both.warnings.iter().map(|w| w.rule.clone()).collect();
+    assert_eq!(warned_about, ids);
+    let text = &both.warnings[0].text;
+    assert!(text.starts_with("the tool gave up"), "{text}");
+    let shown = || overview(&run, "a", json!({})).warnings;
+    let all = shown();
+    let [shared] = &all[..] else {
+        panic!("{all:?}");
+    };
+    assert_eq!(shared.rules, ids);
+    assert_eq!(shared.text, format!("for each of these rules: {text}"));
+
+    // Nothing else is hidden by them, and nobody hears it again.
+    let same = "rewrite same\n  (rotl $a #c)\n  (rotl $a #c)";
+    let refused = submit(&run, "a", &[same]);
+    assert!(!refused.is_done, "{refused:?}");
+    assert!(refused.refused[0].contains("leads back to itself"));
+    let other = "rewrite other\n  (rotl $a #c)\n  if c > 31\n  (rotl $a #(c & 31))";
+    for rule in [other, ADD] {
+        let added = add(&run, "a", &[rule]);
+        let is_again = |warning: &RuleWarning| warning.text == *text;
+        assert!(!added.warnings.iter().any(is_again), "{added:?}");
+        assert!(shown().contains(shared));
+    }
+    // A rule with the same name is another one.
+    let select = SUB.replace("select sub", "select two");
+    assert!(replace(&run, "a", &[&ids[1]], &[&select]).is_done);
+    let all = shown();
+    let left: Vec<_> = all.iter().filter(|one| one.text == *text).collect();
+    assert!(left.len() == 1 && left[0].rules == ids[..1], "{all:?}");
+}
+
 /// Q348: agents tried to remove rules with a warning, and the tool refused, because an address
 /// with a large offset needs them.
 #[test]
@@ -3477,6 +3522,7 @@ fn no_agent_sees_a_time_or_a_method() {
                 | Answer::WholeSubmission(_)
                 | Answer::Areas(_)
                 | Answer::Rules(_)
+                | Answer::TimeShares(_)
                 | Answer::Notes(_)
                 | Answer::Note(_)
                 | Answer::AllNotes(_)

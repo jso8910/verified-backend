@@ -33,7 +33,7 @@ use crate::{
     proved::{
         Marked, NotChanged, NotProved, ProvedRule, Rules, View, nameless, preview, prove, set_of,
     },
-    review::{differences, endless, missing, objections, review},
+    review::{differences, endless, follows_rewrites, missing, objections, review},
     shared::{Harness, Shared, Step, current, fitting, fitting_by},
     tools::{
         self, Answer, Attempt, Call, Changed, CheckArguments, EntryDetails, FactList, ForOthers,
@@ -168,8 +168,8 @@ impl<'m> Harness<'m> for Selection {
         })
     }
 
-    fn tools(_: &Entries, _: &str) -> &'static [Tool] {
-        tools::SELECTION
+    fn tools(&self, _: &Entries, _: &str) -> Vec<Tool> {
+        tools::SELECTION.to_vec()
     }
 
     fn answer(
@@ -730,9 +730,19 @@ impl<'m> Run<'m> {
             Ok(all) => all,
             Err(text) => return Ok((None, vec![(Reason::Names, text)])),
         };
-        let (after, reason) = review(&self.cases, &all)?;
+        let (mut after, reason) = review(&self.cases, &all)?;
         let new = set_of(&new).rules;
-        let mut reasons = endless(&self.cases, &set_of(&all), &new, number_of)?;
+        let (mut reasons, undecided) = endless(&self.cases, &set_of(&all), &new, number_of)?;
+        // The list does not look for circles itself, because that can take long.
+        after.warnings.extend(match follows_rewrites(&new) {
+            true => undecided,
+            false => {
+                let known = before.warnings.iter().filter(|warning| {
+                    warning.is_about_cycles() && !removed.contains(&warning.rule)
+                });
+                known.cloned().collect()
+            }
+        });
         reasons.extend(objections(before, (&after, reason), |_| true));
         Ok((Some(after), reasons))
     }
@@ -1596,6 +1606,7 @@ mod tests {
             "it is never used: `b` is used instead"
         )));
         assert!(!is_never_used(&rule("the tool follows 20 rewrites")));
+        assert!(!is_never_used(&rule("the tool gave up before it had")));
     }
 
     /// Without time, no check may start. Otherwise the limit saves nothing.

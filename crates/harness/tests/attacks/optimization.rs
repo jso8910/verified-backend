@@ -5,7 +5,7 @@ use std::{sync::Barrier, time::Instant};
 
 use harness::{
     Settings,
-    tools::{AGENT, Description, ORCHESTRATOR, describe},
+    tools::{AGENT, Description, ORCHESTRATOR, describe, offered},
 };
 
 use super::{base::try_resume_with, *};
@@ -360,7 +360,8 @@ fn an_agent_gets_nothing_of_the_orchestrator() {
         "waits_for_orchestrator"
     );
     let open = run.questions().unwrap();
-    let own = describe(AGENT);
+    // This run does not show the shares of the rules.
+    let own = offered(AGENT, options().shows_shares);
     let attack = |agent: &str| {
         // Those of the other roles, and what the runner does itself.
         for name in [
@@ -1212,6 +1213,7 @@ fn a_hidden_program_is_a_name_like_any_other() {
             "list_rules",
             json!({ "pattern": "(add _ _)", "others": true, "after": "add" }),
         ),
+        ("a", "time_shares", json!({ "after": "add" })),
         (
             "a",
             "find_instructions",
@@ -1258,6 +1260,7 @@ fn a_hidden_program_is_a_name_like_any_other() {
             "list_rules",
             json!({ "pattern": "(add _ _)", "after": "add" }),
         ),
+        ("o", "time_shares", json!({ "after": "add" })),
         ("o", "read_notes", json!({ "agent": "a", "name": "idea" })),
         (
             "o",
@@ -1316,6 +1319,7 @@ fn a_hidden_program_is_a_name_like_any_other() {
         let folder = small_base("attack-hidden");
         let mut options = options();
         options.versions.insert("programs".into(), LIST.into());
+        options.shows_shares = true;
         let run = with_options(model, &folder, options);
         let mut answers = vec![];
         let include = format!("#include \"{path}\"");

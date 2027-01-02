@@ -322,7 +322,7 @@ QEMU does not know Lanai. Clang has a backend for it by Google, which does not u
 
 **The groups stay as they are.** The test `the_groups_stay_as_they_are` fails if a program moves to another group, or if one is added, removed or renamed. New numbers of instructions do no harm. Whoever adds programs on purpose, after a decision of the designer, changes its hash in the same commit.
 
-**The hidden half is chosen** since 31 December 2026, 1:36. The script [hidden-half](../crates/cli/examples/hidden-half/choose.rs) did it once, for all ISAs and runs, and printed nothing. [A command](#the-list-of-the-visible-half) has written the visible names to [a public list](../tests/visible-half.txt). Only [`vb run optimization`](harnesses.md#starting-an-optimization) reads it:
+**The hidden half is chosen** since 31 December 2026, 1:36. The script [hidden-half](../crates/cli/examples/hidden-half/choose.rs) did it once, for all ISAs and runs, and printed nothing. [A command](#the-list-of-the-visible-half) has written the visible names to [a public list](../tests/visible-half.txt). [`vb run optimization`](harnesses.md#starting-an-optimization) and [the measurement of the hidden half](#the-measurement-of-the-hidden-half) read it:
 
 - **Pairs:** integer groups, floating-point groups, and groups that have only programs that wait are sorted by length. Neighbours form pairs. If the longest group of a kind is left over, it forms a pair with that of another kind. The pairs are no secret.
 - **The length of a group** is the geometric mean of its programs that count, from the numbers in the list. The number of a program is the geometric mean over all ISAs and both levels.
@@ -354,6 +354,51 @@ It writes the names of the visible groups to `tests/visible-half.txt`, sorted, o
 - **The pairs are public, so whoever knows the visible half knows the hidden one too.** The list prevents accidents, as the permissions do.
 
 **Nobody runs this command again, also not to see an error.** `cargo test -p cli --test hidden_half` tests it with invented groups. By hand, it runs with `--test-folder FOLDER` instead of `once`, and then it uses only files in this folder.
+
+#### The measurement of the hidden half
+
+**State: built, and never used with the real lists.** It compares the rules of several runs with those of the start. **Nobody starts it before [the designer orders this measurement](decisions.md#test-programs):**
+
+```sh
+scripts/heavy.sh cargo run --package cli --bin vb -- hidden-half rv32im once \
+    start=FOLDER first=FOLDER second=FOLDER
+```
+
+It prints one table, with a row for all, integer and floating-point groups of each run. The numbers are geometric means of new divided by old cycles and bytes, at `-O2` and `-Os`. **How a single hidden program or group does stays hidden,** and so does its name. The code is in [hidden.rs](../crates/cli/src/hidden.rs):
+
+1. **The hidden groups come from the two public lists:** of each pair in `tests/benchmark.txt`, the group that is not in `tests/visible-half.txt`. If the second list does not have exactly one group of each pair, the command stops. It never opens the secret file, and never shows which groups it found.
+2. **What can fail without the results of a hidden program comes first:**
+   - `vb` must be built from committed files, and each rule needs a valid proof, as for `vb generate`.
+   - The files of all programs in `tests/benchmark.txt` must be there. This makes no difference between the halves, so its errors have names.
+   - The hidden programs are prepared. Some of them run on this machine, for the output that they should have. If this fails, the command says only that.
+   - The compiler with each set of rules must compile all library functions and a small program from `tests/c`.
+3. **Then it writes a line to [the public log](hidden-half-measurements.txt):** the time, the commit, the ISA, and the name and the SHA-256 of each set of rules. The end of the output says how to commit this file. **If it already has a line for this ISA, the command refuses,** and names the line. Only after the designer's own message, `once-more` in place of `once` allows another measurement. The file is in `docs`, because a change in `tests` would count as a changed source of `vb`.
+4. **Only now it compiles the hidden programs and runs them in the simulator,** except those that are too short or too long, or that cannot work on the ISA. It does not say whether there are any. The rows of a run are printed as soon as they are known.
+
+- **If a program fails with the rules of a run,** the command says only that, and this run has no means. If this happens with the rules of the start, no run has any.
+- **If the computer stops a program,** for example because Clang needed more than 120 seconds for it, the same set of rules is measured again, at most twice. This does not hold for a library function: if that is stopped here, the run has no means. If it still happens, the command says only this, and the run has no means. A wrong result, or a program that does not end in the simulator, is never repeated.
+- **After an error that is not about a program,** only this run has no means. The error is shown if it comes from building the compiler.
+- **With fewer than three integer or floating-point groups,** only the row for all groups is there. With fewer than three in total, there is no table.
+
+**What could show more, and what prevents it:**
+
+| What | How it is closed, or what remains |
+|---|---|
+| Object files, linked files, programs for this machine, temporary files of Clang | They are in a folder in memory that processes outside of the command do not see. It is never in swap, and it disappears with the last process of the command, also if something kills it. |
+| Core dumps, crash reports of Clang | The limit of core dumps must be 1 byte: with 0, systemd-coredump could log the names. Clang writes no report. **Remains:** if a program crashes that runs on this machine for its expected output, the log of the kernel can have its name. |
+| Errors, and messages of a panic | Fixed texts, as soon as the hidden programs are used. Only errors of building the compiler are shown, which are about the rules and the library. |
+| Counts, and programs that are left out | Not printed. |
+| The results | Only in the memory of the command, without a file. **Remains:** this memory can be in swap, which only root can read. |
+| The list of processes | **Remains:** while the command runs, the arguments of Clang have the names of the source files. Whoever lists the processes of this computer then sees them. |
+| Time | **Remains:** whoever watches the command sees how long all hidden programs together take with each set of rules. |
+| The time when a source file was last read | **Remains,** if the file system stores it. |
+| The printed means | **Remains:** the pairs are public, so somebody could measure all programs himself. |
+
+Nobody is supposed to look there. All of this prevents accidents, not somebody who searches on purpose.
+
+**It needs** `unshare`, `mount`, `setpriv` and `prlimit` of util-linux, and the right to make a user namespace, but not root.
+
+**How to test.** `cargo test -p cli --bin vb hidden` runs the command with invented groups and programs, and scripts in place of LLVM. It compares everything that is printed, and looks for each name and number in all files that are left. Programs fail, give a wrong result and never end, the computer stops some, a build fails, and the command is killed while it measures. By hand, `--test-folder FOLDER` instead of `once` uses the lists and the log in this folder. It refuses a list with a group of the real benchmark. **Nobody tries it with the real lists.**
 
 ### Speed and size
 

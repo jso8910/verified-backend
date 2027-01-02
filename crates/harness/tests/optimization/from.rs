@@ -304,7 +304,13 @@ fn an_earlier_optimization_hears_of_a_contradiction() {
     // whoever starts it hears of it.
     let tell = || {
         let finished = test.folder.join("rules");
-        Optimization::tell_run(model("toymin"), &test.folder, (RUN, "x"), &finished, false)
+        Optimization::tell_run(
+            model("toymin"),
+            &test.folder,
+            (RUN, "x"),
+            &finished,
+            Beginning::Start { from: None },
+        )
     };
     let before = fs::read_to_string(&next).unwrap();
     add_contradictions(
@@ -523,10 +529,10 @@ fn the_run_hears_of_a_contradiction_at_continue() {
     assert_eq!(contradicted(&own), rules);
 }
 
-/// Q605: nobody works on rules that the final files cannot have. Nothing is in the log then, so
-/// nothing is spent.
+/// Q605 and Q619: nobody works on rules that the final files cannot have, neither in the same
+/// optimization nor in one that starts with them. Nothing is in the log then, so nothing is spent.
 #[test]
-fn no_optimization_continues_with_a_rule_that_another_one_contradicts() {
+fn nobody_works_with_a_rule_that_another_optimization_contradicts() {
     let test = Test::new("continue-others");
     let run = test.start();
     measured(&run, "a", DOUBLE, json!([]));
@@ -549,14 +555,27 @@ fn no_optimization_continues_with_a_rule_that_another_one_contradicts() {
     let refused = || {
         let before = fs::read_to_string(&own).unwrap();
         let error = resume().unwrap_err();
-        assert_eq!(fs::read_to_string(&own).unwrap(), before);
         for part in [
             "run/faster does not go on",
             "its final rules are not written",
         ] {
             assert!(error.contains(part), "{error}");
         }
-        error
+        let from = error_after(&test, NAME, "new");
+        // The command asks this first, before it looks for a compiler or for programs.
+        let finished = test.folder.join("rules");
+        let beginning = Beginning::Start { from: Some(NAME) };
+        let told = Optimization::tell_run(
+            model("toymin"),
+            &test.folder,
+            (RUN, "new"),
+            &finished,
+            beginning,
+        );
+        assert_eq!(told.unwrap_err(), from);
+        assert!(!log_of(&test.folder, "new").exists());
+        assert_eq!(fs::read_to_string(&own).unwrap(), before);
+        [error, from]
     };
 
     // Neither the name of the rule nor those of its values count.
@@ -567,23 +586,33 @@ fn no_optimization_continues_with_a_rule_that_another_one_contradicts() {
     for rule in [ADD_SUB, &renamed] {
         fs::write(&other, &right).unwrap();
         add_contradictions(&other, &[rule]);
-        let error = refused();
-        for part in ["two answers", "the optimization next"] {
-            assert!(error.contains(part), "{error}");
+        let errors = refused();
+        for error in &errors {
+            for part in ["two answers", "the optimization next"] {
+                assert!(error.contains(part), "{error}");
+            }
         }
+        let start = "run/new does not start with the rules of run/faster, because there is a \
+                     contradiction about one of them: ";
+        assert!(errors[1].starts_with(start), "{}", errors[1]);
     }
     fs::write(&other, format!("damaged\n{right}")).unwrap();
-    let error = refused();
+    let [error, from] = refused();
     let place = format!("{}: line 1: ", other.display());
-    for part in ["nobody knows whether", &*place, "repair or move this log"] {
-        assert!(error.contains(part), "{error}");
+    for part in ["nobody knows whether", &*place] {
+        assert!(
+            error.contains(part) && from.contains(part),
+            "{error}\n{from}"
+        );
     }
+    assert!(error.contains("repair or move this log"), "{error}");
 
     // It never had the first rule, and it has replaced the second one.
-    for rule in [base::WRONG_ADD, DOUBLE] {
+    for (rule, name) in [(base::WRONG_ADD, "third"), (DOUBLE, "fourth")] {
         fs::write(&other, &right).unwrap();
         add_contradictions(&other, &[rule]);
         resume().unwrap();
+        drop(try_after(&test, NAME, name).unwrap());
     }
     // RUN still has this one (Q475). Last, because the log of RUN has the contradiction then.
     fs::write(&other, &right).unwrap();
