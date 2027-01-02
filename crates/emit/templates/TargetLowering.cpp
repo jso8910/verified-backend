@@ -72,11 +72,18 @@ bool @ID@TargetLowering::isLegalAddressingMode(const DataLayout &DL,
 
 namespace {
 
+/// A P_SELECT, and how deep it is inside others. The first one has depth 1.
+struct NestedSelect {
+  MachineInstr *MI;
+  unsigned Depth;
+};
+
 /// Replaces a P_SELECT by a branch. Its block goes to End if the comparison is true, and
 /// otherwise through the empty block Else. Returns End. Calculating what the branch compares
 /// can need others, which are added to New.
-MachineBasicBlock *expandSelect(MachineInstr &MI,
-                                SmallVectorImpl<MachineInstr *> &New) {
+MachineBasicBlock *expandSelect(NestedSelect Select,
+                                SmallVectorImpl<NestedSelect> &New) {
+  MachineInstr &MI = *Select.MI;
   MachineBasicBlock *MBB = MI.getParent();
   MachineFunction &MF = *MBB->getParent();
   MachineBasicBlock *Else = MF.CreateMachineBasicBlock(MBB->getBasicBlock());
@@ -111,15 +118,25 @@ MachineBasicBlock *expandSelect(MachineInstr &MI,
   for (MachineInstr &Inserted :
        make_range(std::next(MachineBasicBlock::iterator(MI)), MBB->end()))
     if (Inserted.getOpcode() == P_SELECT)
-      New.push_back(&Inserted);
+      New.push_back({&Inserted, Select.Depth + 1});
   MI.eraseFromParent();
   return End;
 }
 
-/// So many for a single one are an error. Each costs less than the one that needs it, because
-/// the cost of that one contains its branch and its copy. So they end by themselves, long
-/// before this. But at a limit, the search takes any way, and so do tests with random rules.
-constexpr unsigned MostSelects = 1000;
+/// So many inside each other are an error, and no endless loop.
+///
+/// The depth stays far below this. A P_SELECT compares only registers and constants. Without a
+/// rewrite, the next one inside it can only compare the same values, with the same condition
+/// or the opposite one, and the search never comes back to an operation that is still open. It
+/// also limits the rewrites inside each other. The number of all P_SELECTs says nothing: a
+/// rewrite can need two others, each of those two more, and so on.
+///
+/// An endless loop reaches this, because the newest one is always expanded first.
+///
+/// Two exceptions, where the depth can grow: after a limit of its steps or its depth, the
+/// search takes the best way so far, or writes the operations one by one. And tests can choose
+/// rules at random.
+constexpr unsigned MostNestedSelects = 1000;
 
 } // namespace
 
@@ -127,13 +144,14 @@ MachineBasicBlock *@ID@TargetLowering::EmitInstrWithCustomInserter(
     MachineInstr &MI, MachineBasicBlock *MBB) const {
   assert(MI.getOpcode() == P_SELECT && "no other instruction asks for this");
   StringRef Function = MBB->getParent()->getName();
-  SmallVector<MachineInstr *, 4> New;
-  MachineBasicBlock *End = expandSelect(MI, New);
+  SmallVector<NestedSelect, 4> New;
+  MachineBasicBlock *End = expandSelect({&MI, 1}, New);
   // LLVM goes on in End, so it does not see the new ones before it.
-  for (unsigned Count = 1; !New.empty(); ++Count) {
-    if (Count == MostSelects)
+  while (!New.empty()) {
+    NestedSelect Next = New.pop_back_val();
+    if (Next.Depth > MostNestedSelects)
       internalError("selecting a value by a branch does not end", Function);
-    expandSelect(*New.pop_back_val(), New);
+    expandSelect(Next, New);
   }
   return End;
 }

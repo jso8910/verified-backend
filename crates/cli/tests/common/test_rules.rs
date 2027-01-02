@@ -128,8 +128,9 @@ select test_slow_sign
 ";
 
 /// Right, and much slower than comparing with the constant, so it wins only if a test prefers it.
-/// This compiler has no rule for the value of the comparison, which then needs a branch of its
-/// own. That one can need the rule again, until the constant is odd.
+/// This compiler has no rule for the values of the comparisons, which then need branches of their
+/// own. Each can need the rule again, until the constant is 200. So `200 + n` needs `2^(n + 1) - 1`
+/// branches, but only `n + 1` inside each other.
 pub const THROUGH_BRANCHES: &str = "test_branch_through_branches";
 
 /// Writes a small constant to the register of the first argument. So it fits only where the
@@ -676,8 +677,8 @@ pub fn all_rules(model: &TargetModel) -> (RuleSet, Vec<Query>) {
          ADD rd=$s -> $u rs=$z\n  SW rs=$v imm=0 rb=$u\n\
          select {TO_ARGUMENT}\n  (value #c) -> r0\n  MOVI rd=r0 imm=c\n\
          rewrite {THROUGH_BRANCHES}\n  (branch (ltu $a #c) @l)\n  \
-         if c > 0 && c <= 64 && (c >> 1) * 2 == c\n  \
-         (branch (ne (ltu (shru $a 1) #(c >> 1)) 0) @l)\n\
+         if c > 200 && c <= 210\n  \
+         (branch (ne (or (ltu $a #(c - 1)) (ltu (add $a -1) #(c - 1))) 0) @l)\n\
          rewrite test_rewritten_constant\n  (value #c)\n  if c == {REWRITTEN}\n  (value 7)\n"
     );
     set.rules.extend(

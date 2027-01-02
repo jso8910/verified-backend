@@ -662,12 +662,13 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
     }
 }
 
-/// The branch that selects a value can compare another value that is selected by a branch, and
-/// so on. LLVM does not look for the later ones itself, and would print `P_SELECT`.
+/// The branch that selects a value can compare other values that are selected by branches, and so
+/// on. LLVM does not look for the later ones itself, and would print `P_SELECT`. There are more
+/// than 1,000, and only how many are inside each other has this limit.
 fn check_branches_for_branches(model: &TargetModel, tools: &Tools) {
     let ir = "define i32 @choose(i32 %a, i32 %b) {
-  %c = icmp ult i32 %a, 40
-  %d = icmp ult i32 %b, 24
+  %c = icmp ult i32 %a, 210
+  %d = icmp ult i32 %b, 203
   %r = select i1 %c, i32 %a, i32 %b
   %s = select i1 %d, i32 %b, i32 %r
   ret i32 %s
@@ -683,20 +684,21 @@ fn check_branches_for_branches(model: &TargetModel, tools: &Tools) {
         let arguments = [level, "-verify-machineinstrs", &prefer];
         let program = run::compile(tools, &name, ir, &arguments, &[]);
         let mut caller = program.caller();
-        for a in [0, 1, 38, 39, 40, 41, 80, 0x8000_0000, 0xffff_ffff] {
-            for b in [0, 22, 23, 24, 25, 0x8000_0000] {
-                let expected = if b >= 24 && a < 40 { a } else { b };
+        for a in [0, 1, 199, 200, 209, 210, 211, 0x8000_0000, 0xffff_ffff] {
+            for b in [0, 200, 202, 203, 204, 0x8000_0000] {
+                let expected = if b >= 203 && a < 210 { a } else { b };
                 let found = run::call(&program, &mut caller, "choose", &[a, b]);
                 assert_eq!(found[0], expected, "{level}: {a:#x}, {b:#x}");
             }
         }
 
-        // Otherwise, this could pass without the later branches. Each joins two values: for 40,
-        // 20, 10 and 5, and for 24, 12, 6 and 3.
+        // Otherwise, this could pass without the later branches. Each joins two values.
+        let branches = |constant: u32| (1 << (constant - 200 + 1)) - 1;
         let stop = "-stop-after=finalize-isel";
         let run = tools.llc(&[level, stop, &prefer, "-o", "-"], &tools.path(&name));
         assert!(run.success, "{}", run.errors);
-        assert_eq!(run.output.matches(" = PHI ").count(), 8, "{}", run.output);
+        let found = run.output.matches(" = PHI ").count();
+        assert_eq!(found, branches(210) + branches(203), "{level}");
     }
 }
 
