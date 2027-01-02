@@ -1287,21 +1287,28 @@ fn a_rule_hides_another_one_only_where_it_can_be_used() {
         assert!(!hides([again, once]));
         assert!(hides([again, again]) && hides([once, once]));
 
-        // All inputs count, and not only the first one. Each rule reads one of them, or both, after
-        // it has written `r3`.
+        // All inputs count, and not only the first one. What is read after the `SETLR` cannot be in
+        // `r3`.
         let hides = |rules| hides_the_second(model, &set(model, "(store32 $a $b)", rules));
+        let store = "SW rs=$b imm=0 rb=$a\n";
+        let neither = format!("CMP rs=$a rb=$b\n{store}SETLR rs=$a");
         let [a, b, both] = [
             "SETLR rs=$b\nCMP rs=$a rb=$a",
             "SETLR rs=$a\nCMP rs=$b rb=$b",
             "SETLR rs=$a\nCMP rs=$a rb=$b",
         ]
-        .map(|last| format!("SW rs=$b imm=0 rb=$a\n{last}"));
-        for rule in [&a, &b, &both] {
-            assert!(hides([rule, rule]), "{rule}");
+        .map(|last| format!("{store}{last}"));
+        for rule in [&a, &b, &both, &neither] {
+            assert!(hides([&neither, rule]), "{rule}");
         }
-        assert!(!hides([&both, &a]), "only the second input is not in `r3`");
-        assert!(!hides([&both, &b]), "only the first input is not in `r3`");
-        assert!(hides([&a, &both]) && hides([&b, &both]));
+        assert!(hides([&both, &both]));
+        for rule in [&a, &b] {
+            assert!(
+                !hides([&both, rule]),
+                "its other input can be in `r3`: {rule}"
+            );
+            assert!(!hides([rule, &neither]), "one of its inputs cannot: {rule}");
+        }
     });
 }
 
