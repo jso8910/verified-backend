@@ -2239,6 +2239,7 @@ After each run on a real ISA, the visible benchmark programs are compiled in fou
 - **These comparisons need no further permission,** also with the rules that exist already, because no LLM runs. They wait for the work that the first real run needs.
 - **No agent of a run sees these numbers,** also not in prompts or in answers of tools. They are for the analysis afterwards.
 - **The final comparison also shows `-O1` and `-O3`** (1 January 2027, passed on by vb-advisor), on all four real ISAs. Not built yet. Agents and the measurements of submissions stay with `-O2` and `-Os`.
+- **After the six runs that compare three models, RV32IM is compared with Clang again** (1 January 2027, passed on by vb-advisor), without an LLM run and only with the visible half: the start rules and the best final rules with the compiler on main at that time. Clang with GlobalISel is a second reference, because our backends use GlobalISel too. These numbers do not fit those of the runs exactly, which used `6b259f66`. Not done yet.
 - As for all numbers of the benchmark, those who develop the tool look at means ([which programs they may measure](#test-programs)).
 - [The comparison with GCC on the unseen ISA](#compared-with-gcc) stays as decided.
 - Small details (chosen by Claude, 31 December 2026, in the daily list of 1 January 2027): `vb compare-compilers` has no option `--clang`. If our own compiler reaches the limit of time, the comparison stops. `mc` tests programs without a frame pointer only at `-O2` and `-Os`.
