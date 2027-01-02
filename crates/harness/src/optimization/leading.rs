@@ -111,7 +111,7 @@ pub(super) struct Lead {
 struct EndRefused {
     line: u64,
     agent: String,
-    /// The agent has made another call since then.
+    /// The agent has made another call since then, or ended its turn by itself.
     has_arrived: bool,
 }
 
@@ -137,7 +137,7 @@ impl Lead {
         self.rounds + usize::from(self.started() > 0)
     }
 
-    /// The agent makes another call, so it has the answers before it.
+    /// The agent makes another call or ends its turn, so it has the answers before that.
     pub(super) fn arrived(&mut self, agent: &str) {
         if let Some(refused) = self.end_refused.as_mut()
             && refused.agent == agent
@@ -146,7 +146,7 @@ impl Lead {
         }
     }
 
-    /// Whether this agent was refused the end of the run, and has made no call since then.
+    /// Whether this agent was refused the end of the run, and perhaps has not read it.
     pub(super) fn is_refusal_unheard(&self, agent: &str) -> bool {
         let refused = self.end_refused.as_ref();
         refused.is_some_and(|refused| refused.agent == agent && !refused.has_arrived)
@@ -688,7 +688,11 @@ impl Work<'_> {
                     has_arrived: false,
                 });
             }
-            Happened::ProcessStopped { agent } | Happened::TookOver { old: agent, .. } => {
+            Happened::ProcessStopped {
+                agent,
+                by_itself: true,
+            } => lead.arrived(agent),
+            Happened::ProcessStopped { agent, .. } | Happened::TookOver { old: agent, .. } => {
                 lead.stopped(agent);
             }
             Happened::RunEnded { note } => lead.ended = Some(note.clone()),

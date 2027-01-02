@@ -299,7 +299,7 @@ The submission makes the programs slower. These are the rules whose share of the
 
 ### changed shares, none
 
-The submission makes the programs slower, but no rule's share of the benchmark's cycles at -O2 changed by 0.1 percentage points or more
+The submission makes the programs slower, but no rule's share of the benchmark's cycles at -O2 changed by 0.1 percentage points or more. Rules of the kinds `rewrite` and `combine` write no instruction, so this does not show what they do
 
 ### changed share
 

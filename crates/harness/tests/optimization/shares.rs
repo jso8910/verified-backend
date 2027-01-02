@@ -695,7 +695,9 @@ fn the_answer_says_that_no_share_changed() {
     assert_eq!(changed_shares(&run, 1).unwrap(), [""; 0]);
     let note = &show(&run, "a", 1)["measured"]["changed_shares"];
     let expected = "The submission makes the programs slower, but no rule's share of the \
-                    benchmark's cycles at -O2 changed by 0.1 percentage points or more";
+                    benchmark's cycles at -O2 changed by 0.1 percentage points or more. Rules of \
+                    the kinds `rewrite` and `combine` write no instruction, so this does not \
+                    show what they do";
     assert_eq!(note, &json!({ "note": expected }));
     assert_eq!(test.failures(), [""; 0]);
 }

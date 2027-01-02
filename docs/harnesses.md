@@ -868,7 +868,7 @@ The comparison uses the answers about the stack pointer: if the result of the ol
 | `tried_without` | The tool has tried the rules of the start [without those of one operation](#removing-rules-of-the-start): its entries and rules, which other entries get open, and the numbers, or why it did not measure. If it removes them, `changed` names this line. |
 | `start_rules_tried` | Nothing gets better any more without the rules of an operation, so agents can begin. |
 | `areas_set`, `began`, `took_over`, `round_ended` | The caller or the orchestrator does this. `round_ended` says which of the two. |
-| `process_stopped` | The process of an agent has stopped. The answers to its calls before this line count as not arrived. |
+| `process_stopped` | The process of an agent has stopped. The answers to its calls before this line count as not arrived. `by_itself` says that the agent had nothing more to do. Then it has read [the refusal of `end_run`](#leading-an-optimization). |
 | `note_written` | An agent wrote a note. The line of the call has the text. |
 | `submitted` | A submission got its number. With the copy of the note and the old rules. |
 | `moved` | A submission has another state: `asking`, `waiting` with the costs, and with `held` if something else is in the way, `checked`, `proving`, `proved` or `refused`. `checked` also says why the areas let each edit through. With [the proofs](#times-and-methods-are-only-in-the-log). |
@@ -942,7 +942,7 @@ The orchestrator has:
 - `change_areas` changes lists, and `decide` answers a question with one of two choices. No agent gets the reason.
 - `end_round` and `end_run` are only possible when no agent works. `end_run` takes the last note for the final report.
   - **The tool refuses an early `end_run` once** ([Q647](decisions.md#harnesses-for-the-llm)), if another round is possible and more than half of the budget without the reserve is left. The answer names the areas of all rounds that ended at their token limit, the newest first, each with its agent and the names of its notes, but not their texts. It says how to read a note, because it can have ideas that nobody has tried yet. If the orchestrator calls `end_run` again, the run ends, also in a later round or by another orchestrator. The log has each refusal (`end_refused`).
-  - If the process of the orchestrator stops before its next call, perhaps nobody has read the refusal, so it comes again. Each restart with `--continue` stops this process.
+  - If the orchestrator's process is killed or breaks off before its next call, perhaps nobody has read the refusal, so it comes again. The same holds after a restart with `--continue`. If the orchestrator ended its turn by itself, it has read the refusal.
   - An end because of time, budget, Ctrl-C or an error does not use `end_run`, so nothing refuses it.
 
 It also has `find_instructions` and `report_problem`, as the agents (Q405). It has no tool that submits or accepts a rule. The agent of the final report has `overview`, `list_rules`, `read_notes` and `write_report`.
@@ -1078,11 +1078,11 @@ With a generated compiler, `scripts/e2e.sh ISA mc` has three tests:
 **If a submission makes the programs slower,** its result shows the ten rules whose share changed most ([Q646](decisions.md#harnesses-for-the-llm)), in the field `changed_shares`:
 
 - **Slower** means what [`accept`](#accepting-a-submission) means: the geometric mean of the cycles at `-O2` over all groups is above 1, calculated exactly, and no program failed and no library function is missing or at its limit. A required entry without a rule does not matter.
-- Each line has a rule with its share before and with the submission. The largest change comes first, then the name decides. A rule that only one side has gets 0% on the other. If the submission replaces a rule by another one of the same name, it is one line that says so. Rules whose two shown shares are the same are left out. If no rule is left, the answer says that no share changed by 0.1 percentage points or more.
+- Each line has a rule with its share before and with the submission. The largest change comes first, then the name decides. A rule that only one side has gets 0% on the other. If the submission replaces a rule by another one of the same name, it is one line that says so. Rules whose two shown shares are the same are left out. If no rule is left, the answer says that no share changed by 0.1 percentage points or more, and that `rewrite` and `combine` rules have no share.
 - The tool measures the shares of both sides right after the normal measurement (`Optimization::changed_shares`), and the agent gets everything together (Q658). Programs of the accepted rules that are measured already do not run again. Those of the submission are not kept. If the shares are being measured in the background too, one waits for the other.
 - If this fails, the agent gets the normal result at once, without the table. Only the log says why, and nobody tries it again.
 - Ctrl-C does not stop these measurements, as the normal one, so the result is complete. A second Ctrl-C ends the program at once.
-- The table is in the log with the result, so it is the same after a restart.
+- The table is in the log with the result, so it is the same after a restart. Nothing is in the log before these measurements end. So if the program is killed in them, the whole submission is measured again.
 - The answer has no code. The table names no program, but other parts of the same answer do, as always.
 
 **What is trusted.** Nothing is decided with these numbers, and no proof depends on them. What is said [above](#where-the-time-goes) about wrong marks holds here too.

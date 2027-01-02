@@ -530,8 +530,9 @@ impl Work for Team<'_, '_, '_> {
         })
     }
 
-    fn process_stopped(&self, agent: &str) -> Result<(), Stop> {
-        self.run.process_stopped(agent).map_err(Stop::Run)
+    fn process_stopped(&self, agent: &str, by_itself: bool) -> Result<(), Stop> {
+        let logged = self.run.process_stopped(agent, by_itself);
+        logged.map_err(Stop::Run)
     }
 }
 

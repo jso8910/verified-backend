@@ -330,6 +330,17 @@ fn the_refusal_comes_once_if_it_was_heard() {
     try_end_run(&run, "q").unwrap();
     assert_eq!(refused_count(&folder), 2);
 
+    // Killed before the next call.
+    let (run, folder) = begin("refused-killed");
+    refused(&run, "o");
+    run.process_stopped("o", false).unwrap();
+    refused(&run, "o");
+    // It reads the refusal and ends its turn without a call. This survives a restart.
+    run.process_stopped("o", true).unwrap();
+    let run = again(run, &folder);
+    try_end_run(&run, "o").unwrap();
+    assert_eq!(refused_count(&folder), 2);
+
     // In the next round, after other work. A restart of an agent does not matter.
     let (run, folder) = begin("refused-round");
     let more = Leading {
@@ -341,7 +352,7 @@ fn the_refusal_comes_once_if_it_was_heard() {
     call(&run, "o", "end_round", json!({})).unwrap();
     call(&run, "o", "start_agent", wanted("more", &["(xor _ _)"])).unwrap();
     place(&run, 2, "more", "c");
-    run.process_stopped("c").unwrap();
+    run.process_stopped("c", false).unwrap();
     end(&run, 2);
     try_end_run(&run, "o").unwrap();
     assert_eq!(refused_count(&folder), 1);
@@ -409,7 +420,7 @@ fn waiting_always_ends() {
         ("stopped", |run| run.stop_waiting(), "the run stops"),
         (
             "process",
-            |run| run.process_stopped("o").unwrap(),
+            |run| run.process_stopped("o", false).unwrap(),
             "the run stops",
         ),
         (
@@ -500,7 +511,7 @@ fn no_news_are_lost() {
     run.lead_with(LEADING);
     assert_eq!(wait(&run)["news"], first["news"]);
     // Its process stopped, and perhaps the answer has not arrived.
-    run.process_stopped("o").unwrap();
+    run.process_stopped("o", false).unwrap();
     assert_eq!(wait(&run)["news"], first["news"]);
     run.take_over("o", "p").unwrap();
     let again = call(&run, "p", "wait_for_news", json!({})).unwrap();

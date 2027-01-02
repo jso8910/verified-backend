@@ -2000,7 +2000,7 @@ impl<'m> Optimization<'m> {
         };
         unsure
             .iter()
-            .try_for_each(|agent| self.process_stopped(agent))?;
+            .try_for_each(|agent| self.process_stopped(agent, false))?;
         // It may have read a question without an answer to it.
         self.state()?.own.ask_again();
         Ok(self)
@@ -2120,11 +2120,12 @@ impl<'m> Optimization<'m> {
 
     /// The process of this agent has stopped, and perhaps another one continues. That one gets
     /// all news again whose arrival is not sure, and no call of the old one takes them.
-    pub fn process_stopped(&self, agent: &str) -> Result<(), String> {
+    /// `by_itself`: the agent had nothing more to do, and nobody stopped it.
+    pub fn process_stopped(&self, agent: &str, by_itself: bool) -> Result<(), String> {
         let mut state = self.state()?;
         if state.own.agents.contains_key(agent) {
             let agent = agent.into();
-            self.log(&mut state, Happened::ProcessStopped { agent })?;
+            self.log(&mut state, Happened::ProcessStopped { agent, by_itself })?;
             state.bell.ring();
         }
         Ok(())
@@ -4943,7 +4944,7 @@ impl<'m> Work<'m> {
                 }
             }
             Happened::TookOver { old, new } => self.take_over(model, line, old, new),
-            Happened::ProcessStopped { agent } => {
+            Happened::ProcessStopped { agent, .. } => {
                 if let Some(agent) = self.agents.get_mut(agent) {
                     agent.given = (0, 0);
                     agent.answered.clear();
@@ -7107,7 +7108,7 @@ mod tests {
         let refused = "select bad\n  (add $a $b)\n  SUB rd=$dst ra=$a rb=$b";
         for (rules, start) in [(refused, "submission 3 is"), (LONG, "submission 4 waits")] {
             submit_as_first(&run, rules, json!([]));
-            run.process_stopped("a").unwrap();
+            run.process_stopped("a", false).unwrap();
             let news = run.news("a", Duration::ZERO).unwrap();
             let [News::Text(news)] = &news[..] else {
                 panic!("{news:?}");

@@ -311,10 +311,10 @@ impl<'m> Measurer<'m> {
     }
 
     /// The shares of the rules of this side, or None if `is_stopped` said so before the end.
-    /// After a stop, the next call with the same accepted rules and the same build of LLVM goes on with
-    /// the programs that are missing. They are only in memory. What waits for the end of this
-    /// waits at most for the files and programs that are being compiled or run when `is_stopped`
-    /// changes.
+    /// After a stop, the next call with the same accepted rules and the same build of LLVM goes
+    /// on with the programs that are missing. They are only in memory. What waits for the end of
+    /// this waits at most for the files and programs that are being compiled or run when
+    /// `is_stopped` changes.
     pub fn shares(
         &self,
         trials: &Trials,

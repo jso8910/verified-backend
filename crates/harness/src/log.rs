@@ -363,6 +363,9 @@ pub enum OptimizationEvent {
     /// nowhere, so they tell the agent nothing.
     ProcessStopped {
         agent: String,
+        /// The agent had nothing more to do, so it has read the refusal to end the run.
+        #[serde(default)]
+        by_itself: bool,
     },
     RoundEnded {
         by: RoundEndedBy,
