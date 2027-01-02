@@ -59,7 +59,7 @@ const ADD: Operation = Operation::Binary(Binary::Add);
 pub const MAX_REWRITES: usize = 20;
 
 /// So many steps are allowed to find out whether one rule is ever used. This is only a
-/// warning, and our rules need at most 734 (31 December 2026).
+/// warning, and our rules need at most 1,001 (1 January 2027).
 const MAX_STEPS_FOR_WARNING: usize = 2_000;
 
 /// So many steps are allowed to find out whether a rewrite leads back to itself (Q622). Our
@@ -210,9 +210,6 @@ struct State {
     /// The instructions so far, if [`Mode::counts_values`].
     inserted: Vec<Inserted>,
     searched: Searched,
-    /// The best way so far that uses the last resort of another operation, see
-    /// [`Selector::apply`]. The caller of that still compares it with what comes next.
-    circle: Option<Rc<State>>,
 }
 
 /// What `RuleSelector::select` returns in each case.
@@ -223,6 +220,14 @@ struct Outcome {
 }
 
 impl Outcome {
+    /// There is no way.
+    fn none(state: State) -> Self {
+        Self {
+            done: vec![],
+            failed: vec![state],
+        }
+    }
+
     fn extend(&mut self, other: Self) {
         self.done.extend(other.done);
         self.failed.extend(other.failed);
@@ -336,7 +341,8 @@ pub struct Answer {
     pub undecided: Vec<Undecided>,
     /// Why the search has no answer at all, if it gave up. Then the rest is empty.
     pub gave_up: Option<String>,
-    /// Whether it needs a branch around a copy.
+    /// Whether it needs a branch around a copy, because rules alone cannot write it. If they can,
+    /// a branch can still be the cheapest way (Q653).
     pub uses_branch: bool,
     /// Whether it cannot have such a branch, because registers are allocated already. If
     /// `failed` has something, this can be the reason.
@@ -845,6 +851,19 @@ impl<'a> Compiler<'a> {
                 }
             }
         }
+        // A branch can also be cheaper than the rules. Only the constants that need one count.
+        let with_branch = outcome.done.iter();
+        let with_branch = with_branch.filter(|state| state.searched.uses_branch);
+        let with_branch: Vec<_> = with_branch.map(|state| state.path.clone()).collect();
+        let mut without = self.selector(is_used, &tree, &[], free);
+        without.search.avoids_branch = true;
+        without.search.takes_any = true;
+        for path in with_branch {
+            match without.run(&tree, result, path) {
+                Ok(ways) => selector.answer.uses_branch |= !ways.failed.is_empty(),
+                error => return without.answer(&tree, error),
+            }
+        }
         selector.answer(&tree, Ok(outcome))
     }
 
@@ -950,7 +969,6 @@ impl<'a> Compiler<'a> {
                     true => Program::default(),
                     false => Program::new(tree, shared),
                 },
-                tree.has_unknown(),
                 match free {
                     Free::New { .. } => vec![],
                     Free::Only(registers, _) => registers.clone(),
@@ -1424,7 +1442,6 @@ impl Selector<'_> {
             _ => None,
         };
         for state in &outcome.done {
-            answer.uses_branch |= state.searched.uses_branch;
             if self.mode.counts_values {
                 let values = frame_values::count(&state.inserted, stored);
                 let most = answer.most.as_ref();
@@ -1434,6 +1451,7 @@ impl Selector<'_> {
             }
         }
         for state in outcome.failed {
+            answer.lacks_late_branch |= state.searched.needs_late_branch();
             let example = state.path.example().clone();
             match &self.limited {
                 Some(chain) if state.searched.is_limited() => answer.undecided.push(Undecided {
@@ -1533,34 +1551,13 @@ impl Selector<'_> {
     }
 
     /// `RuleSelector::branch`, which needs no jump after it here.
-    fn branch(&mut self, tree: &Rc<Tree>, mut state: State) -> Result<Outcome, String> {
-        // That of the `select` that needs this branch, if there is one.
-        let outer = state.circle.take();
+    fn branch(&mut self, tree: &Rc<Tree>, state: State) -> Result<Outcome, String> {
         let opposite = Rc::new(reversed(tree));
-        let mut outcome = self.apply(tree, None, state)?;
-        self.retry(&mut outcome, |this, state| {
+        let mut outcome = self.apply(tree, None, state.clone())?;
+        self.or_else(&state, &mut outcome, |this, state| {
             this.apply(&opposite, None, state)
         })?;
-        self.compare_circles(&mut outcome);
-        for state in outcome.done.iter_mut().chain(&mut outcome.failed) {
-            state.circle = outer.clone();
-        }
         Ok(outcome)
-    }
-
-    /// Continues each case with another attempt.
-    fn retry(
-        &mut self,
-        outcome: &mut Outcome,
-        mut attempt: impl FnMut(&mut Self, State) -> Result<Outcome, String>,
-    ) -> Result<(), String> {
-        for state in std::mem::take(&mut outcome.failed) {
-            match state.searched.is_final {
-                true => outcome.failed.push(state),
-                false => outcome.extend(attempt(self, state)?),
-            }
-        }
-        Ok(())
     }
 
     /// Two steps that must both work.
@@ -1600,73 +1597,54 @@ impl Selector<'_> {
         self.cheapest(tree, result, state)
     }
 
-    /// What `select` does if no rule applies.
+    /// Compares the last resorts of an operation with the best ways of the rules, in the same
+    /// order as the compiler. `before` is the state before the operation.
     fn fall_back(
         &mut self,
         root: &Rc<Tree>,
         result: Option<Register>,
+        before: &State,
         outcome: &mut Outcome,
     ) -> Result<(), String> {
         let Tree::Operation(operation, operands) = &**root else {
             unreachable!("the root is an operation");
         };
-        if *operation == Operation::Copy {
-            let sum = vec![operands[0].clone(), Tree::small(0)];
-            let sum = Rc::new(Tree::Operation(ADD, sum));
-            self.mode.is_copying = true;
-            self.retry(outcome, |this, state| this.apply(&sum, result, state))?;
-            self.mode.is_copying = false;
-        }
+        let is_physical = matches!(result, Some(Register::Physical(_)));
         match operation {
-            Operation::Compare(_) => self.retry(outcome, |this, state| {
-                let mut start = state.clone();
-                let Some(register) = this.new_register(&mut start) else {
-                    return Ok(Outcome {
-                        done: vec![],
-                        failed: vec![state],
-                    });
-                };
-                start.circle = None;
-                let first = this.apply(&opposite(root), Some(register), start)?;
-                let value = Rc::new(Tree::Value(register));
-                let xor = Operation::Binary(Binary::Xor);
-                let negated = Rc::new(Tree::Operation(xor, vec![value, Tree::small(1)]));
-                let mut outcome = Outcome::default();
-                for mut none in first.failed {
-                    let way = std::mem::replace(&mut none.circle, state.circle.clone());
-                    let Some(way) = way else {
-                        outcome.failed.push(none);
-                        continue;
-                    };
-                    let way = State {
-                        path: none.path.clone(),
-                        ..(*way).clone()
-                    };
-                    let ways = this.select(&negated, result, way)?;
-                    for way in ways.done {
-                        let mut none = none.clone();
-                        none.path = way.path.clone();
-                        none.circle = Some(this.search.best_circle(none.circle, way));
-                        outcome.failed.push(none);
-                    }
-                    for failed in ways.failed {
-                        let mut none = none.clone();
-                        none.path = failed.path;
-                        none.searched.leave_out_too(&failed.searched);
-                        outcome.failed.push(none);
-                    }
+            Operation::Copy => {
+                let sum = vec![operands[0].clone(), Tree::small(0)];
+                let sum = Rc::new(Tree::Operation(ADD, sum));
+                self.mode.is_copying = true;
+                self.or_else(before, outcome, |this, state| {
+                    this.apply(&sum, result, state)
+                })?;
+                self.mode.is_copying = false;
+                // The value can be in any register already, so another copy changes
+                // nothing. The compiler would try this forever.
+                if matches!(*operands[0], Tree::Value(Register::Virtual(_))) {
+                    return Ok(());
                 }
+            }
+            Operation::Compare(_) => {
                 let choice = vec![root.clone(), Tree::small(1), Tree::small(0)];
                 let choice = Rc::new(Tree::Operation(Operation::Select, choice));
-                this.retry(&mut outcome, |this, state| {
-                    this.select(&choice, result, state)
-                })?;
-                for mut way in first.done {
-                    way.circle = state.circle.clone();
-                    outcome.extend(this.select(&negated, result, way)?);
-                }
-                Ok(outcome)
-            }),
+                return self.or_else(before, outcome, |this, state| {
+                    let mut start = state.clone();
+                    let Some(register) = this.new_register(&mut start) else {
+                        return Ok(Outcome::none(state));
+                    };
+                    let value = Rc::new(Tree::Value(register));
+                    let xor = Operation::Binary(Binary::Xor);
+                    let negated = Rc::new(Tree::Operation(xor, vec![value, Tree::small(1)]));
+                    let first = this.apply(&opposite(root), Some(register), start.clone())?;
+                    let mut ways =
+                        this.then(first, |this, state| this.select(&negated, result, state))?;
+                    this.or_else(&start, &mut ways, |this, state| {
+                        this.select(&choice, result, state)
+                    })?;
+                    Ok(ways)
+                });
+            }
             Operation::Select => {
                 let other = vec![
                     opposite(&operands[0]),
@@ -1674,41 +1652,40 @@ impl Selector<'_> {
                     operands[1].clone(),
                 ];
                 let other = Rc::new(Tree::Operation(Operation::Select, other));
-                self.retry(outcome, |this, state| this.apply(&other, result, state))?;
-                self.retry(outcome, |this, state| {
-                    this.select_by_branch(operands, state)
-                })
+                self.or_else(before, outcome, |this, state| {
+                    this.apply(&other, result, state)
+                })?;
+                // LLVM joins both values in a new register. It cannot do so in a certain one.
+                if !is_physical {
+                    return self.or_else(before, outcome, |this, state| {
+                        this.select_by_branch(operands, state)
+                    });
+                }
             }
-            // The value can be in any register already, so another copy changes
-            // nothing. The compiler would try this forever.
-            Operation::Copy if matches!(*operands[0], Tree::Value(Register::Virtual(_))) => Ok(()),
-            // Perhaps only a copy can write the result's register.
-            _ if matches!(result, Some(Register::Physical(_))) => {
-                self.retry(outcome, |this, mut state| {
-                    let Some(register) = this.new_register(&mut state) else {
-                        return Ok(Outcome {
-                            done: vec![],
-                            failed: vec![state],
-                        });
-                    };
-                    let first = this.select(root, Some(register), state)?;
-                    let value = Rc::new(Tree::Value(register));
-                    this.then(first, |this, state| this.select(&value, result, state))
-                })
-            }
-            _ => Ok(()),
+            _ => {}
         }
+        if !is_physical {
+            return Ok(());
+        }
+        // Perhaps only a copy can write the result's register.
+        self.or_else(before, outcome, |this, mut state| {
+            let Some(register) = this.new_register(&mut state) else {
+                return Ok(Outcome::none(state));
+            };
+            let first = this.select(root, Some(register), state)?;
+            let value = Rc::new(Tree::Value(register));
+            this.then(first, |this, state| this.select(&value, result, state))
+        })
     }
 
     /// The values that the branch needs. The branch itself is another entry of
     /// the list. After register allocation, this is no way.
     fn select_by_branch(&mut self, operands: &[Rc<Tree>], state: State) -> Result<Outcome, String> {
         if self.mode.is_allocated {
-            self.answer.lacks_late_branch = true;
-            return Ok(Outcome {
-                done: vec![],
-                failed: vec![state],
-            });
+            return Ok(self.without_late_branch(state));
+        }
+        if self.search.avoids_branch {
+            return Ok(Outcome::none(state));
         }
         let Tree::Operation(_, compared) = &*operands[0] else {
             unreachable!("the condition is a comparison");
@@ -1727,10 +1704,7 @@ impl Selector<'_> {
             }
             outcome = self.then(outcome, |this, mut state| {
                 let Some(register) = this.new_register(&mut state) else {
-                    return Ok(Outcome {
-                        done: vec![],
-                        failed: vec![state],
-                    });
+                    return Ok(Outcome::none(state));
                 };
                 this.select(value, Some(register), state)
             })?;

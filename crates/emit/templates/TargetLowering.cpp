@@ -70,11 +70,21 @@ bool @ID@TargetLowering::isLegalAddressingMode(const DataLayout &DL,
   return true;
 }
 
-MachineBasicBlock *@ID@TargetLowering::EmitInstrWithCustomInserter(
-    MachineInstr &MI, MachineBasicBlock *MBB) const {
-  assert(MI.getOpcode() == P_SELECT && "no other instruction asks for this");
-  // MBB branches to End if the comparison is true. Otherwise it goes there
-  // through the empty block Else.
+namespace {
+
+/// A P_SELECT, and how deep it is inside others. The first one has depth 1.
+struct NestedSelect {
+  MachineInstr *MI;
+  unsigned Depth;
+};
+
+/// Replaces a P_SELECT by a branch. Its block goes to End if the comparison is true, and
+/// otherwise through the empty block Else. Returns End. Calculating what the branch compares
+/// can need others, which are added to New.
+MachineBasicBlock *expandSelect(NestedSelect Select,
+                                SmallVectorImpl<NestedSelect> &New) {
+  MachineInstr &MI = *Select.MI;
+  MachineBasicBlock *MBB = MI.getParent();
   MachineFunction &MF = *MBB->getParent();
   MachineBasicBlock *Else = MF.CreateMachineBasicBlock(MBB->getBasicBlock());
   MachineBasicBlock *End = MF.CreateMachineBasicBlock(MBB->getBasicBlock());
@@ -105,6 +115,45 @@ MachineBasicBlock *@ID@TargetLowering::EmitInstrWithCustomInserter(
       .addMBB(MBB)
       .addReg(MI.getOperand(3).getReg())
       .addMBB(Else);
+  for (MachineInstr &Inserted :
+       make_range(std::next(MachineBasicBlock::iterator(MI)), MBB->end()))
+    if (Inserted.getOpcode() == P_SELECT)
+      New.push_back({&Inserted, Select.Depth + 1});
   MI.eraseFromParent();
+  return End;
+}
+
+/// So many inside each other are an error, and no endless loop (Q669 in docs/decisions.md).
+///
+/// Each one costs less than the one that needs it, by at least a branch and a copy: the cost of
+/// the outer one contains its own branch and copy, and the cheapest way to calculate what it
+/// compares. The search for the inner one is a new one, and finds a way that costs no more than
+/// this part. So they end by themselves. So many levels need rules whose cheapest way for one
+/// branch costs at least as much as so many branches and copies. We know of no such rules, but
+/// nothing forbids them. The number of all P_SELECTs says less: a rewrite can need two
+/// others, each of those two more, and so on.
+///
+/// An endless loop reaches this, because the newest one is always expanded first.
+///
+/// Two exceptions, where an inner one can cost more: after a limit of its steps or its depth,
+/// the search takes the best way so far, or writes the operations one by one. And tests can
+/// choose rules at random.
+constexpr unsigned MostNestedSelects = 1000;
+
+} // namespace
+
+MachineBasicBlock *@ID@TargetLowering::EmitInstrWithCustomInserter(
+    MachineInstr &MI, MachineBasicBlock *MBB) const {
+  assert(MI.getOpcode() == P_SELECT && "no other instruction asks for this");
+  StringRef Function = MBB->getParent()->getName();
+  SmallVector<NestedSelect, 4> New;
+  MachineBasicBlock *End = expandSelect({&MI, 1}, New);
+  // LLVM goes on in End, so it does not see the new ones before it.
+  while (!New.empty()) {
+    NestedSelect Next = New.pop_back_val();
+    if (Next.Depth > MostNestedSelects)
+      internalError("selecting a value by a branch does not end", Function);
+    expandSelect(Next, New);
+  }
   return End;
 }

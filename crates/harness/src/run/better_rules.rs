@@ -639,9 +639,8 @@ fn judge(own: &Rule, comparisons: Vec<Known>) -> Option<Beside> {
 /// cheaper ways. A last resort, such as the opposite condition, would need a rule with another
 /// pattern.
 ///
-/// **Nothing compares the constants that only fit into `other`.** For them, the run can have a last
-/// resort that is cheaper. Today it never wins against a rule, so `other` makes them slower. Q337 b
-/// removes the cause, and is not built yet. docs/harnesses.md has an example.
+/// Nothing compares the constants that only fit into `other`. For them, the compiler uses it only if
+/// it has no cheaper way, and a last resort is such a way too (Q651).
 fn beside(cases: &Arc<KnownCases>, own: &Rule, other: &Rule) -> Result<Option<Beside>, String> {
     // They can have the same name.
     let named = |name: &str, rule: &Rule| Rule {
@@ -734,7 +733,7 @@ mod tests {
     }
 
     /// The new rule is only better for the constants that fit into it. For the others, the old one
-    /// stays, although the run has a last resort that seems cheaper. This is no test of the second
+    /// stays, although the run has a last resort that is cheaper. This is no test of the second
     /// comparison (Q650): with only two rules, the first one keeps the old rule already.
     #[test]
     fn a_better_rule_must_be_there_for_all_constants() {

@@ -270,12 +270,12 @@ fn only_rules_that_can_be_used_as_widely_count() {
         let flags = [copy, "  CMP rs=$dst rb=$dst\n"].concat();
         let sum = "select add_constant\n  (add $a #c)\n  ADDI rd=$a -> $dst imm=c\n";
         assert!(text.contains(copy) && text.contains(sum));
-        // If no rule for a copy applies, the compiler adds 0, which also leaves the flags alone.
-        // `slow` would take the place of that, so it is used, but costs more.
+        // If no rule for a copy applies, the compiler can add 0, which also leaves the flags alone.
+        // `slow` costs more than that, so it is never used.
         for (other, sum_or_none, is_dearer, is_never_used) in [
             (copy, "", true, true),
             (&flags, "", false, false),
-            (&flags, sum, true, false),
+            (&flags, sum, true, true),
         ] {
             let text = text.replace(copy, &[slow, other].concat());
             let rules = common::marked(model, &text.replace(sum, sum_or_none));

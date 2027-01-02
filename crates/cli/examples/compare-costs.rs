@@ -1,15 +1,15 @@
 //! Asks the generated compiler what `crates/rules/tests/cheapest` asked the work list, with
 //! the same rules and costs. `scripts/compare-costs.sh` runs it. Also compiles expressions
-//! that reach a limit, see [`LIMITS`].
+//! that reach a limit or write the stack pointer, see [`SPECIAL`].
 //!
 //!     compare-costs target CASES TARGETS      writes a target for trials for each ISA of
 //!                                             CASES, which knows the pseudo-instructions of
 //!                                             all its rules
-//!     compare-costs run CASES TARGETS BUILD OUT
+//!     compare-costs run CASES TARGETS BUILD OUT [STEPS]
 //!
 //! TARGETS has a folder for each target, and BUILD is the one of LLVM's build. Each line of
 //! CASES has the ISA, the costs of the instructions, the rules, a function and the expected
-//! answer.
+//! answer. With STEPS, it fails if an expression needs more steps.
 use std::{
     collections::BTreeMap,
     fs,
@@ -41,11 +41,14 @@ const THREADS: usize = 6;
 /// So many steps are allowed to compare the searches at a limit.
 const FEW_STEPS: [usize; 3] = [5, 20, 80];
 
-/// Right rules to add to the hand-written ones of toymin, an expression that reaches a
-/// limit with them, and the way that the compiler must find. If there is none, it must select
-/// the operations one by one. The limits are 20 rewrites inside each other, 1,000,000 steps
-/// twice, and 200 operations inside each other.
-const LIMITS: [(&str, &str, &str); 4] = [
+/// The only rules whose result may be the stack pointer, see [`SPECIAL`].
+const FOR_SP: [&str; 2] = ["copy_select", "copy_sp"];
+
+/// Right rules to add to the hand-written ones of toymin, an expression, and the way that the
+/// compiler must find. If there is none, it must select the operations one by one. The first
+/// four reach a limit: 20 rewrites inside each other, 1,000,000 steps twice, and 200 operations
+/// inside each other. The last one writes the stack pointer.
+const SPECIAL: [(&str, &str, &str); 5] = [
     (
         // Up to seven for one operation.
         "
@@ -71,11 +74,11 @@ rewrite maxu
 
 rewrite subsatu
   (subsatu $a $b)
-  (sub (select (ltu $a $b) $b $a) $b)
+  (xor (addsatu (xor $a -1) $b) -1)
 
-rewrite select_ltu
-  (select (ltu $a $b) $x $y)
-  (xor $y (and (xor $x $y) (sub 0 (ltu $a $b))))
+rewrite addsatu
+  (addsatu $a $b)
+  (or (add $a $b) (sub 0 (ltu (add $a $b) $b)))
 ",
         "    %0:gpr(s32) = COPY $REGISTER
     %1:gpr(s32) = COPY $REGISTER
@@ -148,12 +151,39 @@ rewrite deeper
 ",
         "1 0 0 4 0 sub",
     ),
+    (
+        // A branch for the `select` is cheaper, but it cannot write a certain register.
+        "
+rewrite copy_select
+  (copy $a)
+  (select (eq $a 0) 0 $a)
+
+select copy_sp
+  (copy $a)
+  ADDI rd=$t ra=$a imm=0
+  ADDI rd=$u ra=$t imm=0
+  ADDI rd=$v ra=$u imm=0
+  ADDI rd=$w ra=$v imm=0
+  ADDI rd=$x ra=$w imm=0
+  ADDI rd=$y ra=$x imm=0
+  ADDI rd=$z ra=$y imm=0
+  ADDI rd=$p ra=$z imm=0
+  ADDI rd=$q ra=$p imm=0
+  ADDI rd=$r ra=$q imm=0
+  ADDI rd=$dst ra=$r imm=0
+
+",
+        "    %0:gpr(s32) = COPY $REGISTER
+    $r_r14 = COPY %0(s32)
+",
+        "11 0 0 44 0 copy_sp",
+    ),
 ];
 
-/// The rules, the expression and the way of each of [`LIMITS`].
-fn limits() -> Result<Vec<(Rules, String, &'static str)>> {
+/// The rules, the expression and the way of each of [`SPECIAL`].
+fn special() -> Result<Vec<(Rules, String, &'static str)>> {
     let usual = fs::read_to_string(hand_written::rule_file("toymin"))?;
-    let all = LIMITS.iter();
+    let all = SPECIAL.iter();
     Ok(all
         .map(|(rules, function, way)| {
             let rules = ("toymin".into(), vec![], format!("{rules}\n{usual}"));
@@ -202,7 +232,10 @@ fn target(rules: &Rules, targets: &Path) -> Result<Built> {
         let mut rules = rules.map_err(|error| Error::msg(format!("{error}")))?;
         for rule in &mut rules.rules {
             // Nothing runs, so the answer of the prover does not matter.
-            rule.moves_sp = Some(StackPointer::Unknown);
+            rule.moves_sp = Some(match FOR_SP.contains(&&*rule.name) {
+                true => StackPointer::May,
+                false => StackPointer::Unknown,
+            });
         }
         Target::new(model, number, &rules, NOTE, &directory).map_err(Error::msg)
     };
@@ -277,8 +310,8 @@ struct Compared {
     /// The most steps.
     steps: usize,
     /// For each of [`FEW_STEPS`]: how many expressions reach this limit, and for how many of
-    /// them the first search does not win, or the way is cheaper than without the limit.
-    limited: [[usize; 3]; FEW_STEPS.len()],
+    /// them the first search does not win.
+    limited: [[usize; 2]; FEW_STEPS.len()],
 }
 
 fn compare(index: usize, (rules, functions): &Questions, places: [&Path; 3]) -> Result<Compared> {
@@ -313,19 +346,18 @@ fn compare(index: usize, (rules, functions): &Questions, places: [&Path; 3]) -> 
         let limited = expressions::costs(&errors);
         for (place, all) in answers.iter().enumerate() {
             let found = limited.get(&*format!("f{place}")).context("no answer")?;
-            let is_cheaper = expressions::check_limited_steps(most, *found, *all);
+            expressions::check_limited_steps(most, *found, *all);
             count[0] += usize::from(found.steps > most);
             count[1] += usize::from(found.again.is_some());
-            count[2] += usize::from(is_cheaper);
         }
     }
     Ok(compared)
 }
 
-/// The compiler must find the ways of [`LIMITS`], and always select everything.
-fn check_limits(places: [&Path; 3]) -> Result<()> {
-    for (index, (rules, function, way)) in limits()?.iter().enumerate() {
-        let name = format!("limit{index}");
+/// The compiler must find the ways of [`SPECIAL`], and always select everything.
+fn check_special(places: [&Path; 3]) -> Result<()> {
+    for (index, (rules, function, way)) in special()?.iter().enumerate() {
+        let name = format!("special{index}");
         let trial = Trial::new(&name, rules, [function.clone()].into_iter(), places)?;
         let input = trial.input.display();
         let (output, errors) = trial.select(None)?;
@@ -333,7 +365,7 @@ fn check_limits(places: [&Path; 3]) -> Result<()> {
         let found = found.get("f0").context("no answer")?;
         ensure!(found.way == *way, "{input}: {found:?}");
         ensure!(!output.contains(" G_"), "{input} is not selected: {output}");
-        println!("{input} is selected at a limit: {found:?}");
+        println!("{input} is selected: {found:?}");
     }
     Ok(())
 }
@@ -347,15 +379,15 @@ fn main() -> Result<()> {
         ["target", cases, targets] => {
             // Each one keeps the pseudo-instructions of those before it.
             let sets = read(cases)?.into_iter().map(|(rules, _)| rules);
-            for rules in sets.chain(limits()?.into_iter().map(|(rules, ..)| rules)) {
+            for rules in sets.chain(special()?.into_iter().map(|(rules, ..)| rules)) {
                 let built = target(&rules, Path::new(targets))?;
                 emit::write(&built.directory, &built.target.files)?;
             }
         }
-        ["run", cases, targets, llvm, out] => {
+        ["run", cases, targets, llvm, out, ref most @ ..] => {
             let sets = read(cases)?;
             let places = [targets, llvm, out].map(Path::new);
-            check_limits(places)?;
+            check_special(places)?;
             let next = AtomicUsize::new(0);
             let work = || {
                 let mut found = vec![];
@@ -374,6 +406,7 @@ fn main() -> Result<()> {
             })?;
             let functions: usize = sets.iter().map(|(_, functions)| functions.len()).sum();
             let steps = all.iter().map(|compared| compared.steps).max();
+            let steps = steps.context("no cases")?;
             let wrong: Vec<_> = all.iter().flat_map(|compared| &compared.wrong).collect();
             for (index, most) in FEW_STEPS.iter().enumerate() {
                 let sum = |which: usize| -> usize {
@@ -381,11 +414,10 @@ fn main() -> Result<()> {
                     counts.sum()
                 };
                 println!(
-                    "with {most} steps, {} expressions reach the limit, for {} the second search \
-                     or a later one wins, and {} are cheaper than without this limit",
+                    "with {most} steps, {} expressions reach the limit, and for {} the second \
+                     search or a later one wins",
                     sum(0),
-                    sum(1),
-                    sum(2)
+                    sum(1)
                 );
             }
             for text in &wrong {
@@ -394,10 +426,14 @@ fn main() -> Result<()> {
             println!(
                 "{functions} expressions with {} sets of rules, in at most {} steps: {} differ",
                 sets.len(),
-                steps.context("no cases")?,
+                steps,
                 wrong.len()
             );
             ensure!(wrong.is_empty(), "the searches differ");
+            for most in most {
+                let is_enough = steps <= most.parse()?;
+                ensure!(is_enough, "a search needs more than {most} steps");
+            }
         }
         _ => bail!("expected `target` or `run`, and files"),
     }
