@@ -180,6 +180,23 @@ fn a_last_resort_wins_for_some_constants() {
     }
 }
 
+/// The rule has one case for all constants, and the last resort has two: it is cheaper for one
+/// constant, and dearer for the others.
+#[test]
+fn a_last_resort_wins_for_one_of_its_cases() {
+    let [x, _, _] = registers();
+    let one = "select one\n(geu $a #c)\nif c == 9\nXORI rd=$dst ra=$a imm=c\n\n";
+    let rules = [&probes(), LESS, one, GREATER, EXCLUSIVE, CONSTANT];
+    let tree = less(&x, &Rc::new(Tree::unknown(0)));
+    for by_rule in [1, 6, 20] {
+        let costs = [("AND", by_rule), ("OR", 9), ("XORI", 1)];
+        with_both_orders(&costs, &rules, |model, rules| {
+            let compiler = Compiler::new(model, rules).unwrap();
+            assert_like_known(&compiler, &tree, &format!("{costs:?}"));
+        });
+    }
+}
+
 const ODD: &str = "rewrite odd\n(geu $a $b)\n(or (geu $a $b) 0)\n\n";
 const EITHER: &str = "select or\n(or $a $b)\nOR rd=$dst ra=$a rb=$b\n\n";
 const SET_GREATER: &str = "select set_geu\n(select (geu $a $b) 1 0)\nAND rd=$dst ra=$a rb=$b\n\n";

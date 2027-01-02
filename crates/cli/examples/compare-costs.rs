@@ -165,13 +165,18 @@ select copy_sp
   ADDI rd=$v ra=$u imm=0
   ADDI rd=$w ra=$v imm=0
   ADDI rd=$x ra=$w imm=0
-  ADDI rd=$dst ra=$x imm=0
+  ADDI rd=$y ra=$x imm=0
+  ADDI rd=$z ra=$y imm=0
+  ADDI rd=$p ra=$z imm=0
+  ADDI rd=$q ra=$p imm=0
+  ADDI rd=$r ra=$q imm=0
+  ADDI rd=$dst ra=$r imm=0
 
 ",
         "    %0:gpr(s32) = COPY $REGISTER
     $r_r14 = COPY %0(s32)
 ",
-        "6 0 0 24 0 copy_sp",
+        "11 0 0 44 0 copy_sp",
     ),
 ];
 
