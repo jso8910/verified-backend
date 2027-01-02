@@ -20,6 +20,12 @@ pub enum Message {
     Answer(Answer),
     /// The results of these calls went back to the LLM.
     Results(Vec<String>),
+    /// Claude Code replaced the conversation by a summary. With the tokens that the conversation
+    /// had before and after, if the message says so.
+    Shortened {
+        before: Option<u64>,
+        after: Option<u64>,
+    },
     /// The API refused a request because of a rate limit.
     RateLimit(RateLimit),
     /// The account pays for usage, or may do so when its usage limit is reached. With the
@@ -106,6 +112,8 @@ pub struct Ended {
     /// The tokens of all models. Whether earlier processes of the session are included
     /// depends on how they ended: see [`crate::tokens::Counter`].
     pub tokens: Tokens,
+    /// Whether the tokens include helper requests, such as those for summaries.
+    pub has_helpers: bool,
 }
 
 /// The first field that says that paid usage is on or in use, or that has a value whose
@@ -336,6 +344,17 @@ pub fn read(message: &Value) -> Result<Message, Problem> {
     let is_main = message["parent_tool_use_id"].is_null();
     Ok(match (text("type"), text("subtype")) {
         ("system", "init") => Message::Started(Started::deserialize(message).map_err(explain)?),
+        ("system", "compact_boundary") => {
+            // No conversation has 0 tokens, so that is a wrong number too.
+            let tokens = |name: &str| {
+                let tokens = message["compact_metadata"][name].as_u64();
+                tokens.filter(|&tokens| tokens > 0)
+            };
+            Message::Shortened {
+                before: tokens("pre_tokens"),
+                after: tokens("post_tokens"),
+            }
+        }
         // Without `usage_limit`, it is a short pause that Claude Code makes by itself.
         ("system", "api_retry") if !message["usage_limit"].is_null() => {
             Message::RateLimit(RateLimit {
@@ -430,6 +449,7 @@ pub fn read(message: &Value) -> Result<Message, Problem> {
                 true => usage_of(message, all)?.into(),
                 false => Tokens::default(),
             };
+            let has_helpers = !models.is_empty();
             let models = models.values().map(|usage| {
                 if let Some(field) = unknown_field(usage, &OF_MODELS) {
                     return Err(uncounted(&format!("`{field}` is unknown")));
@@ -451,6 +471,7 @@ pub fn read(message: &Value) -> Result<Message, Problem> {
                 status: status.and_then(|status| status.try_into().ok()),
                 text: result.into(),
                 tokens: models.into_iter().sum::<Tokens>() + of_process,
+                has_helpers,
             })
         }
         _ => Message::Other,
@@ -576,6 +597,7 @@ mod tests {
                 // Those of `a` too, because nobody knows for how long they are kept.
                 cache_write_1_hour: 29,
             },
+            has_helpers: true,
         };
         assert_eq!(ended, expected);
     }
@@ -742,7 +764,7 @@ mod tests {
             output: 7,
             ..Tokens::default()
         };
-        assert_eq!(cut_off.tokens, tokens);
+        assert_eq!((cut_off.tokens, cut_off.has_helpers), (tokens, false));
         let login = message(json!({
             "type": "assistant", "error": "authentication_failed",
             "message": {"id": "m", "usage": {}, "content": []},
@@ -815,6 +837,38 @@ mod tests {
             }
             let of_plan = event(status, "rateLimitType", &json!("five_hour"));
             assert!(!matches!(of_plan, Message::MayPay(_)), "{status}");
+        }
+    }
+
+    #[test]
+    fn a_summary_says_how_long_the_conversation_was() {
+        let shortened = |lengths: Value| {
+            let value = json!({
+                "type": "system", "subtype": "compact_boundary", "compact_metadata": lengths,
+            });
+            assert!(is_logged(&value));
+            match message(value) {
+                Message::Shortened { before, after } => (before, after),
+                other => panic!("{other:?}"),
+            }
+        };
+        // From a real run.
+        let real = json!({"trigger": "auto", "pre_tokens": 115351, "post_tokens": 7585,
+                          "cumulative_dropped_tokens": 107766, "duration_ms": 31893});
+        assert_eq!(shortened(real), (Some(115_351), Some(7585)));
+        assert_eq!(shortened(json!({"post_tokens": 7585})), (None, Some(7585)));
+        for wrong in [
+            json!(0),
+            json!(-1),
+            json!(1.5),
+            json!("115351"),
+            Value::Null,
+        ] {
+            let lengths = json!({"pre_tokens": 115351, "post_tokens": wrong});
+            assert_eq!(shortened(lengths), (Some(115_351), None));
+        }
+        for wrong in [json!(null), json!([]), json!({}), json!(3)] {
+            assert_eq!(shortened(wrong), (None, None));
         }
     }
 

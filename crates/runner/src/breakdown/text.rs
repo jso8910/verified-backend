@@ -14,7 +14,12 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Better, Called, End, Options, Origins, Reading, is_for, kind, length};
-use crate::{Commit, progress::Place, report::kinds, tokens::Weights};
+use crate::{
+    Commit,
+    progress::Place,
+    report::{kinds, uncertain_ends},
+    tokens::Weights,
+};
 
 /// Longer texts of agents are cut. The log has all of them.
 const SHOWN: usize = 600;
@@ -526,9 +531,13 @@ impl<'a> Text<'a> {
         if progress.wrong_ends > 0 {
             self.say(&format!(
                 "- Processes whose last message had impossible numbers of tokens: {}. Only their \
-                 answers count, so helper requests can be missing",
+                 answers and the estimates for summaries count, so other helper requests can be \
+                 missing",
                 progress.wrong_ends
             ));
+        }
+        if progress.uncertain_ends > 0 {
+            self.say(&format!("- {}", uncertain_ends(progress.uncertain_ends)));
         }
         self.say(&format!(
             "- Waits of more than 5 minutes: {}",

@@ -39,6 +39,8 @@ pub struct Progress {
     pub waits: Waits,
     /// The processes whose last message had impossible numbers.
     pub wrong_ends: usize,
+    /// The processes after which the count of their agent was not exact.
+    pub uncertain_ends: usize,
     /// Agents could change nothing any more. Whether the budget was the reason.
     pub finishing: Option<bool>,
 }
@@ -315,9 +317,8 @@ impl Progress {
                 self.budget_stopped = true;
                 self.reserve_used = true;
             }
-            RunnerEvent::Message { .. }
-            | RunnerEvent::CountUncertain { .. }
-            | RunnerEvent::Stopped { .. } => {}
+            RunnerEvent::CountUncertain { .. } => self.uncertain_ends += 1,
+            RunnerEvent::Message { .. } | RunnerEvent::Stopped { .. } => {}
         }
     }
 

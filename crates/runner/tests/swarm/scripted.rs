@@ -75,6 +75,14 @@ pub fn result(id: &str) -> Value {
         {"type": "tool_result", "tool_use_id": format!("call-{id}"), "content": "from a tool"}]}})
 }
 
+/// Claude Code replaced the conversation by a summary.
+pub fn shortened(before: u64, after: u64) -> Value {
+    json!({
+        "type": "system", "subtype": "compact_boundary",
+        "compact_metadata": {"trigger": "auto", "pre_tokens": before, "post_tokens": after},
+    })
+}
+
 /// The last message, with the tokens of the process.
 pub fn ended(text: &str, input: u64, output: u64) -> Value {
     json!({

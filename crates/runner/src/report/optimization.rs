@@ -23,7 +23,7 @@ use harness::{
 };
 use serde_json::Value;
 
-use super::{kinds, list};
+use super::{kinds, list, uncertain_ends};
 use crate::{
     Commit, RULES, breakdown::is_contradicted, messages, progress::Progress, tokens::Weights,
 };
@@ -182,13 +182,13 @@ impl Deciding {
     fn count(&mut self, count: Count) {
         if count.answered_at != self.count.answered_at {
             self.end();
-            self.before = self.count.total;
+            self.before = self.count.without_estimates();
             self.is_answering = true;
         }
         if self.is_answering {
             self.count = count;
         } else {
-            self.count.total = count.total;
+            (self.count.total, self.count.estimated) = (count.total, count.estimated);
         }
     }
 
@@ -196,7 +196,9 @@ impl Deciding {
     fn end(&mut self) {
         if self.is_answering && self.calls_decide {
             self.answers += 1;
-            let answer = self.count.total.zip(self.before, u64::saturating_sub);
+            // A summary after the answer is not a part of it.
+            let answer = self.count.without_estimates();
+            let answer = answer.zip(self.before, u64::saturating_sub);
             self.tokens = self.tokens + answer;
         }
         (self.is_answering, self.calls_decide) = (false, false);
@@ -1093,6 +1095,9 @@ impl<'a> OptimizationReport<'a> {
         writeln!(f, "\n## Tokens\n")?;
         writeln!(f, "Together: {}.", self.spent(self.agents.iter()))?;
         writeln!(f, "{}", kinds(self.progress.tokens(|_| true)))?;
+        if self.progress.uncertain_ends > 0 {
+            writeln!(f, "{}.", uncertain_ends(self.progress.uncertain_ends))?;
+        }
         let agents = self.agents.iter().map(|agent| {
             let (name, place, _) = *agent;
             let last = self.agents.iter().rfind(|(_, other, _)| *other == place);

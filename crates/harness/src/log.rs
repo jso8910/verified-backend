@@ -1161,7 +1161,8 @@ pub enum RunnerEvent {
         is_possible: bool,
     },
     /// At the end of a process that did not say all of its tokens in a way that the runner could
-    /// read. So the count of this agent may be too low. With each reason.
+    /// read. So the count of this agent is not exact: it may be too low, or too high if it has an
+    /// estimate. With each reason.
     CountUncertain { agent: String, why: Vec<String> },
     /// The agent sent nothing to the LLM for more than 5 minutes.
     Wait {
@@ -1248,12 +1249,23 @@ pub struct RunnerSettings {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Count {
     pub total: Tokens,
+    /// The part of `total` that is an estimate for summaries of the conversation, because no
+    /// exact number has replaced it. Logs from before 2 January 2027 do not have it.
+    #[serde(default)]
+    pub estimated: Tokens,
     /// What Claude Code said about the whole session when a process last ended.
     pub reported: Tokens,
     /// When the last answer began, in milliseconds since 1970.
     pub answered_at: u64,
     /// What the cache had after that answer.
     pub cached: u64,
+}
+
+impl Count {
+    /// Without the estimates for summaries.
+    pub fn without_estimates(&self) -> Tokens {
+        self.total.zip(self.estimated, u64::saturating_sub)
+    }
 }
 
 /// Numbers of tokens, by what they cost.

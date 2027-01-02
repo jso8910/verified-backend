@@ -84,12 +84,24 @@ impl Display for Outcome {
             writeln!(
                 f,
                 "Processes whose last message had impossible numbers of tokens: {}. Only their \
-                 answers count, so helper requests can be missing.",
+                 answers and the estimates for summaries count, so other helper requests can be \
+                 missing.",
                 self.wrong_ends
             )?;
         }
+        if self.uncertain_ends > 0 {
+            writeln!(f, "{}.", uncertain_ends(self.uncertain_ends))?;
+        }
         Ok(())
     }
+}
+
+/// That the count is not exact, without a full stop.
+pub fn uncertain_ends(processes: usize) -> String {
+    format!(
+        "Processes after which the count of tokens was not exact: {processes}. The log says why \
+         (`count_uncertain`)"
+    )
 }
 
 /// The tokens of each kind.
@@ -159,6 +171,7 @@ mod tests {
                 spent: 300.0,
             },
             wrong_ends: 1,
+            uncertain_ends: 2,
             waits: 4,
             spent_with_one_hour: 900.0,
         };
@@ -179,6 +192,7 @@ mod tests {
             "have cost 900 weighted",
             "cheaper",
             "impossible numbers of tokens: 1.",
+            "count of tokens was not exact: 2. The log says why",
         ] {
             assert!(text.contains(part), "{part} is missing in {text}");
         }
@@ -189,6 +203,7 @@ mod tests {
         outcome.spent_with_one_hour = 1000.0;
         outcome.missing.clear();
         outcome.wrong_ends = 0;
+        outcome.uncertain_ends = 0;
         let text = outcome.to_string();
         assert!(text.contains("Nothing is missing"));
         assert!(text.contains("Agents worked on all entries."));
@@ -198,6 +213,7 @@ mod tests {
             "only required",
             "cheaper",
             "impossible",
+            "not exact",
             "--entries",
             "The search",
         ] {

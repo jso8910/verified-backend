@@ -589,6 +589,13 @@ fn the_tokens_for_decisions_are_those_of_the_answers_that_decide() {
             "cache_write_1_hour": 0,
         })
     };
+    // Then a summary follows, which is no part of the answer.
+    let mut summary = tokens("boss", 2, 40 + 500, 50 + 7, 1000);
+    let estimated = &mut summary["runner"]["tokens"]["count"]["estimated"];
+    *estimated = tokens_of(500);
+    estimated["output"] = json!(7);
+    log.add(summary);
+    has(&report(&log.0), &[expected]);
     log.add(runner(json!({ "compared": {
         "agent": "boss", "counted": tokens_of(1), "reported": tokens_of(1), "is_possible": true,
     } })));
@@ -604,6 +611,14 @@ fn the_tokens_for_decisions_are_those_of_the_answers_that_decide() {
     has(
         &report(&log.0),
         &[expected, "everything that it did: 1450 weighted tokens"],
+    );
+    let text = report(&log.0);
+    assert!(!text.contains("not exact"), "{text}");
+    let uncertain = json!({ "agent": "boss", "why": ["only an estimate"] });
+    log.add(runner(json!({ "count_uncertain": uncertain })));
+    has(
+        &report(&log.0),
+        &["Processes after which the count of tokens was not exact: 1. The log says why"],
     );
 }
 

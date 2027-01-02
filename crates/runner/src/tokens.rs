@@ -39,6 +39,10 @@ const CHARACTERS_PER_TOKEN: u64 = 3;
 /// earlier processes of the session: Claude Code (since 2.1.277) adds what it saved when
 /// the last one ended normally. Nothing in the message says whether it did, so the counter
 /// compares it with the answers.
+///
+/// Claude Code reports the tokens for a summary only in the last message. Until then, an
+/// estimate counts, which is meant to be too high: see [`Counter::shorten`]. If there is no last
+/// message, or an impossible one, the estimate stays, also in the log.
 #[derive(Clone, Debug, Default)]
 pub struct Counter {
     /// Everything before the answers in `answers`.
@@ -47,6 +51,10 @@ pub struct Counter {
     answers: BTreeMap<String, Counted>,
     /// The ID of the last answer.
     last: String,
+    /// The estimate for the summaries of this process.
+    summaries: Tokens,
+    /// A summary of this process did not say how long the conversation was.
+    has_unknown_summary: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -153,6 +161,19 @@ impl Counter {
         self.last = id.into();
     }
 
+    /// Claude Code replaced the conversation by a summary. It reads the whole conversation for
+    /// that, which counts at the full price, although the cache may have most of it. All that is
+    /// left counts as output, although some of it may be old messages.
+    pub fn shorten(&mut self, before: Option<u64>, after: Option<u64>) {
+        self.has_unknown_summary |= before.is_none() || after.is_none();
+        self.summaries = self.summaries
+            + Tokens {
+                input: before.unwrap_or(0),
+                output: after.unwrap_or(0),
+                ..Tokens::default()
+            };
+    }
+
     /// How long the conversation was at the last answer, with this answer.
     pub fn conversation(&self) -> u64 {
         let last = self.answers.get(&self.last).copied().unwrap_or_default();
@@ -162,20 +183,38 @@ impl Counter {
 
     pub fn count(&self) -> Count {
         Count {
-            total: self.before.total + self.counted(),
+            total: self.before.total + self.counted() + self.summaries,
+            estimated: self.before.estimated + self.summaries,
             ..self.before
         }
     }
 
-    /// With an estimate for the output of each answer that is not complete.
+    /// Only the answers, with an estimate for the output of each one that is not complete.
     fn counted(&self) -> Tokens {
         self.answers.values().map(Counted::tokens).sum()
     }
 
-    /// Whether no answer broke off before its last number arrived.
-    pub fn is_exact(&self) -> bool {
+    /// Why the count is not exact. Empty if it is.
+    pub fn doubts(&self) -> Vec<&'static str> {
         let mut answers = self.answers.values();
-        answers.all(|answer| answer.output.is_some() && answer.characters == 0)
+        let broke_off = answers.any(|answer| answer.output.is_none() || answer.characters > 0);
+        [
+            (
+                broke_off,
+                "an answer broke off before its exact output arrived",
+            ),
+            (
+                self.count().estimated != Tokens::default(),
+                "the tokens for a summary of the conversation are only an estimate",
+            ),
+            (
+                self.has_unknown_summary,
+                "Claude Code did not say how long the conversation was before or after a summary",
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(is_so, why)| is_so.then_some(why))
+        .collect()
     }
 
     /// Without estimates.
@@ -183,31 +222,64 @@ impl Counter {
         self.answers.values().map(Counted::exact).sum()
     }
 
+    /// The same as [`Counter::correct`] for a last message without helper requests. It says
+    /// nothing about summaries, so their estimates stay.
+    pub fn correct_answers(&mut self, reported: Tokens) -> Comparison {
+        let count = self.count();
+        let has_unknown_summary = self.has_unknown_summary;
+        self.before.total = self.before.without_estimates();
+        (self.before.estimated, self.summaries) = Default::default();
+        let comparison = self.correct(reported);
+        self.before.estimated = count.estimated;
+        self.before.total = self.before.total + count.estimated;
+        self.has_unknown_summary = has_unknown_summary;
+        comparison
+    }
+
     /// Corrects the count with the last message of a process, which can replace estimates.
     /// Numbers that cannot be right never reduce the count.
     ///
     /// The message includes at least the input of all answers of this process. So what was
     /// saved from earlier processes is the largest possible number that leaves room for it.
+    /// Estimates for summaries do not take part in this: they count what the cache had as new
+    /// input, so they say nothing about the single numbers of the message.
     pub fn correct(&mut self, reported: Tokens) -> Comparison {
         let (counted, exact) = (self.counted(), self.exact());
-        let earlier = [self.before.total, self.before.reported, Tokens::default()];
-        let new = earlier.into_iter().find_map(|earlier| {
+        let all_before = self.before.without_estimates();
+        let earlier = [all_before, self.before.reported, Tokens::default()];
+        let found = earlier.into_iter().find_map(|earlier| {
             let known = earlier + counted;
             let new = with_times(reported, known).zip(earlier, u64::saturating_sub);
-            includes(reported, known).then_some(new)
+            includes(reported, known).then_some((earlier, new))
         });
+        let new = found.map(|(_, new)| new);
         let is_possible = new.is_some_and(|new| new.output >= exact.output);
-        self.before.total = self.before.total
-            + match new {
-                Some(new) if is_possible => new,
-                // At least the input fits, and can have helper requests.
-                Some(new) => new.zip(counted, u64::max),
-                None => counted,
-            };
+        // What counts for this process, if its answers and estimates have so many tokens.
+        let corrected = |known: Tokens| match new {
+            Some(new) if is_possible => new,
+            // At least the input fits, and can have helper requests.
+            Some(new) => new.zip(known, u64::max),
+            None => known,
+        };
+        let without_estimates = corrected(counted);
+        let with_estimates = corrected(counted + self.summaries);
+        // The message can also have the exact numbers of an earlier process that did not say them
+        // itself. It surely has them only if it has answers that no message before it had.
+        let has_all_before = is_possible
+            && all_before != self.before.reported
+            && found.is_some_and(|(earlier, _)| earlier == all_before);
+        if has_all_before {
+            self.before.estimated = Tokens::default();
+        }
+        self.before.estimated =
+            self.before.estimated + with_estimates.zip(without_estimates, u64::saturating_sub);
+        self.before.total = all_before + without_estimates + self.before.estimated;
         if new.is_some() {
             self.before.reported = reported;
         }
         self.answers.clear();
+        self.summaries = Tokens::default();
+        self.has_unknown_summary &= !is_possible;
         Comparison {
             counted,
             reported: new.unwrap_or(reported),
@@ -403,6 +475,168 @@ mod tests {
         counter.begin("b", Tokens::default(), 2);
         counter.output(30);
         assert_eq!(counter.count().total.output, 5030);
+    }
+
+    const ESTIMATE: &str = "the tokens for a summary of the conversation are only an estimate";
+
+    fn has_tokens(counter: &Counter, total: Tokens, estimated: Tokens) {
+        let count = counter.count();
+        assert_eq!((count.total, count.estimated), (total, estimated));
+        // The same after a restart of the runner.
+        assert_eq!(Counter::new(count).count(), count);
+    }
+
+    /// A process with one answer, and then a summary of 1000 tokens with 30 left.
+    fn shortened() -> Counter {
+        let mut counter = Counter::default();
+        counter.begin("a", tokens(10, 1, 100, 50), 1);
+        counter.output(20);
+        counter.shorten(Some(1000), Some(30));
+        has_tokens(&counter, tokens(1010, 50, 100, 50), tokens(1000, 30, 0, 0));
+        assert_eq!(counter.doubts(), [ESTIMATE]);
+        counter
+    }
+
+    #[test]
+    fn a_summary_counts_at_once_and_the_end_replaces_the_estimate() {
+        // Below and above the estimate. The end can also have no tokens for the summary.
+        for reported in [
+            tokens(12, 25, 1050, 60),
+            tokens(3000, 500, 1050, 60),
+            tokens(10, 20, 100, 50),
+        ] {
+            let mut counter = shortened();
+            let comparison = counter.correct(reported);
+            // Only the answers are compared.
+            assert_eq!(comparison.counted, tokens(10, 20, 100, 50));
+            assert!(comparison.is_possible);
+            has_tokens(&counter, reported, Tokens::default());
+            assert_eq!(counter.doubts(), [""; 0]);
+            assert_eq!(counter.count().reported, reported);
+        }
+    }
+
+    #[test]
+    fn several_summaries_count_together() {
+        let mut counter = shortened();
+        counter.begin("b", tokens(1, 1, 30, 5), 2);
+        counter.output(4);
+        counter.shorten(Some(2000), Some(40));
+        let estimated = tokens(3000, 70, 0, 0);
+        has_tokens(&counter, tokens(3011, 94, 130, 55), estimated);
+        let reported = tokens(15, 90, 3000, 60);
+        assert!(counter.correct(reported).is_possible);
+        has_tokens(&counter, reported, Tokens::default());
+        // The next process has an estimate of its own.
+        counter.shorten(Some(500), Some(6));
+        has_tokens(&counter, tokens(515, 96, 3000, 60), tokens(500, 6, 0, 0));
+        // This message has both processes, and then the same with only the second one.
+        for reported in [tokens(16, 99, 3400, 61), tokens(1, 9, 400, 1)] {
+            let mut counter = counter.clone();
+            assert!(counter.correct(reported).is_possible);
+            has_tokens(&counter, tokens(16, 99, 3400, 61), Tokens::default());
+        }
+    }
+
+    #[test]
+    fn the_estimate_of_a_killed_process_stays() {
+        let killed = shortened().count();
+        // The next process continues from the log, and its last message does not have the first.
+        let mut next = Counter::new(killed);
+        assert_eq!(next.doubts(), [ESTIMATE]);
+        next.add("b", tokens(1, 1, 30, 5));
+        next.shorten(Some(500), Some(6));
+        assert!(next.correct(tokens(2, 9, 90, 7)).is_possible);
+        let estimated = tokens(1000, 30, 0, 0);
+        has_tokens(&next, tokens(1012, 59, 190, 57), estimated);
+        assert_eq!(next.doubts(), [ESTIMATE]);
+
+        // Claude Code had saved the first process, so the message has the exact numbers of both.
+        let mut next = Counter::new(killed);
+        next.add("b", tokens(1, 1, 30, 5));
+        let both = tokens(13, 60, 1200, 70);
+        assert!(next.correct(both).is_possible);
+        has_tokens(&next, both, Tokens::default());
+        assert_eq!(next.doubts(), [""; 0]);
+
+        // Nobody can know it if the second of three processes was killed before its first answer.
+        let mut first = Counter::default();
+        first.add("a", tokens(10, 1, 100, 50));
+        first.correct(tokens(10, 20, 100, 50));
+        let mut second = Counter::new(first.count());
+        second.shorten(Some(1000), Some(30));
+        let mut third = Counter::new(second.count());
+        third.add("b", tokens(1, 1, 30, 5));
+        assert!(third.correct(tokens(11, 25, 130, 55)).is_possible);
+        has_tokens(&third, tokens(1011, 55, 130, 55), estimated);
+    }
+
+    #[test]
+    fn an_impossible_end_replaces_no_estimate() {
+        for (wrong, total) in [
+            (Tokens::default(), tokens(1010, 50, 100, 50)),
+            (tokens(10, 500, 99, 50), tokens(1010, 50, 100, 50)),
+            // Only the output is too low. So the rest can have helper requests.
+            (tokens(10, 19, 700, 50), tokens(1010, 50, 700, 50)),
+        ] {
+            let mut counter = shortened();
+            assert!(!counter.correct(wrong).is_possible);
+            has_tokens(&counter, total, tokens(1000, 30, 0, 0));
+            assert_eq!(counter.doubts(), [ESTIMATE]);
+        }
+    }
+
+    /// After an error, the last message can have only the tokens of the answers, or none.
+    #[test]
+    fn an_end_without_helper_requests_replaces_no_estimate() {
+        let estimated = tokens(1000, 30, 0, 0);
+        for (reported, answers) in [
+            (tokens(12, 25, 200, 60), tokens(12, 25, 200, 60)),
+            (Tokens::default(), tokens(10, 20, 100, 50)),
+        ] {
+            let mut counter = shortened();
+            counter.correct_answers(reported);
+            has_tokens(&counter, answers + estimated, estimated);
+            assert_eq!(counter.doubts(), [ESTIMATE]);
+            // The next process of the agent ends with all of its own tokens.
+            counter.add("b", tokens(1, 1, 30, 5));
+            assert!(counter.correct(tokens(2, 9, 90, 7)).is_possible);
+            has_tokens(
+                &counter,
+                answers + estimated + tokens(2, 9, 90, 7),
+                estimated,
+            );
+        }
+        // A process that failed before its first answer.
+        let mut counter = Counter::default();
+        counter.shorten(Some(1000), None);
+        counter.correct_answers(Tokens::default());
+        has_tokens(&counter, tokens(1000, 0, 0, 0), tokens(1000, 0, 0, 0));
+        assert_eq!(counter.doubts().len(), 2);
+    }
+
+    #[test]
+    fn a_summary_without_numbers_is_not_exact_until_the_end() {
+        let unknown = "Claude Code did not say how long the conversation was before or after a \
+                       summary";
+        for (before, after, doubts) in [
+            (None, None, &[unknown][..]),
+            (Some(1000), None, &[ESTIMATE, unknown]),
+            (None, Some(30), &[ESTIMATE, unknown]),
+        ] {
+            let mut counter = Counter::default();
+            counter.begin("a", tokens(1, 1, 0, 0), 1);
+            counter.output(2);
+            counter.shorten(before, after);
+            let estimated = tokens(before.unwrap_or(0), after.unwrap_or(0), 0, 0);
+            has_tokens(&counter, tokens(1, 2, 0, 0) + estimated, estimated);
+            assert_eq!(counter.doubts(), doubts);
+            let mut wrong = counter.clone();
+            wrong.correct(Tokens::default());
+            assert_eq!(wrong.doubts(), doubts);
+            counter.correct(tokens(5, 5, 0, 0));
+            assert_eq!(counter.doubts(), [""; 0]);
+        }
     }
 
     #[test]
