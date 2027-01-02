@@ -27,6 +27,7 @@
 #include "llvm/Support/raw_ostream.h"
 #include <algorithm>
 #include <array>
+#include <ctime>
 #include <cstdlib>
 #include <deque>
 #include <string>
@@ -946,7 +947,7 @@ struct TrialSteps {
     std::error_code EC;
     raw_fd_ostream OS(File, EC, sys::fs::OF_Append);
     std::string Line;
-    raw_string_ostream(Line) << Name << ' ' << Searches << ' ' << Sum << ' ' << Most << ' ' << Over1000 << ' ' << Over100000 << ' ' << AtLimit << ' ' << Bytes << '\n';
+    raw_string_ostream(Line) << Name << ' ' << Searches << ' ' << Sum << ' ' << Most << ' ' << Over1000 << ' ' << Over100000 << ' ' << AtLimit << ' ' << Bytes << ' ' << 1000 * uint64_t(clock()) / CLOCKS_PER_SEC << '\n';
     OS << Line;
   }
 };
