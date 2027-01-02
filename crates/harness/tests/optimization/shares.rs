@@ -648,6 +648,8 @@ fn a_slower_submission_shows_the_largest_changes() {
     drop(run);
     let run = test.resume();
     run.lead_with(LEADING);
+    // The result only counts after this program has proved the rules too.
+    assert_eq!(finish(&run, "a", 1)["state"], "measured");
     assert_eq!(changed_shares(&run, 1), Some(shown));
     assert_eq!(test.failures(), [""; 0]);
     assert_eq!(test.results().len(), 1);
@@ -686,9 +688,11 @@ fn a_replaced_rule_has_one_line() {
 /// Then the answer is as it was without the table, and nobody measures marks.
 #[test]
 fn only_a_slower_submission_shows_changed_shares() {
-    let shared = |test: &Test| test.stand_in.place.join("shared").exists();
     let mut test = test("not-slower");
     let run = start(&test);
+    // Those of the accepted rules, in the background.
+    work_until_nothing_is_left(&run);
+    assert_eq!(compiled(&test), [2; 3]);
     submit_and_measure(&run, 1, ADD_SUB, json!([]));
     assert_eq!(changed_shares(&run, 1), None);
     // The cycles stay the same.
@@ -698,11 +702,11 @@ fn only_a_slower_submission_shows_changed_shares() {
     assert_eq!(changed_shares(&run, 2), None);
     // Two programs are slower, and the third one never ends in time.
     test.stand_in
-        .write("with/sub_add-2-O2", program(RUNS + 2000, OTHERS, 0));
+        .write("with/sub_add-2-O2", program(1010, 0, 0));
     submit_and_measure(&run, 3, SUB_ADD, json!([]));
     assert_eq!(changed_shares(&run, 3), None);
     test.stand_in.remove("with/sub_add-2-O2");
-    assert!(!shared(&test));
+    assert_eq!(compiled(&test), [2; 3]);
     drop(run);
 
     // Without the option, also a slower one.
@@ -715,7 +719,7 @@ fn only_a_slower_submission_shows_changed_shares() {
         panic!("four results");
     };
     assert_eq!(both(last)[1], expected(RUNS + 2, OTHERS));
-    assert!(!shared(&test));
+    assert_eq!(compiled(&test), [2; 3]);
     assert_eq!(test.failures(), [""; 0]);
 }
 
@@ -734,12 +738,13 @@ fn a_failure_of_the_marked_programs_leaves_the_result() {
         }
         submit_and_measure(&run, 1, SUB_ADD, json!([]));
         assert_eq!(changed_shares(&run, 1), None, "{name}");
-        let failures = test.failures();
+        // The background fails for a reason of its own, and says so with another text.
+        let start = "the changed shares of the rules are not known: ";
+        let failures = test.failures().into_iter();
+        let failures: Vec<_> = failures.filter(|why| why.starts_with(start)).collect();
         let [failure] = &failures[..] else {
             panic!("{name}: {failures:?}");
         };
-        let start = "the changed shares of the rules are not known: ";
-        assert!(failure.starts_with(start), "{failure}");
         assert!(failure.contains(expected), "{failure}");
         for agent in ["a", "o"] {
             let arguments = match agent {
