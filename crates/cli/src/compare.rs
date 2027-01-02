@@ -13,7 +13,6 @@ use anyhow::{Context, Error, Result, anyhow, bail};
 use cli::{
     benchmark::{LIST, not_measured},
     generate::read_rules,
-    mature::Mature,
     rule_files::RuleSource,
     unseen::Scope,
 };
@@ -77,13 +76,10 @@ impl Options {
     ) -> Result<String> {
         same_llvm(Path::new(ROOT)).map_err(Error::msg)?;
         let isa = &model.machine.name;
-        // Before everything that takes long.
-        let mature = Mature::of(model.machine, model.abi, machine_number).map_err(Error::msg)?;
         let mut about = format!(
-            "{isa}, our compiler from commit {}.\nMature compiler: {}.\nOptions for all \
-             versions besides the level: {OMIT_FRAME_POINTER}.\n\nThe rules:\n\n",
-            commit(),
-            mature.description().map_err(Error::msg)?
+            "{isa}, our compiler from commit {}.\nOptions besides the level: \
+             {OMIT_FRAME_POINTER}.\n\nThe rules:\n\n",
+            commit()
         );
         let sets = self.versions.iter().map(|(name, folder)| {
             // This measures code, and does not decide whether rules count as proved. So it takes
@@ -123,26 +119,86 @@ impl Options {
                 about.push_str(&format!("- {name}: {warning}\n"));
             }
             check_library(name, side.failed())?;
+            // For the small example of trial/run.sh.
+            let options = side.rules().options.join("\n");
+            fs::write(folder.join("options.txt"), options + "\n")?;
+            let clang = format!("{}\n{}\n", ours.display(), side.rules().tools.triple());
+            fs::write(folder.join("clang.txt"), clang)?;
             let results = folder.join("ours.txt");
-            measured.push(measure(
-                name,
-                &common,
-                (model.machine, &abi),
-                side.rules(),
-                &results,
-            )?);
+            for (tag, options) in VARIANTS {
+                let mut rules = side.rules();
+                if !options.is_empty() {
+                    // The library functions get the same options.
+                    rules.library.clear();
+                    let triple = rules.tools.triple().to_owned();
+                    for option in options {
+                        let option = option.replace("TRIPLE", &triple);
+                        rules.options.extend(["-mllvm".to_owned(), option]);
+                    }
+                }
+                let name = format!("{name}, {tag}");
+                let one = measure(&name, &common, (model.machine, &abi), rules, &results)?;
+                measured.push((name, one));
+            }
         }
-        let rules = mature
-            .rules(&ours, &files.join("mature"))
-            .map_err(Error::msg)?;
-        let results = folder.join("mature.txt");
-        let simulated = (&mature.machine, &mature.abi);
-        measured.push(measure(MATURE, &common, simulated, rules, &results)?);
-
-        let names: Vec<_> = self.versions.iter().map(|(name, _)| &**name).collect();
-        let table = report(&common.list, &names, &measured, &left_out).map_err(Error::msg)?;
-        Ok(format!("{about}\n{table}"))
+        let mut text = about;
+        for versions in measured.chunks(VARIANTS.len()) {
+            text.push_str(&trial(&common.list, versions).map_err(Error::msg)?);
+        }
+        text.push_str(&format!("{} left out\n", left_out.len()));
+        Ok(text)
     }
+}
+
+/// Without the scheduler, as a subtarget with `enableMachineScheduler` would turn it on, and
+/// the same where no instruction waits for a load.
+const VARIANTS: [(&str, &[&str]); 3] = [
+    ("off", &[]),
+    ("on", &["-enable-misched=true", "-join-globalcopies=true"]),
+    (
+        "on, latency 1",
+        &[
+            "-enable-misched=true",
+            "-join-globalcopies=true",
+            "-TRIPLE-trial-unit-latency",
+        ],
+    ),
+];
+
+/// Each variant divided by the first. Only means, numbers of programs and the largest loss.
+fn trial(list: &List, versions: &[(String, Measured)]) -> Result<String, String> {
+    let mut text = String::new();
+    for (name, measured) in versions {
+        for failure in failures(name, measured) {
+            text.push_str(&format!("FAILED {failure}\n"));
+        }
+    }
+    let all: Vec<_> = versions.iter().map(|(_, m)| m.clone()).collect();
+    let (counted, all) = list.only_with_results(&all)?;
+    for ((name, _), new) in versions.iter().zip(&all).skip(1) {
+        let c = Comparison::of(&counted, &all[0], new, vec![])?;
+        for (level, totals) in c.totals.iter().enumerate() {
+            let means = totals.as_ref().and_then(|t| t.all).ok_or("no mean")?;
+            let ratios: Vec<_> = c.programs.iter().filter_map(|p| p.ratios(level)).collect();
+            for (what, mean, of) in [
+                ("cycles", means.cycles, (|r| r.cycles) as fn(&Ratios) -> f64),
+                ("bytes", means.size, |r| r.size),
+            ] {
+                let each: Vec<_> = ratios.iter().map(of).collect();
+                let better = each.iter().filter(|r| **r < 1.0).count();
+                let worse = each.iter().filter(|r| **r > 1.0).count();
+                let most = each.iter().copied().fold(1.0, f64::max);
+                text.push_str(&format!(
+                    "RESULT {name} | {what} {} | mean {mean:.4} | {better} better, {worse} worse \
+                     of {} in {} groups | largest loss {most:.4}\n",
+                    LEVELS[level],
+                    each.len(),
+                    counted.groups.len()
+                ));
+            }
+        }
+    }
+    Ok(text)
 }
 
 /// The name of each version, and the folder of its rules.

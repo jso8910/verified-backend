@@ -9,19 +9,26 @@
 #define GET_SUBTARGETINFO_CTOR
 #include "@ID@GenSubtargetInfo.inc"
 
+#include "llvm/Support/CommandLine.h"
 using namespace llvm;
+
+// Only for the trial of the scheduler.
+static cl::opt<bool> TrialUnit("@NAME@-trial-unit-latency", cl::Hidden);
+static StringRef cpu(StringRef CPU) {
+  return TrialUnit ? "trial-unit" : CPU.empty() ? StringRef("generic") : CPU;
+}
 
 @ID@Subtarget::@ID@Subtarget(const Triple &TT, StringRef CPU, StringRef FS,
                              const @ID@TargetMachine &TM)
-    : @ID@GenSubtargetInfo(TT, CPU.empty() ? StringRef("generic") : CPU,
-                           CPU.empty() ? StringRef("generic") : CPU, FS),
+    : @ID@GenSubtargetInfo(TT, cpu(CPU),
+                           cpu(CPU), FS),
       InstrInfo(*this), FrameLowering(*this), TLInfo(TM, *this),
       CallLoweringInfo(std::make_unique<@ID@CallLowering>(TLInfo)),
       Legalizer(std::make_unique<@ID@LegalizerInfo>(*this)),
       RegBankInfo(
           std::make_unique<@ID@RegisterBankInfo>(InstrInfo.getRegisterInfo())),
       InstSelector(create@ID@InstructionSelector(*RegBankInfo)) {
-  StringRef EffectiveCPU = CPU.empty() ? StringRef("generic") : CPU;
+  StringRef EffectiveCPU = cpu(CPU);
   ParseSubtargetFeatures(EffectiveCPU, EffectiveCPU, FS);
 }
 

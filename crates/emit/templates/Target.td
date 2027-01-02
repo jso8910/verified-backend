@@ -92,6 +92,13 @@ include "Rules.td"
 def @ID@InstrInfo : InstrInfo;
 
 def : ProcessorModel<"generic", NoSchedModel, []>;
+// Only for the trial of the scheduler: no instruction waits for a load, as in our simulator.
+def TrialUnitModel : SchedMachineModel {
+  let LoadLatency = 1;
+  let HighLatency = 1;
+  let CompleteModel = 0;
+}
+def : ProcessorModel<"trial-unit", TrialUnitModel, []>;
 
 def @ID@ : Target {
   let InstructionSet = @ID@InstrInfo;
