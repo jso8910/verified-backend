@@ -111,6 +111,21 @@ select test_only_inside
   OR rd=$a -> $dst rs=$c
 ";
 
+/// The only rule for a comparison whose result is a value. It is right, and much slower than it has
+/// to be. So the opposite comparison is cheaper by a branch than by this rule and `xor`. The
+/// constant only keeps it away from other code: it does not change the sign.
+pub const SLOW_SIGN: &str = "test_slow_sign";
+const SLOW_SIGNS: &str = "
+select test_slow_sign
+  (lts (xor $a 345) 0)
+  MOV rd=$b rs=$a
+  MOV rd=$c rs=$b
+  MOV rd=$d rs=$c
+  MOV rd=$e rs=$d
+  MOV rd=$f rs=$e
+  SRLI rd=$f -> $dst shamt=31
+";
+
 /// Writes a small constant to the register of the first argument. So it fits only where the
 /// result is there. A test prefers it.
 pub const TO_ARGUMENT: &str = "test_constant_to_argument";
@@ -657,9 +672,12 @@ pub fn all_rules(model: &TargetModel) -> (RuleSet, Vec<Query>) {
          rewrite test_rewritten_constant\n  (value #c)\n  if c == {REWRITTEN}\n  (value 7)\n"
     );
     set.rules.extend(
-        RuleSet::parse(model, &(text + BRANCHES + AVERAGES + ONLY_INSIDE))
-            .unwrap()
-            .rules,
+        RuleSet::parse(
+            model,
+            &(text + BRANCHES + AVERAGES + ONLY_INSIDE + SLOW_SIGNS),
+        )
+        .unwrap()
+        .rules,
     );
     for (index, (pattern, condition, sum)) in NESTED.into_iter().enumerate() {
         let mark = nested_mark(index);

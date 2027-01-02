@@ -102,7 +102,7 @@ An entry has one of four states:
 - **Covered:** the compiler can always do it with these rules alone. It can still take a branch for a `select` or a comparison, if that is [cheaper](instruction-costs.md#the-cheapest-way-to-write-an-expression).
 - **Open:** it cannot, or not for all constants. For a required entry, this is an error. Without a rule for an optional one, LLVM avoids making it, uses other operations, or calls a library function. The compiler can also branch for comparisons and `select`.
 - **Undecided:** the list gave up on an optional entry, [see below](#how-it-is-decided). This is no error.
-- **Broken:** a rule is there for it, but the compiler finds no way with it, or no rule can write the result of a `rewrite` for it. This is an error for optional entries too.
+- **Broken:** a rule is there for it, but the compiler finds no way with it, or no rule can write the result of a `rewrite` for it. This is an error for optional entries too. An entry is not broken if the compiler finds another way. For example, with a rule for `eq` but none for `xor`, `ne` is open if there are rules for constants, because the compiler branches, and broken otherwise.
 
 `vb generate` refuses rules with errors and names each entry. It only prints the optional entries that are open, and the warnings.
 

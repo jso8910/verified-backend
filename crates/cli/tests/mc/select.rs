@@ -17,7 +17,7 @@ use rand::{RngExt, SeedableRng, rngs::StdRng, seq::IndexedRandom};
 use crate::{
     calls::{low_bits, words},
     codegen::fixture,
-    frames, rules, run,
+    frames, rules, run, test_rules,
     tools::{ElfFile, Tools, undefined_values},
 };
 
@@ -655,6 +655,49 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
         let add = (add.expect("it can add 0"), &zero);
         let uses = count_preferred(model, tools, &library, add, &option);
         assert_eq!(uses[1], uses[0], "{option} adds 0 for a copy");
+    }
+    if rules::has_test_rules(isa) {
+        check_dear_opposite(model, tools);
+    }
+}
+
+/// A comparison whose opposite has a rule, where a branch with the constants 1 and 0 costs less
+/// than this rule and `xor` (Q651). The opposite itself uses the rule.
+fn check_dear_opposite(model: &TargetModel, tools: &Tools) {
+    let function = |name: &str, comparison: &str| {
+        format!(
+            "define i32 @{name}(i32 %a) {{\n  %x = xor i32 %a, 345\n  \
+             %c = icmp {comparison} i32 %x, 0\n  %r = zext i1 %c to i32\n  ret i32 %r\n}}\n"
+        )
+    };
+    let ir = [function("negative", "slt"), function("positive", "sge")].concat();
+    for level in ["-O2", "-O0"] {
+        let name = format!("dear-opposite{level}.ll");
+        let program = run::compile(tools, &name, &ir, &[level, "-verify-machineinstrs"], &[]);
+        let mut caller = program.caller();
+        for a in [0, 1, 345, 0x7fff_ffff, 0x8000_0000, 0xffff_ffff] {
+            let is_negative = u32::from((a as i32) < 0);
+            for (name, expected) in [("negative", is_negative), ("positive", 1 - is_negative)] {
+                let found = run::call(&program, &mut caller, name, &[a]);
+                assert_eq!(found[0], expected, "{level}: {name} of {a:#x}");
+            }
+        }
+
+        // Otherwise, this could pass without the branch.
+        let print = format!("-{}-test-costs", model.names.triple);
+        let stop = "-stop-after=instruction-select";
+        let run = tools.llc(&[level, stop, &print, "-o", "-"], &tools.path(&name));
+        run.succeeded();
+        let ways = |function: &str| -> Vec<Vec<&str>> {
+            let start = format!("costs {function} in ");
+            let lines = run.errors.lines().filter(|line| line.starts_with(&start));
+            lines.map(|line| line.split(' ').collect()).collect()
+        };
+        let uses = |function, rule| ways(function).iter().any(|way| way.contains(&rule));
+        let [by_rule, by_branch] = [test_rules::SLOW_SIGN, "P_SELECT"];
+        assert!(uses("negative", by_rule), "{level}: {}", run.errors);
+        assert!(uses("positive", by_branch), "{level}: {}", run.errors);
+        assert!(!uses("positive", by_rule), "{level}: {}", run.errors);
     }
 }
 
