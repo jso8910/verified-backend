@@ -29,6 +29,8 @@ mod applied;
 mod attacks;
 #[path = "common/base.rs"]
 mod base;
+#[path = "optimization/better_rules.rs"]
+mod better_rules;
 #[allow(dead_code)] // This file needs only a few of them.
 mod common;
 #[path = "optimization/files.rs"]
@@ -45,6 +47,8 @@ mod leading;
 mod measuring;
 #[path = "optimization/questions.rs"]
 mod one_question;
+#[path = "common/saved.rs"]
+mod saved;
 #[path = "optimization/search_again.rs"]
 mod search_again;
 #[path = "optimization/shares.rs"]

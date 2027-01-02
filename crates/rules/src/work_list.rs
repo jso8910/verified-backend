@@ -2316,9 +2316,11 @@ mod tests {
         });
         let more = more.collect::<Vec<_>>().join("\n");
         let more = RuleSet::parse(&model, &more).unwrap();
-        rules.rules.extend(more.rules);
+        // `constant` costs the same, and the first rule in the file wins. After it, each of these
+        // rules is never used, and to find that out takes more questions of another kind.
+        rules.rules.splice(0..0, more.rules);
         let [known, asked] = compare_facts(&model, &rules);
-        // A solver that is asked anyway gets the questions from before: 38.
+        // A solver that is asked anyway gets the questions from before: 37.
         assert!(known <= 12, "{known} questions, not {asked}");
     }
 }

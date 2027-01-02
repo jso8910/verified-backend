@@ -21,9 +21,9 @@ use cli::{
     versions,
 };
 use harness::{
-    Beginning, Calculations, Compiler, Measuring, Optimization, default_folder, folder_in,
-    full_name, lines_in,
-    log::{Event, complete, parse},
+    Beginning, Calculations, Compiler, Measuring, Optimization, Run, TakenRules, default_folder,
+    folder_in, full_name, lines_in,
+    log::{Event, Line, complete, parse},
     log_of,
 };
 use model::TargetModel;
@@ -106,7 +106,13 @@ pub fn usage() -> String {
          Only the designer may use --raise-budget-to.\n       \
          vb {FINAL_RULES} <run>/<optimization whose work has ended>\n           \
          [--seconds <limit for each way to prove a rule, usually the last one of its log>]\n           \
-         {PROOFS_AT_ONCE}",
+         {PROOFS_AT_ONCE}\n       \
+         vb {BETTER_RULES} <finished run>/<name for its new part> <finished run with a search>\n           \
+         [--seconds <limit for each way to prove a rule, usually the last one of the run>]\n           \
+         [--search-again <the rule of the run that the prover refuses now>]\n           \
+         {PROOFS_AT_ONCE}\n           \
+         Try it on a copy of the run first: if the prover refuses a rule, for example because\n           \
+         --search-again is missing, the log of the run says so for good.",
         efforts = runner::Effort::NAMES.join("|"),
     )
 }
@@ -442,8 +448,11 @@ pub struct FinalRules {
 impl FinalRules {
     /// `place` is `RUN/NAME`.
     pub fn parse(place: &str, arguments: &[&str]) -> Result<Self, String> {
+        Self::from_values(place, super::run::named(arguments, &[])?)
+    }
+
+    fn from_values(place: &str, mut values: BTreeMap<&str, &str>) -> Result<Self, String> {
         let (run, name) = parts(place)?;
-        let mut values = super::run::named(arguments, &[])?;
         let limit = values.remove("--seconds");
         let limit = limit.map(|limit| seconds("--seconds", limit)).transpose()?;
         let mut settings = harness::Settings::new(limit.unwrap_or_default());
@@ -460,14 +469,18 @@ impl FinalRules {
     /// The ISA, from the log. Without `--seconds`, this also takes the last limit for proofs in
     /// it. `logs` is the folder of all runs.
     pub fn read_log(&mut self, scope: &Scope, logs: &Path) -> Checked<String> {
-        let log = log_of(logs, &full_name(&self.run, &self.name)).map_err(Error::msg)?;
-        let log = scope.read(log)?;
-        // Before anything else, because an error about a line can quote it.
-        require_public_text(log.lines().next().unwrap_or_default())?;
-        let lines = parse(complete(log.as_bytes())).map_err(Error::msg)?;
+        let name = full_name(&self.run, &self.name);
+        self.read_log_of(scope, logs, &name)
+    }
+
+    fn read_log_of(&mut self, scope: &Scope, logs: &Path, name: &str) -> Checked<String> {
+        let lines = public_lines(scope, logs, name)?;
         if !self.has_limit {
             let last = lines.iter().rev().find_map(|line| match &line.event {
-                Event::Continued { proof_seconds, .. } => Some(*proof_seconds),
+                Event::Continued { proof_seconds, .. } | Event::Started { proof_seconds, .. } => {
+                    Some(*proof_seconds)
+                }
+                Event::BetterRules(better) => Some(better.proof_seconds),
                 Event::Optimizes(start) => Some(start.proof_seconds),
                 _ => None,
             });
@@ -490,6 +503,115 @@ impl FinalRules {
         }
         write_rules(model, (logs, finished), names, self.settings)
     }
+}
+
+/// The lines of a log that everybody may see.
+fn public_lines(scope: &Scope, logs: &Path, name: &str) -> Checked<Vec<Line>> {
+    let log = scope.read(log_of(logs, name).map_err(Error::msg)?)?;
+    // Before anything else, because an error about a line can quote it.
+    require_public_text(log.lines().next().unwrap_or_default())?;
+    parse(complete(log.as_bytes())).map_err(Error::msg)
+}
+
+/// The command that gives a finished run the better rules of a new search without an LLM.
+pub const BETTER_RULES: &str = "better-rules";
+
+/// `vb better-rules`: what it needs before the model of the ISA.
+pub struct BetterRules {
+    /// The run, and the name of its new part.
+    part: FinalRules,
+    search: String,
+    /// A rule of the run that the prover refuses now.
+    search_again: Option<String>,
+}
+
+impl BetterRules {
+    /// `place` is `RUN/PART`.
+    pub fn parse(place: &str, search: &str, arguments: &[&str]) -> Result<Self, String> {
+        let mut values = super::run::named(arguments, &[])?;
+        let search_again = values.remove("--search-again").map(str::to_owned);
+        Ok(Self {
+            part: FinalRules::from_values(place, values)?,
+            search: search.into(),
+            search_again,
+        })
+    }
+
+    /// As [`FinalRules::read_log`], from the log of the run.
+    pub fn read_log(&mut self, scope: &Scope, logs: &Path) -> Checked<String> {
+        // The harness reads it later, and its errors can quote it too.
+        public_lines(scope, logs, &self.search)?;
+        let run = self.part.run.clone();
+        self.part.read_log_of(scope, logs, &run)
+    }
+
+    pub fn take(
+        self,
+        model: &TargetModel,
+        (logs, finished): (&Path, &Path),
+    ) -> Result<String, String> {
+        let Self {
+            part,
+            search,
+            search_again,
+        } = self;
+        let names = (&*part.run, &*part.name);
+        let versions = versions(model).map_err(|error| error.to_string())?;
+        let taken = Run::take_better_rules(
+            model,
+            logs,
+            names,
+            (&search, search_again.as_deref()),
+            finished,
+            part.settings,
+            &versions,
+        )?;
+        for problem in &taken.problems {
+            eprintln!("{problem}");
+        }
+        Ok(text_of(&taken, names, &search))
+    }
+}
+
+fn text_of(taken: &TakenRules, (run, part): (&str, &str), search: &str) -> String {
+    let mut lines = vec![];
+    match &taken.better {
+        None => lines.push(format!(
+            "The search {search} has no better rule for the run {run} that can be \
+             used wherever the old one can, so nothing was written."
+        )),
+        Some(better) => {
+            lines.push(match taken.was_there {
+                true => {
+                    format!("The run {run} had the better rules of the search {search} already:")
+                }
+                false => format!("The run {run} has the better rules of the search {search} now:"),
+            });
+            if let Some(again) = &better.searched_again {
+                lines.push(format!(
+                    "- `{}` instead of `{}`, which the prover refuses now: {}",
+                    again.new_name, again.old_name, again.reason
+                ));
+            }
+            for one in &better.replaced {
+                let (old, new, costs) = (&one.old_name, &one.new_name, &one.costs);
+                lines.push(format!("- `{new}` instead of `{old}`. {costs}"));
+            }
+            let origin = full_name(run, part);
+            lines.push(format!("The origin of the new rules is `search:{origin}`."));
+            if !better.never_used.is_empty() {
+                lines.push("The compiler never uses these rules any more:".into());
+            }
+            let never_used = better.never_used.iter();
+            lines.extend(never_used.map(|warning| format!("- {warning}")));
+        }
+    }
+    if !taken.not_compared.is_empty() {
+        lines.push("Not compared, so the old rules stay:".into());
+    }
+    let not_compared = taken.not_compared.iter();
+    lines.extend(not_compared.map(|reason| format!("- {reason}")));
+    lines.join("\n") + "\n"
 }
 
 /// Calls `work` with what calculates for the checks of an optimization. It must write its result

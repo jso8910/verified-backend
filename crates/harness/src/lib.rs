@@ -54,6 +54,7 @@ mod texts;
 mod times;
 pub mod tools;
 mod unnoticed;
+mod unused_name;
 mod worthwhile;
 
 pub use calculations::{Calculations, Job as CalculationJob};
@@ -67,7 +68,7 @@ pub use optimization::{
 pub use origins::{ReadLog, full_name, origin_mismatches};
 pub use proved::{Change, Logged, NotProved, rules_after};
 pub use review::{missing, work_list};
-pub use run::{CheckedRules, Run, SearchSummary};
+pub use run::{CheckedRules, Run, SearchSummary, TakenRules};
 pub use shared::{
     Contradictions, INCOMPLETE, LargerRules, Settings, default_folder, files_of, log_of, proofs_in,
 };

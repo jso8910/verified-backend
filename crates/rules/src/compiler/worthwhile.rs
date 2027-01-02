@@ -1,6 +1,6 @@
 //! What a rule saves. It only says what the instructions cost with it and without it. Who asks
 //! decides what to do with a rule that saves nothing.
-use std::{collections::HashSet, rc::Rc};
+use std::rc::Rc;
 
 use super::{
     Compiler, Match, NoCosts, Path, Prepared, Register, Tree, everything, extract, holds, name,
@@ -133,49 +133,80 @@ impl Compiler<'_> {
         Ok(sides)
     }
 
-    /// The rules that can be used wherever this one can: with all registers that it takes, and
-    /// at least as late, because some rules are not possible any more while flags are in use or
-    /// after registers are chosen. It is one of them.
-    pub(super) fn usable_instead(&self, index: usize) -> Vec<bool> {
+    /// Which rules count when a rule is compared with the others: first those that can be used
+    /// wherever it can, and then all of them, like in the real compiler (Q650). Each list has the
+    /// rule itself. There is only one if both are the same.
+    ///
+    /// Fewer rules can have a cheaper way than more, because a last resort never wins against a
+    /// rule. And only the first list shows what is left where the others cannot be used. So a rule
+    /// is only useless if both lists say so.
+    pub(super) fn compared_with(&self, index: usize) -> Vec<Vec<bool>> {
+        let mut lists = vec![self.usable_instead(index), vec![true; self.rules.len()]];
+        lists.dedup();
+        lists
+    }
+
+    /// The rules that can be used wherever this one can. It is one of them. The others
+    /// - can have each operand in all registers that this one takes for any of its operands, and
+    ///   their result in all that it takes for its result (Q637, Q642). The program around the rule
+    ///   does not see the registers of other values,
+    /// - need no more additional registers, because there can be no free one, for example while the
+    ///   stack pointer moves (Q641), also not with the result in the stack pointer, if it can be
+    ///   there (Q649), and
+    /// - are possible at least as late, because some rules are not possible any more while flags are
+    ///   in use or after registers are chosen.
+    fn usable_instead(&self, index: usize) -> Vec<bool> {
         let own = &self.rules[index];
-        // The registers that at least one of its values can be in.
-        let taken: HashSet<_> = own.classes.iter().flatten().collect();
+        let has_all = |class: &Vec<_>, taken: &[_]| taken.iter().all(|one| class.contains(one));
         let is_wide = |other: &Prepared| {
-            let is_in_all = |register| other.classes.iter().all(|class| class.contains(register));
-            taken.iter().all(|register| is_in_all(register))
+            let is_input = |taken| other.inputs.iter().all(|class| has_all(class, taken));
+            own.inputs.iter().all(|taken| is_input(taken))
+                && (own.result.iter().zip(&other.result))
+                    .all(|(taken, class)| has_all(class, taken))
         };
+        // See `Registers::additional`. For a `rewrite` rule, it is 0.
+        let additional = |one: &Prepared| one.cost.cost.registers;
+        let needs_no_more = |other: &Prepared| {
+            let for_sp = (own.additional_for_sp.iter()).zip(other.additional_for_sp);
+            additional(other) <= additional(own)
+                && for_sp.into_iter().all(|(own, other)| other <= *own)
+        };
+        let is_instead =
+            |other: &Prepared| other.latest >= own.latest && needs_no_more(other) && is_wide(other);
         let others = self.rules.iter().enumerate();
-        let is_usable = others
-            .map(|(number, other)| number == index || other.latest >= own.latest && is_wide(other));
+        let is_usable = others.map(|(number, other)| number == index || is_instead(other));
         is_usable.collect()
     }
 
     /// What a selection rule of this compiler costs, and what the cheapest instructions for
-    /// its pattern cost without it, by cases like [`Self::compare_sides`]. Only the rules that
-    /// can be used wherever it can count (Q527).
-    pub fn compare_selection(&self, name: &str) -> Result<Vec<Sides>, NotCompared> {
+    /// its pattern cost without it, by cases like [`Self::compare_sides`]. There is one answer
+    /// for each list of [`Self::compared_with`], in that order.
+    pub fn compare_selection(&self, name: &str) -> Vec<Result<Vec<Sides>, NotCompared>> {
         let mut rules = self.rules.iter();
         let own = rules.position(|own| own.rule.name == name && !own.rule.steps().is_empty());
         let Some(index) = own else {
             let error = format!("no `select` rule has the name `{name}`");
-            return Err(NotCompared::failed(error));
+            return vec![Err(NotCompared::failed(error))];
         };
-        let (tree, path) = self.own_program(index).map_err(NotCompared::failed)?;
-        let Some(path) = path else {
-            return Ok(vec![]);
+        let (tree, path) = match self.own_program(index) {
+            Ok((tree, Some(path))) => (Rc::new(tree), path),
+            Ok((_, None)) => return vec![Ok(vec![])],
+            Err(error) => return vec![Err(NotCompared::failed(error))],
         };
-        let mut is_used = self.usable_instead(index);
-        is_used[index] = false;
         let Prepared { rule, cost, .. } = &self.rules[index];
-        let old = self.costs(&is_used, &Rc::new(tree), &[], rule.into, path);
-        let old = old.map_err(NotCompared::at(Side::Before))?;
-        let sides = old.into_iter().map(|old| Sides {
-            path: old.path,
-            before: old.cost,
-            after: Some(cost.cost),
-            is_estimate: old.is_estimate,
-        });
-        Ok(sides.collect())
+        let compare = |mut is_used: Vec<bool>| {
+            is_used[index] = false;
+            let old = self.costs(&is_used, &tree, &[], rule.into, path.clone());
+            let old = old.map_err(NotCompared::at(Side::Before))?;
+            let sides = old.into_iter().map(|old| Sides {
+                path: old.path,
+                before: old.cost,
+                after: Some(cost.cost),
+                is_estimate: old.is_estimate,
+            });
+            Ok(sides.collect())
+        };
+        self.compared_with(index).into_iter().map(compare).collect()
     }
 
     /// The constants for which a `combine` rule applies, if there are any.

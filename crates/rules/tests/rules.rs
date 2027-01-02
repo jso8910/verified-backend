@@ -38,6 +38,7 @@ use rules::{
     number::Number,
     operation::{Binary, Comparison, Operation},
     registers::{Assignment, Registers},
+    stack_pointer::StackPointer,
     test::{About, Case, Chosen, Failure, Placement, assign, test},
     work_list::{Cycles, Entry, NoList, State as Coverage, Warning, WorkList, cycles},
 };
@@ -1217,6 +1218,152 @@ fn one_constant_decides_whether_a_rule_is_hidden() {
         });
         assert_eq!(found.collect::<Vec<_>>(), hidden, "{conditions:?}");
     }
+}
+
+/// The first rule of two, if only the second one is never used.
+fn hides_the_second(model: &TargetModel, rules: &RuleSet) -> bool {
+    let warnings = WorkList::new(model, rules).unwrap().warnings;
+    let never = "it is never used: there is always a better way without it";
+    let mut hidden = warnings.iter().filter(|w| w.text.starts_with(never));
+    let first = hidden.next().map(|warning| &*warning.rule);
+    assert!(matches!(first, None | Some("second")) && hidden.next().is_none());
+    first.is_some()
+}
+
+/// Q637, Q641 and Q642: what a rule must be able to do so that another one is never used.
+#[test]
+fn a_rule_hides_another_one_only_where_it_can_be_used() {
+    let set = |model: &TargetModel, pattern: &str, rules: [&str; 2]| {
+        let [first, second] = rules;
+        let text =
+            format!("select first\n{pattern}\n{first}\n\nselect second\n{pattern}\n{second}\n");
+        let mut set = RuleSet::parse(model, &text).unwrap();
+        for rule in &mut set.rules {
+            rule.moves_sp = Some(StackPointer::May);
+        }
+        set
+    };
+    toymin().with(|model| {
+        let hides = |rules| hides_the_second(model, &set(model, "(add $a $b)", rules));
+        // The value in between is never in the stack pointer, but nobody around the rule sees it.
+        let copied = "MOV rd=$t ra=$a\nADD rd=$dst ra=$t rb=$b";
+        assert!(hides([copied, copied]));
+        // Better, but both copies are there at the same time.
+        let two = "MOV rd=$t ra=$a\nMOV rd=$u ra=$b\nADD rd=$dst ra=$t rb=$u";
+        let long = "MOV rd=$t ra=$a\nMOV rd=$u ra=$t\nMOV rd=$v ra=$u\nADD rd=$dst ra=$v rb=$b";
+        assert!(!hides([two, long]));
+        assert!(hides([two, two]));
+        assert!(hides([copied, two]));
+
+        // Whether the result can be the stack pointer. The operands can be, in both rules (Q642).
+        use StackPointer::{May, MustNot, Unknown};
+        for (first, second, is_hidden) in [
+            (MustNot, May, false),
+            (Unknown, May, false),
+            (MustNot, MustNot, true),
+            (Unknown, Unknown, true),
+            (May, MustNot, true),
+        ] {
+            let mut rules = set(model, "(add $a $b)", [copied, copied]);
+            rules.rules[0].moves_sp = Some(first);
+            rules.rules[1].moves_sp = Some(second);
+            let hides = hides_the_second(model, &rules);
+            assert_eq!(hides, is_hidden, "{first:?} {second:?}");
+        }
+
+        // Only operands.
+        let store = "SW rs=$b imm=0 ra=$a";
+        let hides = |rules| hides_the_second(model, &set(model, "(store32 $a $b)", rules));
+        assert!(hides([store, store]));
+    });
+    // `SETLR` and `MOVLR` write and read `r3`. So `$a` can be there, except if something reads it
+    // after that.
+    toyshort_with_implicit_r3().with(|model| {
+        let hides = |rules| hides_the_second(model, &set(model, "(copy $a)", rules));
+        let (again, once) = (
+            "SETLR rs=$a\nMOV rd=$dst rs=$a",
+            "SETLR rs=$a\nMOVLR rd=$dst",
+        );
+        assert!(!hides([again, once]));
+        assert!(hides([again, again]) && hides([once, once]));
+
+        // All inputs count, and not only the first one. What is read after the `SETLR` cannot be in
+        // `r3`.
+        let hides = |rules| hides_the_second(model, &set(model, "(store32 $a $b)", rules));
+        let store = "SW rs=$b imm=0 rb=$a\n";
+        let neither = format!("CMP rs=$a rb=$b\n{store}SETLR rs=$a");
+        let [a, b, both] = [
+            "SETLR rs=$b\nCMP rs=$a rb=$a",
+            "SETLR rs=$a\nCMP rs=$b rb=$b",
+            "SETLR rs=$a\nCMP rs=$a rb=$b",
+        ]
+        .map(|last| format!("{store}{last}"));
+        for rule in [&a, &b, &both, &neither] {
+            assert!(hides([&neither, rule]), "{rule}");
+        }
+        assert!(hides([&both, &both]));
+        for rule in [&a, &b] {
+            assert!(
+                !hides([&both, rule]),
+                "its other input can be in `r3`: {rule}"
+            );
+            assert!(!hides([rule, &neither]), "one of its inputs cannot: {rule}");
+        }
+    });
+}
+
+/// Q650: a rule is only never used if it is useless beside all rules too. Here the constant does not
+/// count for `second`, because its rule cannot write the stack pointer. Without it, the `select`
+/// inside takes the opposite one as its last resort, for 3 cycles. Beside it, the rule `general`
+/// wins, for 5.
+///
+/// **This depends on a last resort that never wins against a rule.** Q337 b changes that.
+#[test]
+fn a_rule_is_only_hidden_if_it_is_beside_all_rules_too() {
+    let others = "select opposite\n(select (eq $a #c) $b $c)\nSFNEI ra=$a imm=c\n\
+                  CMOV rd=$dst ra=$c rb=$b\n\n\
+                  select sum\n(add $a $b)\nADD rd=$dst ra=$a rb=$b\n\n";
+    let constant = "select constant\n(value #c)\nMOVHI rd=$t imm=zext(c + 32768 >> 16, 16)\n\
+                    XORI rd=$dst ra=$t imm=c\n\n";
+    let general = "select general\n(select (ne $a $b) $c $d)\nSFEQ ra=$b rb=$a\n\
+                   CMOV rd=$dst ra=$d rb=$c\n\n";
+    let second = "select second\n(add (select (ne $a #c) $b $c) $d)\nSFEQI ra=$a imm=c\n\
+                  CMOV rd=$t ra=$c rb=$b\nADD rd=$u ra=$t rb=$d\nORI rd=$dst ra=$u imm=0\n\n";
+    (isa_or1k::machine(), isa_or1k::abi::abi()).with(|model| {
+        for (rules, is_hidden) in [
+            (vec![others, second], true),
+            (vec![others, constant, general, second], false),
+        ] {
+            let mut rules = RuleSet::parse(model, &rules.concat()).unwrap();
+            for rule in &mut rules.rules {
+                rule.moves_sp = Some(match rule.name == "constant" {
+                    true => StackPointer::MustNot,
+                    false => StackPointer::May,
+                });
+            }
+            assert_eq!(hides_the_second(model, &rules), is_hidden);
+        }
+    });
+}
+
+/// Q643: a `rewrite` needs the rules for its result. If they do not count, there is no way at all,
+/// and that is not a better one.
+#[test]
+fn a_rewrite_is_only_hidden_by_another_way() {
+    let rewrite = "rewrite second\n(shl $a 1)\n(add $a $a)\n\n";
+    let first = "select first\n(shl $a 1)\nADD rd=$dst ra=$a rb=$a\n\n";
+    // Needs an additional register, so it does not count for the rewrite, which has none.
+    let sum = "select sum\n(add $a $b)\nMOV rd=$t ra=$a\nMOV rd=$u ra=$b\n\
+               ADD rd=$dst ra=$t rb=$u\n\n";
+    toymin().with(|model| {
+        for (rules, is_hidden) in [
+            (vec![sum, rewrite], false),
+            (vec![sum, first, rewrite], true),
+        ] {
+            let rules = RuleSet::parse(model, &rules.concat()).unwrap();
+            assert_eq!(hides_the_second(model, &rules), is_hidden);
+        }
+    });
 }
 
 #[test]

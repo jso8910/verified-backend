@@ -306,6 +306,7 @@ impl<'a> OptimizationReport<'a> {
             | Event::Assigned { .. }
             | Event::Searched(_)
             | Event::SearchChecked(_)
+            | Event::BetterRules(_)
             | Event::NeededRules { .. } => {}
         }
         Ok(())

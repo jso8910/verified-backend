@@ -12,7 +12,7 @@ use search::Versions;
 
 use crate::{
     log::{Contradiction, Earlier, Event, Line, SearchedAgain, StackPointer, Verdict, word},
-    proved::{Logged, Marked, NotProved, contradiction, rules_after},
+    proved::{Logged, Marked, NotProved, contradiction, refusals_in, rules_after, rules_of_run},
     tools::{Call, CheckArguments},
 };
 
@@ -87,6 +87,9 @@ pub struct Answers {
     /// [`Rule::without_names`] of each text, because reading one can need the solver. `None` if
     /// it is not a rule any more.
     rules: BTreeMap<String, Option<Rule>>,
+    /// What a later part of the run refuses, with its line. It only counts after the change with
+    /// this number: without that, the run still has the old rule.
+    refusal: Option<(u64, SearchedAgain)>,
 }
 
 #[derive(Clone)]
@@ -144,15 +147,25 @@ impl Answers {
         answers
     }
 
-    /// The answers in the log of this run about the rules that it has at its end. An
+    /// The answers in the log of this run about its rules, see [`rules_of_run`]. An
     /// optimization compares its own answers with them too, because it need not start with
     /// these rules, and they are still used (Q317).
     pub fn of_run(model: &TargetModel, run: &str, lines: &[Line]) -> Result<Self, String> {
-        let rules = rules_after(model, lines)?;
-        Self::read(model, lines).about(model, run, &rules)
+        let rules = rules_of_run(model, lines)?;
+        let answers = Self::read(model, lines).about(model, run, &rules)?;
+        Ok(answers.with_refusals(model, run, lines))
     }
 
-    /// Only the answers about these rules, which the run has at its end, see [`Self::of_run`].
+    /// Adds what later parts of this run have refused. The run does not have these rules any
+    /// more, but a "proved" about one of them still contradicts the refusal.
+    pub fn with_refusals(mut self, model: &TargetModel, run: &str, lines: &[Line]) -> Self {
+        for (line, again) in refusals_in(lines) {
+            self.add_refused(model, again, line, Some(run));
+        }
+        self
+    }
+
+    /// Only the answers about these rules, each as one of this run, see [`Self::of_run`].
     pub fn about(self, model: &TargetModel, run: &str, rules: &[Logged]) -> Result<Self, String> {
         let mut answers = self;
         let rules = rules.iter().map(|rule| {
@@ -185,10 +198,10 @@ impl Answers {
     }
 
     /// These answers of a run, without each "proved" that does not count any more in an
-    /// optimization whose log has this (Q570): one about this rule with any names (Q613), from
-    /// before the refusal, and known to be from another version than the one that refused it.
-    /// Everything else still counts, such as an answer about the stack pointer. Nobody may use
-    /// this for the answers of an optimization.
+    /// optimization whose log has this (Q570), or in the run (Q623): one about this rule with any
+    /// names (Q613), from before the refusal, and known to be from another version than the one
+    /// that refused it. Everything else still counts, such as an answer about the stack pointer.
+    /// Nobody may use this for the answers of an optimization.
     pub fn without_refused(&self, model: &TargetModel, again: &SearchedAgain) -> Self {
         let old = &again.old.text;
         let old = self.rule(old).cloned().or_else(|| read_rule(model, old));
@@ -205,12 +218,19 @@ impl Answers {
         answers
     }
 
-    /// The start of an optimization has refused this rule, and only its first line says so. It
-    /// counts like every other "wrong". `log` is the one with this line, if it is another one.
-    pub fn add_refused(&mut self, model: &TargetModel, again: &SearchedAgain, log: Option<&str>) {
+    /// The start of an optimization or a later part of a run has refused this rule, and only
+    /// this line says so. It counts like every other "wrong". `log` is the one with this line,
+    /// if it is another one.
+    pub fn add_refused(
+        &mut self,
+        model: &TargetModel,
+        again: &SearchedAgain,
+        line: u64,
+        log: Option<&str>,
+    ) {
         let verdict = Said::Rule(Verdict::Wrong);
         let logged = Earlier {
-            line: 0,
+            line,
             prover: Some(again.prover.clone()),
         };
         self.add_logged(model, again.old.text.clone(), verdict, logged, log);
@@ -236,6 +256,9 @@ impl Answers {
             })?;
             let line = logged.line + 1;
             why.reason += &format!(". The other answer is in line {line} of the log");
+            if let Some(run) = &answer.run {
+                why.reason += &format!(" of the run {run}");
+            }
             Some(why)
         });
         found.collect()
@@ -257,10 +280,21 @@ impl Answers {
         if let Event::Started { prover, .. } | Event::Continued { prover, .. } = event {
             self.prover.clone_from(prover);
         }
+        if let Event::BetterRules(better) = event {
+            self.prover = Some(better.prover.clone());
+            let again = better.searched_again.clone();
+            self.refusal = again.map(|again| (number, again));
+        }
+        if let Event::Changed(change) = event
+            && let Some((line, again)) = self.refusal.take_if(|(line, _)| *line == change.call())
+        {
+            *self = self.without_refused(model, &again);
+            self.add_refused(model, &again, line, None);
+        }
         if let Event::Optimizes(start) = event {
             self.prover = Some(start.prover.clone());
             if let Some(again) = &start.searched_again {
-                self.add_refused(model, again, None);
+                self.add_refused(model, again, number, None);
             }
         }
         let Some(questions) = event.questions() else {
@@ -613,6 +647,46 @@ mod tests {
                 ..again.clone()
             };
             assert_eq!(answers.without_refused(model, &later).all.len(), 1);
+        }
+    }
+
+    /// Q623: the refusal of a later part of the run counts instead of the old "proved", but only
+    /// with the change. Without it, the run still has the old rule.
+    #[test]
+    fn a_later_part_refuses_a_rule_with_its_change() {
+        let model = model("toymin");
+        let wrong = "select add\n  (add $a $b)\n  SUB rd=$dst ra=$a rb=$b";
+        let version = |tool: &str| json!({ "specification": "s", "tool": tool, "z3": "1" });
+        let event = |event| serde_json::from_value::<Event>(event).unwrap();
+        let old = event(json!({ "continued": {
+            "proof_seconds": 1.0, "question_seconds": 1.0, "prover": version("old"),
+            "stack_pointer": [], "proofs": [{
+                "rule": "add", "text": wrong, "answer": "proved", "milliseconds": 1, "tested": "",
+            }],
+        } }));
+        let added = event(json!({ "changed": { "call": 0, "removed": [], "added": [wrong] } }));
+        let better = event(json!({ "better_rules": {
+            "part": "again", "search": "found", "search_log": "", "proof_seconds": 1.0,
+            "question_seconds": 1.0, "prover": version("now"), "replaced": [], "never_used": [],
+            "stack_pointer": [], "proofs": [], "searched_again": {
+                "optimization": "again", "old_name": "add", "old": { "text": wrong, "line": 0 },
+                "reason": "an example", "old_prover": version("old"), "prover": version("now"),
+                "lines_of_run": 2, "new_name": "new", "new": ADD,
+            },
+        } }));
+        let change = event(json!({ "changed": {
+            "call": 2, "removed": ["add"], "added": [ADD], "places": ["add"],
+        } }));
+        let all = log(vec![old, added, better, change]);
+        for (lines, expected) in [
+            (&all[..3], Said::Rule(Verdict::Proved)),
+            (&all[..], Said::Rule(Verdict::Wrong)),
+        ] {
+            let of_run = Answers::of_run(model, "run", lines).unwrap();
+            for answers in [Answers::read(model, lines), of_run] {
+                let said: Vec<_> = answers.all.iter().map(|one| one.said.word()).collect();
+                assert_eq!(said, [expected.word()]);
+            }
         }
     }
 }

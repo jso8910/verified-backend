@@ -18,8 +18,11 @@ use rules::{
 };
 use serde_json::Value;
 
+mod better_rules;
 mod search;
 mod search_report;
+pub use better_rules::TakenRules;
+pub(crate) use better_rules::is_no_part;
 pub use search::SearchSummary;
 use search::{Progress, Usable};
 
@@ -53,7 +56,7 @@ pub struct Selection {
     /// Set as soon as the search is complete. See [`Run::with_searches`].
     searches: OnceLock<Usable>,
     /// What [`mark_optimizations`] needs, with the folder of all runs first. Only a run that was
-    /// opened again can have optimizations.
+    /// opened again can have optimizations, and one that gets better rules.
     place: Option<(PathBuf, String, PathBuf)>,
 }
 
@@ -875,7 +878,7 @@ impl Entries {
     fn origin(&self, number: u64, run: &str) -> Result<Origin, String> {
         let source = self.sources.get(&number);
         let source = source.ok_or_else(|| no_source(number, LogOf::Run))?;
-        Ok(source(run.into()))
+        Ok(source.origin(run))
     }
 
     /// Whether an agent may see the steps of a submission for this rule: its own, and those

@@ -11,6 +11,7 @@ use super::common::LIMIT;
 pub const RUN: &str = "run";
 
 /// Right for toymin, each for another entry, in the order of the search.
+#[allow(dead_code)]
 pub const RULES: &str = "\
 select add
   (add $a $b)

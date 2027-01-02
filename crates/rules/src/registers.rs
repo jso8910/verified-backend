@@ -223,8 +223,8 @@ impl Registers {
 
     /// Whether the compiler can put the result `$dst` in this register.
     pub fn result_can_be(&self, register: ArchitecturalRegister) -> bool {
-        let mut classes = self.classes();
-        classes.any(|(name, class)| name == RESULT && class.contains(&register))
+        let class = self.result_class();
+        class.is_some_and(|class| class.contains(&register))
     }
 
     /// Only the choices with `$dst` in this register, if the rule has a `$dst`.
@@ -308,6 +308,18 @@ impl Registers {
         values.map(|value| (&*value.name, &*value.candidates))
     }
 
+    /// [`Self::classes`] of the operands of the pattern.
+    pub fn input_classes(&self) -> impl Iterator<Item = &[ArchitecturalRegister]> {
+        let inputs = self.values.iter().filter(|value| value.is_input);
+        inputs.map(|value| &*value.candidates)
+    }
+
+    /// The registers that the compiler can put the result `$dst` in, if the rule has one.
+    pub fn result_class(&self) -> Option<&[ArchitecturalRegister]> {
+        let mut classes = self.classes();
+        classes.find_map(|(name, class)| (name == RESULT).then_some(class))
+    }
+
     /// The registers that never change and that can hold each operand of the pattern, by
     /// its name. The compiler puts one there if the replacement of a rewrite names it
     /// (`replacement` and `allows` in `Rules.cpp`), so only if the operand has the same
@@ -319,6 +331,26 @@ impl Registers {
     pub fn constants(&self) -> impl Iterator<Item = (&str, &[ArchitecturalRegister])> {
         let inputs = self.values.iter().filter(|value| value.is_input);
         inputs.map(|value| (&*value.name, &*value.constants))
+    }
+
+    /// [`Self::additional`] if the result is in this register. None if it cannot be there. It can be
+    /// more than for any result: a value in between can usually share the register of the result,
+    /// but never the stack pointer.
+    pub fn additional_with_result_in(
+        self,
+        register: ArchitecturalRegister,
+        model: &TargetModel,
+        rule: &Rule,
+    ) -> Result<Option<usize>, String> {
+        if rule.into != Some(register) && !self.result_can_be(register) {
+            return Ok(None);
+        }
+        // What LLVM reserves for a pseudo-instruction does not depend on the result.
+        let registers = match rule.is_pseudo(model) {
+            true => self,
+            false => self.with_result_in(register),
+        };
+        registers.additional(model, rule).map(Some)
     }
 
     /// How many registers the rule needs at the same time besides its operands, its

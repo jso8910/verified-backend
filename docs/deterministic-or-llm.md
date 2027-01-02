@@ -60,6 +60,7 @@ Until the parts below exist, tests use [hand-written rules](../tests/unproved-ru
 | [Which share of the cycles each rule takes](harnesses.md#the-shares-of-the-rules) | Deterministic, from the cycles of the marked instructions. Agents and the orchestrator decide what to do with it. | Built and tested with a stand-in for LLVM, switched off | 6 |
 | The final report of an optimization | **LLM**, a new agent | [Built and tested](harnesses.md#leading-an-optimization), used by `vb run optimization` | 6 |
 | [The final rules of an optimization](harnesses.md#the-final-rules-of-an-optimization), and where each one is from | Deterministic, from the log and the proofs | Built and tested, used by `vb run optimization` and `vb final-rules` | 6 |
+| [Better rules of a new search for a finished run](harnesses.md#better-rules-for-a-finished-run) | Deterministic: it compares the costs, and proves all rules again | Built and tested as `vb better-rules`, not used yet | 6 |
 | Which measured submission to accept | **LLM**. Only proved ones can be accepted. | No | 6 |
 
 Steps 1 to 3 use no LLM at all.

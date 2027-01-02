@@ -10,7 +10,7 @@ use crate::{
     proved::{Marked, set_of},
     review::selection,
     texts::{answer, fill},
-    worthwhile::{Known, compare_all, is_combine, is_rewrite, shown_costs},
+    worthwhile::{Known, all_cases, compare_all, is_combine, is_rewrite, shown_costs},
 };
 
 /// The accepted rules before and after a submission.
@@ -22,8 +22,9 @@ pub struct Unnoticed<'m> {
     pub new: Vec<Marked<'m>>,
 }
 
-/// One text for each rule for which the costs do not show that the change is right. None if
-/// they allow all of it. An error says nothing about the rules.
+/// A text for each rule for which the costs do not show that the change is right. A new `select`
+/// rule can have a second one, which says that one comparison has no answer. None if they allow all
+/// of it. An error says nothing about the rules.
 pub fn cost_objections(
     cases: &Arc<KnownCases>,
     change: &Unnoticed,
@@ -62,21 +63,28 @@ pub fn cost_objections(
     }
     let ask = |asked: &[(RuleSet, Rule)], no_gain| {
         let asked = asked.iter().map(|(rules, rule)| (rules, rule));
-        compare_all(cases, asked, |rule, known| objection(rule, no_gain, &known))
+        compare_all(cases, asked, |rule, comparisons| {
+            objection(rule, no_gain, comparisons)
+        })
     };
     found.extend(ask(&removed, None)?.into_iter().flatten());
     let answers = ask(&added, Some("unnoticed twice"))?;
-    for ((_, rule), objection) in added.iter().zip(answers) {
-        let Some(objection) = objection else { continue };
+    for ((_, rule), objections) in added.iter().zip(answers) {
+        if objections.is_empty() {
+            continue;
+        }
         let own = change.new.iter().find(|new| new.rule().name == rule.name);
         // Perhaps the accepted rules alone are a reason. Then the agent hears that.
         let alone = match own.filter(|own| !is_combine(own.rule())) {
             Some(own) => {
                 ask(&[with(&change.before, own)], Some("unnoticed without gain"))?.remove(0)
             }
-            None => None,
+            None => vec![],
         };
-        found.push(alone.unwrap_or(objection));
+        found.extend(match alone.is_empty() {
+            true => objections,
+            false => alone,
+        });
     }
     Ok(found)
 }
@@ -103,7 +111,30 @@ fn about(rule: &Rule, what: &str, more: &[(&str, &dyn std::fmt::Display)]) -> St
 }
 
 /// `no_gain` is the text for a new `select` rule that saves nothing. A removed rule has none.
-fn objection(rule: &Rule, no_gain: Option<&str>, known: &Known) -> Option<String> {
+fn objection(rule: &Rule, no_gain: Option<&str>, comparisons: Vec<Known>) -> Vec<String> {
+    if no_gain.is_none() || is_combine(rule) {
+        let objection = objection_to(rule, no_gain, &all_cases(comparisons));
+        return objection.into_iter().collect();
+    }
+    // A new `select` rule only has to be better in one comparison (Q650).
+    let each = comparisons.iter();
+    let each: Option<Vec<_>> = each
+        .map(|known| objection_to(rule, no_gain, known))
+        .collect();
+    // The first text is enough, but if another comparison has no answer, the agent hears that too.
+    let has_answer =
+        |known: &Known| matches!(known, Ok(sides) if !sides.iter().any(|side| side.is_estimate));
+    let texts = each.unwrap_or_default().into_iter().zip(&comparisons);
+    let shown = texts
+        .enumerate()
+        .filter(|(at, (_, known))| *at == 0 || !has_answer(known));
+    let mut shown: Vec<_> = shown.map(|(_, (text, _))| text).collect();
+    shown.dedup();
+    shown
+}
+
+/// The same with the cases that count together.
+fn objection_to(rule: &Rule, no_gain: Option<&str>, known: &Known) -> Option<String> {
     let is_new = no_gain.is_some();
     let sides = match known {
         Ok(sides) => sides,
@@ -139,15 +170,22 @@ fn objection(rule: &Rule, no_gain: Option<&str>, known: &Known) -> Option<String
 }
 
 #[cfg(test)]
-mod tests {
-    use std::time::Duration;
+pub(crate) mod tests {
+    use std::{iter, time::Duration};
 
+    use isa_abi::Abi;
+    use isa_spec::machine::Machine;
     use model::TargetModel;
+    use rules::{
+        compiler::{Compiler, Free, Register, Stage, Tree},
+        number::Number,
+        operation::{Binary, Operation},
+    };
 
     use super::*;
     use crate::{
         common::{LIMIT, model, model_within},
-        worthwhile::ESTIMATED,
+        worthwhile::{ESTIMATED, Undecided},
     };
 
     const ADD: &str = "select add\n(add $a $b)\nADD rd=$dst ra=$a rb=$b";
@@ -162,6 +200,35 @@ mod tests {
     fn asked(before: &[&str], removed: &[&str], new: &[&str]) -> Vec<String> {
         asked_on(model("toymin"), before, removed, new)
     }
+
+    fn leaked(target: (Machine, Abi)) -> &'static TargetModel<'static> {
+        let (machine, abi) = Box::leak(Box::new(target));
+        Box::leak(Box::new(TargetModel::derive(machine, abi).unwrap()))
+    }
+
+    fn riscv() -> &'static TargetModel<'static> {
+        leaked((isa_riscv::machine(), isa_riscv::abi::ilp32()))
+    }
+
+    pub(crate) fn or1k() -> &'static TargetModel<'static> {
+        leaked((isa_or1k::machine(), isa_or1k::abi::abi()))
+    }
+
+    /// Q650: 2 cycles for each constant that fits.
+    pub(crate) const EQUAL: &str = "select equal\n(select (ne $a #c) $b $c)\nSFEQI ra=$a imm=c\n\
+                                    CMOV rd=$dst ra=$c rb=$b";
+    /// What is left without [`EQUAL`]. The constant has a value in between, so it does not count
+    /// where the result can be the stack pointer (Q649). Without it, the last resort is the opposite
+    /// condition, for 2 cycles too. Beside it, the rule for two registers wins, for 4 cycles.
+    ///
+    /// **Tests with these rules depend on a last resort that never wins against a rule.** Q337 b
+    /// changes that.
+    pub(crate) const WITHOUT_EQUAL: [&str; 3] = [
+        "select opposite\n(select (eq $a #c) $b $c)\nSFNEI ra=$a imm=c\nCMOV rd=$dst ra=$c rb=$b",
+        "select general\n(select (ne $a $b) $c $d)\nSFEQ ra=$b rb=$a\nCMOV rd=$dst ra=$d rb=$c",
+        "select constant\n(value #c)\nMOVHI rd=$t imm=zext(c + 32768 >> 16, 16)\n\
+         XORI rd=$dst ra=$t imm=c",
+    ];
 
     /// The rules are never proved here, so they may be wrong. Only what they cost counts.
     fn asked_on(
@@ -216,6 +283,161 @@ mod tests {
         let flags = "select flags\n(copy $a)\nMOV rd=$dst rs=$a\nCMP rs=$dst rb=$dst";
         let objections = asked_on(model("toyshort"), &[copy, flags], &["copy"], &[]);
         refused(&objections, "Without `copy`");
+        // Also where it would cost less.
+        let slow = "select slow\n(copy $a)\nMOV rd=$t rs=$a\nMOV rd=$u rs=$t\nMOV rd=$dst rs=$u";
+        let without_flags = flags.replace("\nCMP rs=$dst rb=$dst", "");
+        for (other, is_enough) in [(flags, false), (&*without_flags, true)] {
+            let objections = asked_on(model("toyshort"), &[slow, other], &["slow"], &[]);
+            match is_enough {
+                true => assert_eq!(objections, [""; 0]),
+                false => refused(&objections, "Without `slow`"),
+            }
+        }
+    }
+
+    const COPIED: &str = "select copied\n(add $a $b)\nMOV rd=$t ra=$a\nADD rd=$dst ra=$t rb=$b";
+
+    /// Q637: a value in between is never in the stack pointer, and that does not matter.
+    #[test]
+    fn a_copy_of_a_rule_with_a_value_in_between_covers_it() {
+        let again = COPIED.replace("copied", "again");
+        assert_eq!(asked(&[COPIED, &again], &["copied"], &[]), [""; 0]);
+        refused(&asked(&[COPIED], &[], &[&again]), "for the same cost");
+        // Only the objection about the new rule is left.
+        let replaced = asked(&[COPIED], &["copied"], &[&again]);
+        refused(&replaced, "`again` is new");
+    }
+
+    /// Q641: there can be no free register.
+    #[test]
+    fn a_rule_that_needs_one_more_register_covers_nothing() {
+        let two = "select two\n(add $a $b)\nMOV rd=$t ra=$a\nMOV rd=$u ra=$b\n\
+                   ADD rd=$dst ra=$t rb=$u";
+        let long = "select long\n(add $a $b)\nMOV rd=$t ra=$a\nMOV rd=$u ra=$t\n\
+                    MOV rd=$v ra=$u\nADD rd=$dst ra=$v rb=$b";
+        refused(&asked(&[two, long], &["long"], &[]), "Without `long`");
+        assert_eq!(asked(&[COPIED, long], &["long"], &[]), [""; 0]);
+    }
+
+    /// Q649: a value in between can share the register of the result, but is never in the stack
+    /// pointer. So `far` needs a free register there, and `move_sp` does not.
+    #[test]
+    fn a_rule_that_needs_a_register_for_the_stack_pointer_covers_nothing() {
+        let when = "if c >= -4096 && c < -2048 && (c & 15) == 0";
+        let own = &*format!(
+            "select move_sp\n(add sp #c) -> sp\n{when}\nADDI rd=sp rs1=sp imm=-2048\n\
+             ADDI rd=sp rs1=sp imm=c + 2048"
+        );
+        let far = &*format!(
+            "select far\n(add $a #c)\n{when}\nADDI rd=$t rs1=$a imm=-2048\n\
+             ADDI rd=$dst rs1=$t imm=c + 2048"
+        );
+        let marked = [far, own].map(|rule| Marked::new(riscv(), rule, LIMIT).ok().unwrap());
+        let set = set_of(&marked);
+        let compiler = Compiler::new(riscv(), &set).unwrap();
+        let sp = riscv().abi.registers.stack_pointer;
+        for (name, has_way) in [("move_sp", true), ("far", false)] {
+            let is_used: Vec<_> = compiler.rules().map(|rule| rule.name == name).collect();
+            let operands = [
+                Tree::Value(Register::Physical(sp)),
+                Tree::Constant(Number::Literal(-4000)),
+            ];
+            let sum = Tree::operation(Operation::Binary(Binary::Add), operands);
+            let free = Free::Only(vec![], Stage::BeforeExpansion);
+            let found = compiler.select(&is_used, sum, 0, None, Some(sp), &free);
+            assert_eq!(found.unwrap().failed.is_empty(), has_way, "{name}");
+        }
+
+        let removed = asked_on(riscv(), &[far, own], &["move_sp"], &[]);
+        refused(&removed, "Without `move_sp`");
+        // So it is also a gain as a new rule, although it is none beside all rules (Q650). But a second one is useless.
+        assert_eq!(asked_on(riscv(), &[far], &[], &[own]), [""; 0]);
+        let again = &*own.replace("move_sp", "again");
+        let useless = asked_on(riscv(), &[far, own], &[], &[again]);
+        refused(&useless, "for the same cost");
+        let copied = asked_on(riscv(), &[far, own, again], &["move_sp"], &[]);
+        assert_eq!(copied, [""; 0]);
+    }
+
+    /// Q650. This depends on a last resort that never wins, see [`WITHOUT_EQUAL`].
+    #[test]
+    fn a_rule_that_is_needed_beside_all_rules_stays() {
+        let [opposite, general, constant] = WITHOUT_EQUAL;
+        let rules = [EQUAL, opposite, general, constant];
+        refused(
+            &asked_on(or1k(), &rules, &["equal"], &[]),
+            "Without `equal`",
+        );
+        // For the same reason, it is a gain as a new rule.
+        assert_eq!(asked_on(or1k(), &WITHOUT_EQUAL, &[], &[EQUAL]), [""; 0]);
+        // Without the rule for two registers, the last resort is left beside all rules too.
+        let rules = [EQUAL, opposite, constant];
+        assert_eq!(asked_on(or1k(), &rules, &["equal"], &[]), [""; 0]);
+        let useless = asked_on(or1k(), &[opposite, constant], &[], &[EQUAL]);
+        refused(&useless, "for the same cost");
+    }
+
+    /// The agent hears about the costs, and that one answer is missing.
+    #[test]
+    fn a_comparison_without_an_answer_is_named_too() {
+        let set = RuleSet::parse(model("toymin"), &[ADD, TURNED].join("\n\n")).unwrap();
+        let asked = |missing: Option<&str>| {
+            let cases = KnownCases::new(model("toymin"));
+            let rule = iter::once((&set, &set.rules[1]));
+            let texts = compare_all(&cases, rule, |rule, mut known| {
+                known.extend(missing.map(|why| Err((Undecided::Pattern, why.into()))));
+                objection(rule, Some("unnoticed without gain"), known)
+            });
+            texts.unwrap().remove(0)
+        };
+        refused(&asked(None), "for the same cost");
+        let both = asked(Some("it took too long"));
+        assert_eq!(both.len(), 2, "{both:?}");
+        assert!(both[0].contains("for the same cost"), "{both:?}");
+        assert!(both[1].ends_with("it took too long"), "{both:?}");
+    }
+
+    /// An optimization of RV32IM wanted to replace these two by one for more masks each, and could
+    /// not, because nothing counted as a replacement.
+    #[test]
+    fn rules_for_more_masks_replace_those_for_one() {
+        // 0xfff needs a shift by 20, and each further bit one less.
+        let bits: Vec<_> = (11..=30)
+            .map(|bits| format!("(m>{})", (1_u32 << bits) - 1))
+            .collect();
+        let shift = format!("21 - ({})", bits.join("+"));
+        let masks = "(and $a #m) 0)\nif (m & (m + 1)) == 0 && m > 2047";
+        for (compare, last) in [
+            ("eq", "SLTIU rd=$dst rs1=$t imm=1"),
+            ("ne", "SLTU rd=$dst rs1=zero rs2=$t"),
+        ] {
+            let old = format!(
+                "select old\n({compare} (and $a 65535) 0)\nSLLI rd=$t rs1=$a imm=16\n{last}"
+            );
+            let new =
+                format!("select new\n({compare} {masks}\nSLLI rd=$t rs1=$a imm={shift}\n{last}");
+            assert_eq!(asked_on(riscv(), &[&old], &["old"], &[&new]), [""; 0]);
+        }
+    }
+
+    /// The same optimization wanted to leave only the constant that no other rule is for. Nothing
+    /// is lost without the old rule, but the new one is no gain (Q514).
+    #[test]
+    fn a_narrower_copy_covers_the_old_rule_but_is_no_gain() {
+        let old = "select branch_addi_bltu\n(branch (ltu $a #c) @l)\nADDI rd=$t1 rs1=$a imm=-c\n\
+                   BLTU rs1=$a rs2=$t1 target=@l";
+        let others = "select branch_sltiu_bne\n(branch (ltu $a #c) @l)\nSLTIU rd=$t1 rs1=$a imm=c\n\
+                      BNE rs1=zero rs2=$t1 target=@l";
+        let new = old.replace("@l)\n", "@l)\nif c == 2048\n");
+        let removed = ["branch_addi_bltu"];
+        // Only the old one is for 2048.
+        let without = asked_on(riscv(), &[old, others], &removed, &[]);
+        refused(&without, "Without `branch_addi_bltu`");
+        let narrower = asked_on(riscv(), &[old, others], &removed, &[&new]);
+        refused(
+            &narrower,
+            "`branch_addi_bltu` is new, and the accepted rules",
+        );
     }
 
     #[test]
