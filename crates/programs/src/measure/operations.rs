@@ -38,6 +38,48 @@ pub struct Function {
     pub roots: BTreeMap<u32, u32>,
 }
 
+/// What ran of one function.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ran {
+    /// All of the function, because those that ran can need others.
+    pub operations: BTreeMap<u32, Operation>,
+    /// For each root whose instructions ran, the operations that they calculate, and the cycles
+    /// of all of them together.
+    pub roots: BTreeMap<u32, (BTreeSet<u32>, u64)>,
+}
+
+impl Function {
+    /// `cycles` gives those of the instruction at an address. None if nothing with a root took
+    /// any.
+    pub fn ran(self, cycles: impl Fn(u32) -> u64) -> Option<Ran> {
+        let mut sums: BTreeMap<u32, u64> = BTreeMap::new();
+        for (address, root) in self.roots {
+            *sums.entry(root).or_default() += cycles(address);
+        }
+        let mut covered = self.covered;
+        let roots = sums.into_iter().filter(|(_, cycles)| *cycles > 0);
+        let roots = roots.filter_map(|(root, cycles)| {
+            let covered = covered.remove(&root)?;
+            Some((root, (covered, cycles)))
+        });
+        let roots: BTreeMap<_, _> = roots.collect();
+        (!roots.is_empty()).then_some(Ran {
+            operations: self.operations,
+            roots,
+        })
+    }
+}
+
+impl Ran {
+    /// The cycles of the instructions that calculate at least one of these operations. Each
+    /// instruction counts once, also if it calculates several of them.
+    pub fn cycles(&self, operations: &BTreeSet<u32>) -> u64 {
+        let roots = self.roots.values();
+        let roots = roots.filter(|(covered, _)| !covered.is_disjoint(operations));
+        roots.map(|(_, cycles)| cycles).sum()
+    }
+}
+
 /// A number as the compiler writes it, in only one way.
 pub(super) fn number(text: &str) -> Option<u32> {
     let number = text.parse::<u32>().ok()?;

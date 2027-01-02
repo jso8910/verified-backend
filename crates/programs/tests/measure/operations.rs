@@ -2,14 +2,77 @@
 //! generated compiler are tested in crates/cli/tests/mc/marks.rs.
 use std::collections::{BTreeMap, BTreeSet};
 
-use programs::measure::{Function, Operation, marks, operations};
+use programs::measure::{Function, Operation, Ran, Share, marks, operations, share};
 
-use super::time::{CODE, TEXT, squares, with_symbols};
+use super::time::{CODE, TEXT, recording, squares, time_of, with_symbols};
 
 /// The file with these symbols, at these distances from the start of its code.
 fn with(symbols: &[(u32, &str)]) -> Vec<u8> {
     let symbols = symbols.iter().map(|(at, name)| (CODE + at, TEXT, *name));
     with_symbols(squares(), &symbols.collect::<Vec<_>>())
+}
+
+/// The cycles of each instruction of [`squares`] are in `each_mark_gets_the_cycles_of_its_instructions`.
+#[test]
+fn an_instruction_counts_once_for_several_operations() {
+    let symbols = [
+        (0, "$operation:0:many:(shl $_ 2)"),
+        (0, "$operation:1:one:(mul $0 $0)"),
+        (0, "$operation:2:one:(add $1 $0)"),
+        (0, "$covers:0:0"),
+        (0, "$covers:1:0,1"),
+        (0, "$covers:2:2"),
+        // It only copies.
+        (0, "$covers:3:"),
+        (0, "$rule:constant@0"),
+        (4, "$rule:add@1"),
+        (8, "$rule:mul@1"),
+        (12, "$rule:branch@2"),
+        (16, "$rule:constant@3"),
+        (24, "$operation:0:one:(sub $_ $_)"),
+        (24, "$covers:0:0"),
+        (24, "$rule:never@0"),
+    ];
+    let time = time_of(&with(&symbols), recording()).unwrap();
+    // The function where nothing ran is missing.
+    assert!(time.functions.keys().eq(&[CODE]));
+    let ran = &time.functions[&CODE];
+    let all = |numbers: &[u32]| BTreeSet::from_iter(numbers.iter().copied());
+    let roots = [
+        (0, (all(&[0]), 1)),
+        (1, (all(&[0, 1]), 3 + 9)),
+        (2, (all(&[2]), 7)),
+        (3, (all(&[]), 1)),
+    ];
+    assert_eq!(ran.roots, BTreeMap::from(roots));
+    for (operations, cycles) in [
+        (&[][..], 0),
+        (&[0], 1 + 12),
+        (&[1], 12),
+        (&[0, 1], 1 + 12),
+        (&[2], 7),
+        (&[0, 1, 2], 1 + 12 + 7),
+    ] {
+        assert_eq!(ran.cycles(&all(operations)), cycles, "{operations:?}");
+    }
+
+    // A wrong form is an error here too, and not a part that is missing.
+    let wrong = with(&[(0, "$operation:0:some:(shl $_ 2)")]);
+    let error = time_of(&wrong, recording()).unwrap_err();
+    assert!(error.contains("is wrong"), "{error}");
+}
+
+/// The cycles of the same operation in three programs. Two of them are one group.
+#[test]
+fn each_group_has_the_same_weight() {
+    let program = |cycles| Ran {
+        operations: BTreeMap::new(),
+        roots: [(0, (BTreeSet::from([0]), cycles))].into(),
+    };
+    let groups = [vec![program(20), program(40)], vec![program(0)]];
+    let part = |ran: &Ran| ran.cycles(&BTreeSet::from([0])) as f64 / 100.0;
+    let Share { of_cycles, groups } = share(&groups, part);
+    assert!((of_cycles - 0.15).abs() < 1e-9 && groups == 1);
 }
 
 /// Two functions have the same numbers, as for the same `static` function in two files.

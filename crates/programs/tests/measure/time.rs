@@ -84,7 +84,7 @@ pub fn squares() -> Vec<u8> {
     file
 }
 
-fn recording() -> Options {
+pub fn recording() -> Options {
     Options {
         records_executed: true,
         ..Options::steps(1000)
@@ -92,7 +92,7 @@ fn recording() -> Options {
 }
 
 /// Runs a file for RV32IM.
-fn time_of(file: &[u8], options: Options) -> Result<Time, String> {
+pub fn time_of(file: &[u8], options: Options) -> Result<Time, String> {
     let (machine, abi) = rv32im();
     let program = Simulator::new(&machine, &abi).unwrap().load(file).unwrap();
     Time::of(&program, file, &program.run_with(options).unwrap())
@@ -108,6 +108,7 @@ pub fn time(marks: &[(&str, u64)], unmarked: u64) -> Time {
         marked,
         unmarked,
         uses: BTreeMap::new(),
+        functions: BTreeMap::new(),
     }
 }
 

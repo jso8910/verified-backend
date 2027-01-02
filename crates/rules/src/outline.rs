@@ -2,6 +2,8 @@
 //! They describe groups of left sides, for example those that an agent may work on.
 //!
 //! They are read like the pattern of a rule, but a rule cannot contain one.
+use std::collections::BTreeSet;
+
 use model::TargetModel;
 
 use crate::{
@@ -77,6 +79,15 @@ impl Outline {
         fits(&self.0, left_side)
     }
 
+    /// Where the operations of this outline are in a left side that fits: for each, the indexes
+    /// of the operands on the way to it, so the outermost one has none. If it fits in several
+    /// ways, those of all ways. Empty if it does not fit.
+    pub fn places(&self, left_side: &Node) -> BTreeSet<Vec<usize>> {
+        let mut found = BTreeSet::new();
+        places(&self.0, left_side, &mut vec![], &mut found);
+        found
+    }
+
     /// All most general outlines that fit both: a left side fits one of them exactly if
     /// it fits both. There can be several, and their number can grow exponentially with
     /// the size.
@@ -104,14 +115,54 @@ fn fits(outline: &Node, node: &Node) -> bool {
     match (outline, node) {
         (Node::Register(_), _)
         | (Node::Constant(_), Node::Constant(_) | Node::Number(Number::Literal(_))) => true,
-        (Node::Operation(wanted, patterns), Node::Operation(operation, operands)) => {
-            let all = |operands: &mut dyn Iterator<Item = &Node>| {
-                patterns.iter().zip(operands).all(|(p, o)| fits(p, o))
-            };
-            (wanted == operation && all(&mut operands.iter()))
-                || (fits_swapped(*wanted, *operation) && all(&mut operands.iter().rev()))
-        }
+        (Node::Operation(..), Node::Operation(..)) => orders(outline, node).next().is_some(),
         _ => false,
+    }
+}
+
+/// The orders in which all operands of two operations fit: for each, whether it is swapped.
+fn orders(outline: &Node, node: &Node) -> impl Iterator<Item = bool> {
+    [false, true].into_iter().filter(move |is_swapped| {
+        let (Node::Operation(wanted, _), Node::Operation(operation, _)) = (outline, node) else {
+            return false;
+        };
+        let is_it = match is_swapped {
+            false => wanted == operation,
+            true => fits_swapped(*wanted, *operation),
+        };
+        is_it && pairs(outline, node, *is_swapped).all(|(_, pattern, operand)| fits(pattern, operand))
+    })
+}
+
+/// The operands of two operations that belong together, with the index of the second one.
+fn pairs<'n>(
+    outline: &'n Node,
+    node: &'n Node,
+    is_swapped: bool,
+) -> impl Iterator<Item = (usize, &'n Node, &'n Node)> {
+    let operands = |node: &'n Node| match node {
+        Node::Operation(_, operands) => &operands[..],
+        _ => &[],
+    };
+    let (patterns, operands) = (operands(outline), operands(node));
+    patterns.iter().enumerate().map(move |(index, pattern)| {
+        let index = match is_swapped {
+            false => index,
+            true => operands.len() - 1 - index,
+        };
+        (index, pattern, &operands[index])
+    })
+}
+
+/// `way` leads to `node`, and is the same again at the end.
+fn places(outline: &Node, node: &Node, way: &mut Vec<usize>, found: &mut BTreeSet<Vec<usize>>) {
+    for is_swapped in orders(outline, node) {
+        found.insert(way.clone());
+        for (index, pattern, operand) in pairs(outline, node, is_swapped) {
+            way.push(index);
+            places(pattern, operand, way, found);
+            way.pop();
+        }
     }
 }
 

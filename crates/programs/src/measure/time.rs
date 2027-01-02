@@ -24,6 +24,7 @@ use super::{
     compare::List,
     list::{self, LEVELS, Rules, built},
     mark::{Mark, PREFIX, with_root},
+    operations::{Ran, operations},
 };
 use crate::in_parallel;
 
@@ -41,6 +42,8 @@ pub struct Time {
     /// In how many places of the program the compiler used each rule, also where nothing ran. A
     /// rule without such a place is missing.
     pub uses: BTreeMap<String, u64>,
+    /// The functions of which anything with a root ran, by the addresses where they start.
+    pub functions: BTreeMap<u32, Ran>,
 }
 
 /// One program of a [`List`]. It has no name, because these numbers must not get into a log
@@ -139,11 +142,18 @@ impl Time {
             let mark = marks.get(address);
             *mark.map_or(&mut unmarked, |name| marked.get_mut(name).unwrap()) += cycles;
         }
+        let functions = operations(file)?.into_iter();
+        let functions = functions.filter_map(|(start, function)| {
+            let ran = function.ran(|address| executed.get(&address).copied().unwrap_or_default());
+            Some((start, ran?))
+        });
+        let functions = functions.collect();
         Ok(Self {
             cycles: exit.cycles,
             marked,
             unmarked,
             uses: uses(file)?,
+            functions,
         })
     }
 }

@@ -59,30 +59,12 @@ pub enum NoShares {
 impl Shares {
     /// `timed` is from [`super::Measure::times`] with this list.
     pub fn of(list: &List, timed: &[Timed]) -> Result<Self, NoShares> {
-        let failures = timed.iter().filter_map(|timed| timed.time.as_ref().err());
-        let failures: Vec<_> = failures.cloned().collect();
-        if !failures.is_empty() {
-            return Err(NoShares::Failed(failures));
-        }
-        let mut groups: Vec<Vec<Parts>> = list.groups.iter().map(|_| vec![]).collect();
-        for Timed { group, time } in timed {
-            let (Some(group), Ok(time)) = (group, time) else {
-                continue;
-            };
-            let parts = Parts::of(time).map_err(NoShares::Wrong)?;
-            let group = groups.get_mut(*group);
-            let group = group.ok_or_else(|| NoShares::Wrong("a group is unknown".into()))?;
-            group.push(parts);
-        }
-        if groups.is_empty() {
-            return Err(NoShares::NoGroups);
-        }
-        let is_right = (groups.iter().zip(&list.groups))
-            .all(|(parts, group)| !parts.is_empty() && parts.len() == group.programs.len());
-        if !is_right {
-            let why = "the times are of other programs than the list";
-            return Err(NoShares::Wrong(why.into()));
-        }
+        let groups = in_groups(list, timed)?.into_iter().map(|times| {
+            let parts = times.into_iter().map(Parts::of);
+            parts.collect::<Result<Vec<_>, _>>()
+        });
+        let groups = groups.collect::<Result<Vec<_>, _>>();
+        let groups = groups.map_err(NoShares::Wrong)?;
         let named = |parts_of: fn(&Parts) -> &BTreeMap<String, f64>| {
             let programs = groups.iter().flatten();
             let names: BTreeSet<_> = programs.flat_map(|parts| parts_of(parts).keys()).collect();
@@ -123,6 +105,37 @@ impl Shares {
     }
 }
 
+/// The times of the programs of each group of the list. There is at least one group, and none is
+/// empty. `timed` is from [`super::Measure::times`] with this list.
+///
+/// Fails if any program failed, also one without a group.
+pub fn in_groups<'t>(list: &List, timed: &'t [Timed]) -> Result<Vec<Vec<&'t Time>>, NoShares> {
+    let failures = timed.iter().filter_map(|timed| timed.time.as_ref().err());
+    let failures: Vec<_> = failures.cloned().collect();
+    if !failures.is_empty() {
+        return Err(NoShares::Failed(failures));
+    }
+    let mut groups: Vec<Vec<&Time>> = list.groups.iter().map(|_| vec![]).collect();
+    for Timed { group, time } in timed {
+        let (Some(group), Ok(time)) = (group, time) else {
+            continue;
+        };
+        let group = groups.get_mut(*group);
+        let group = group.ok_or_else(|| NoShares::Wrong("a group is unknown".into()))?;
+        group.push(time);
+    }
+    if groups.is_empty() {
+        return Err(NoShares::NoGroups);
+    }
+    let is_right = (groups.iter().zip(&list.groups))
+        .all(|(times, group)| !times.is_empty() && times.len() == group.programs.len());
+    if !is_right {
+        let why = "the times are of other programs than the list";
+        return Err(NoShares::Wrong(why.into()));
+    }
+    Ok(groups)
+}
+
 /// The parts of the cycles of one program, and its uses of rules.
 struct Parts {
     rules: BTreeMap<String, f64>,
@@ -156,8 +169,9 @@ impl Parts {
     }
 }
 
-/// No group is empty.
-fn share(groups: &[Vec<Parts>], part: impl Fn(&Parts) -> f64) -> Share {
+/// The mean over the groups, and for each group the mean over its programs. `part` gives the part
+/// of the cycles of one program, from 0 to 1. There is at least one group, and none is empty.
+pub fn share<P>(groups: &[Vec<P>], part: impl Fn(&P) -> f64) -> Share {
     let means = groups.iter().map(|programs| {
         let sum: f64 = programs.iter().map(&part).sum();
         sum / programs.len() as f64
