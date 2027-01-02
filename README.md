@@ -1,20 +1,21 @@
 # verified-backend
 
-> **⚠ The benchmarks do not support general claims yet.** The optimization will tune compilers for [a fixed set of programs](docs/testing.md#benchmark-programs), mostly small ones for embedded systems. That is good enough for development. Nobody has checked yet whether they represent the programs that people will compile. **Any report about speed or size must say this**, until [that evaluation](docs/decisions.md#test-programs) is done.
+> **⚠ The benchmarks do not support general claims yet.** The optimization tunes compilers for [a fixed set of programs](docs/testing.md#benchmark-programs), mostly small ones for embedded systems. That is good enough for development. Nobody has checked yet whether they represent the programs that people will compile. **Any report about speed or size must say this**, until [that evaluation](docs/decisions.md#test-programs) is done.
 
 Goal: given an ISA specification and an ABI, produce an LLVM backend. Rust code generates everything that follows mechanically from the inputs. An LLM supplies the rest as rules and instruction sequences, and each one is proved before it is accepted.
 
 **Work in progress.** What exists:
 
-- **The deterministic parts:** `vb generate` writes complete LLVM targets for RV32IM, ARM7TDMI, OpenRISC, Lanai and four toy ISAs. Their compilers pass [many tests](#what-is-tested). Their rules are hand-written. 638 of the 639 are proved.
-- **The prover** decides with Z3 whether a rule is right for all inputs.
-- **Most of the harness in which an LLM writes rules.** In [a practice run](docs/harnesses.md#the-practice-run), Haiku 5.5 wrote proved rules for everything that a small toy ISA needs, and the compiler with these rules passed our tests. It also did so on OpenRISC, a real ISA, but no program has been compiled with those rules yet ([the small runs](docs/harnesses.md#the-three-small-runs)).
+- **The deterministic parts:** `vb generate` writes complete LLVM targets for RV32IM, ARM7TDMI, OpenRISC, Lanai and four toy ISAs. Their compilers pass [many tests](#what-is-tested).
+- **The prover** decides with Z3 whether a rule is right for all inputs. 643 of the 644 hand-written rules, which are for tests, are proved.
+- **Rules without hand-written ones for all four real ISAs.** A search finds most of them by itself, and [an LLM writes what it leaves open](docs/harnesses.md#three-real-isas): on RV32IM, 36 of 650. Every rule is proved. Haiku 5.5 did this for a few cents for each ISA.
+- **The harness in which an LLM makes the generated code faster.** It has run on all four ISAs, [first on RV32IM](docs/harnesses.md#the-first-real-run-rv32im). A [comparison of three models](docs/harnesses.md#three-models-compared-on-rv32im) is in progress. With these rules, every one of GCC's torture tests that compiles gives the right result, and no proved rule has given a wrong program.
 
 What is missing:
 
-- A backend for a real ISA whose rules an LLM wrote.
-- Some tools for agents, such as running instructions on given values, and proofs in several steps.
-- The harness that makes the generated code faster.
+- **A test with [an ISA that the tool has not seen](#an-isa-that-the-tool-has-not-seen).** The four ISAs were used to build the tool.
+- Speed and size like those of a mature compiler. With the rules of the first optimization run on RV32IM, programs needed [11% more cycles than with Clang](docs/harnesses.md#the-first-real-run-rv32im) at `-O2`, and 16% more bytes at `-Os`. On OpenRISC, they need about as many cycles as with GCC, but 22% more bytes.
+- A check that the benchmarks represent real programs, and the final measurement with programs that no agent has seen.
 
 Start with [the architecture](docs/architecture.md), which links to a page about each part.
 
@@ -74,7 +75,7 @@ The OpenRISC compiler needs [a chip with some optional instructions](docs/unsupp
 
 `cargo run -p cli -- list` prints the public ISAs. After an intended change of a model, read the difference and run the second command again with `--update`.
 
-`generate` writes a complete target for LLVM, Clang and LLD: assembler, disassembler, linker support and C compiler. The parts of a target are listed in [llvm/README.md](llvm/README.md). The compiler needs rules for the target's instructions. The only complete sets of rules so far are [hand-written](tests/unproved-rules), with [stored proofs](docs/prover.md#stored-proofs) beside them. `generate` needs `--rules DIR --allow-hand-written` for them, and `--allow-unproved` too for OpenRISC, where one rule has no proof.
+`generate` writes a complete target for LLVM, Clang and LLD: assembler, disassembler, linker support and C compiler. The parts of a target are listed in [llvm/README.md](llvm/README.md). The compiler needs rules for the target's instructions. The rules of finished runs are in [rules/](rules), with [the proofs of the prover from then](docs/harnesses.md#the-state-of-a-run). [Hand-written rules](tests/unproved-rules) for tests have [stored proofs](docs/prover.md#stored-proofs) beside them. `generate` needs `--rules DIR --allow-hand-written` for them, and `--allow-unproved` too for OpenRISC, where one rule has no proof.
 
 **Use `-fomit-frame-pointer` with the compiler, together with `-O2` or `-Os`.** Clang leaves out frame pointers by itself only for processors in a list of its own, and generated targets are not in it. Without the option, each function sets up a frame pointer, which costs time, size and a register. All [measured programs](docs/harnesses.md#measuring-a-change) are compiled with it.
 
@@ -88,7 +89,7 @@ See [unseen ISA tests](docs/testing.md#unseen-isas).
 
 ## What is tested
 
-Nothing in a generated target is proved yet. `scripts/e2e.sh ISA mc` builds LLVM, which takes long the first time, and then runs these tests:
+Only the rules of a generated target are proved. Everything else is tested. `scripts/e2e.sh ISA mc` builds LLVM, which takes long the first time, and then runs these tests:
 
 - **Assembler, disassembler and linker:** random instructions and values, compared with the ISA's syntax table and the ABI's relocations, and with an independent assembler if there is one. Hand-written cases are in [tests/asm](tests/asm).
 - **Calls:** random C calls, compared with the ABI.
