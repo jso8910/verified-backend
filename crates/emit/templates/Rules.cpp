@@ -1998,19 +1998,6 @@ private:
 
 /// Returns false if the sum does not fit into 32 bits. Then the way does not count: a sum
 /// that is too small could win.
-[[nodiscard]] static bool addCost(Cost &Sum, const Cost &Other) {
-  bool Fits = true;
-  auto Add = [&](uint32_t &To, uint32_t From) {
-    To += From;
-    Fits &= To >= From;
-  };
-  Add(Sum.Cycles, Other.Cycles);
-  Add(Sum.Overwritten, Other.Overwritten);
-  Add(Sum.Registers, Other.Registers);
-  Add(Sum.Bytes, Other.Bytes);
-  Add(Sum.Flags, Other.Flags);
-  return Fits;
-}
 
 const RuleSelector::Way *RuleSelector::OldSearch::make(Way W) {
   Ways.push_back(std::move(W));
