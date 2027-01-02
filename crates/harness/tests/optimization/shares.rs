@@ -1,5 +1,7 @@
 //! Which share of the cycles belongs to each rule, with the stand-in for LLVM of
 //! `common/measured.rs`. `marked/` has the same programs with marks.
+use std::time::Instant;
+
 use super::{
     accepting::accept,
     leading::LEADING,
@@ -296,7 +298,8 @@ fn a_failure_leaves_no_numbers() {
 
 /// How often each program was compiled for the shares, without and with marks.
 fn compiled(test: &Test) -> [usize; 3] {
-    let files = fs::read_to_string(test.stand_in.place.join("shared")).unwrap();
+    // Before the first one, there is no file.
+    let files = fs::read_to_string(test.stand_in.place.join("shared")).unwrap_or_default();
     let count = |index| {
         let name = format!("/{index}-O2");
         files.lines().filter(|file| file.contains(&name)).count()
@@ -776,7 +779,8 @@ fn a_failure_of_the_marked_programs_leaves_the_result() {
 }
 
 /// The shares in the background and the submission need the same accepted rules. One after the
-/// other measures them.
+/// other measures them. If this fails, they overlapped. It could only miss that, on a computer
+/// where the submission needs more than 2 seconds to get to its shares.
 #[test]
 fn the_background_gives_way_to_a_slower_submission() {
     let test = test("changed-both");
@@ -784,6 +788,8 @@ fn the_background_gives_way_to_a_slower_submission() {
     test.stand_in
         .write("marked/with/sub_add", marked(RUNS + 2, OTHERS, 0, &marks));
     let run = start(&test);
+    let results = || fs::read_to_string(log(&test.folder).with_file_name("measured.txt")).ok();
+    let before = results();
     test.stand_in.write("hold-shares", "");
     let stop = AtomicBool::new(false);
     thread::scope(|scope| {
@@ -791,15 +797,20 @@ fn the_background_gives_way_to_a_slower_submission() {
         for _ in 0..2 {
             scope.spawn(|| run.keep_working(|| stop.load(Ordering::Relaxed)).unwrap());
         }
-        wait_for("the shares", || {
-            test.stand_in.place.join("sharing").exists()
-        });
+        wait_for("the shares", || compiled(&test) == [1; 3]);
         during_a_measurement(&test, || submit(&run, "a", SUB_ADD, json!([])).unwrap());
-        // It waits there for the other measurement.
-        wait_for("the measurement", || {
-            show(&run, "a", 1)["state"] == "being_measured"
-        });
+        // The results of the submission are new in the file.
+        wait_for("the normal measurement", || results() != before);
+        // Only its shares are missing now, and the other measurement still holds all three
+        // programs.
+        let end = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < end && compiled(&test) == [1; 3] {
+            thread::sleep(Duration::from_millis(20));
+        }
+        let now = (compiled(&test), show(&run, "a", 1)["state"].clone());
+        // First, because a failure would wait for the programs.
         test.stand_in.remove("hold-shares");
+        assert_eq!(now, ([1; 3], json!("being_measured")));
         wait_for("the result", || show(&run, "a", 1)["state"] == "measured");
     });
     let lines = [

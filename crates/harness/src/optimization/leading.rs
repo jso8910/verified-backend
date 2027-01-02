@@ -701,3 +701,43 @@ impl Work<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::optimization::tests::start;
+
+    /// Two calls at once: the second one is from before the refusal of the first one, so it does
+    /// not know it. Called with their lines, because threads would rarely be in this order.
+    #[test]
+    fn a_call_from_before_the_refusal_is_no_second_request() {
+        let (run, _) = start("leading-two-calls");
+        run.lead_with(Leading {
+            rounds: 2,
+            agents_in_a_round: 2,
+            limit: 1,
+        });
+        run.budget_is(10, true);
+        let end = |call| {
+            let note = "n".into();
+            run.end_run(call, "o", EndRunArguments { note })
+        };
+        // The agent of `start` still works.
+        run.end_round().unwrap();
+        for call in [1, 2] {
+            let why = end(call).unwrap_err();
+            assert!(why.starts_with("The run has not ended"), "{why}");
+        }
+        let refused = run
+            .state()
+            .unwrap()
+            .own
+            .lead
+            .end_refused
+            .as_ref()
+            .unwrap()
+            .line;
+        assert!(refused > 2);
+        end(refused + 1).unwrap();
+    }
+}

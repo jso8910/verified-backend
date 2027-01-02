@@ -5769,7 +5769,7 @@ mod tests {
     };
 
     /// For an area that has `add`, without a selection run: most of these tests need no rules.
-    fn start(name: &str) -> (Optimization<'static>, PathBuf) {
+    pub(super) fn start(name: &str) -> (Optimization<'static>, PathBuf) {
         let folder = folder(name);
         (start_in(&folder, name, vec![]), folder)
     }
