@@ -124,8 +124,9 @@ pub struct Options {
     /// [`Optimization::try_start_rules`] before its agents. To continue, it is not needed.
     pub keeps_start_rules: bool,
     /// Whether agents and the orchestrator see which share of the cycles each rule takes. If
-    /// not, nobody hears of it, and it is not measured. It can change when an optimization
-    /// continues.
+    /// not, nobody hears of it, and nothing is measured in the background. Only the answer to a
+    /// slower submission still shows which shares changed. To continue, it is not needed,
+    /// because the first line of the log says it, see [`Optimization::shows_shares`].
     pub shows_shares: bool,
 }
 
@@ -1507,6 +1508,7 @@ fn start_from<'m>(
         tries_start_rules: options.measuring.is_some()
             && from.is_none()
             && !options.keeps_start_rules,
+        shows_shares: options.shows_shares,
         questions: Questions::default(),
     };
     let is_replaced = replacement.is_some();
@@ -1639,6 +1641,11 @@ fn may_continue<'e>(
     if options.keeps_start_rules && start.tries_start_rules {
         return Err(format!(
             "{name} started without --keep-start-rules, and this cannot change"
+        ));
+    }
+    if options.shows_shares && !start.shows_shares {
+        return Err(format!(
+            "{name} started without --with-shares, and this cannot change"
         ));
     }
     let programs = options.measuring.as_ref().map(Measuring::names);
@@ -1909,12 +1916,16 @@ impl<'m> Optimization<'m> {
         (run, name): (&str, &str),
         finished: &Path,
         settings: Settings,
-        options: Options,
+        mut options: Options,
     ) -> Result<Self, String> {
+        let mut shows_shares = false;
         let may_continue = |lines: &[Line]| {
-            may_continue(lines, &model.machine.name, (run, name), &options).map(|_| ())
+            let start = may_continue(lines, &model.machine.name, (run, name), &options)?;
+            shows_shares = start.shows_shares;
+            Ok(())
         };
         let opened = Self::open_if(model, runs, (run, name), finished, settings, may_continue)?;
+        options.shows_shares = shows_shares;
         opened.let_go_on(options)
     }
 
@@ -2004,6 +2015,12 @@ impl<'m> Optimization<'m> {
         // It may have read a question without an answer to it.
         self.state()?.own.ask_again();
         Ok(self)
+    }
+
+    /// What the first line of its log says about [`Options::shows_shares`]. Whoever writes the
+    /// instructions or lists the tools must ask this, so that they fit what the tools do.
+    pub fn shows_shares(&self) -> bool {
+        self.harness.options().shows_shares
     }
 
     /// What calculates for its checks, so that they have a limit. The same one for the whole
@@ -2353,9 +2370,7 @@ impl<'m> Optimization<'m> {
             (true, Call::ListAllRules(ListAllRulesArguments { pattern, after })) => {
                 self.list_rules(None, pattern.as_deref(), after.as_deref(), is_reporter)?
             }
-            (_, Call::TimeShares(arguments))
-                if !is_reporter && self.harness.options().shows_shares =>
-            {
+            (_, Call::TimeShares(arguments)) if !is_reporter && self.shows_shares() => {
                 self.time_shares(&arguments)?
             }
             (true, Call::ReadAllNotes(arguments)) => self.read_all_notes(&arguments)?,
@@ -2633,7 +2648,7 @@ impl<'m> Optimization<'m> {
         let sides = self.costs_of_combining()?;
         let state = self.state()?;
         let shares = self.harness.shares.look();
-        let shows_shares = self.harness.options().shows_shares;
+        let shows_shares = self.shows_shares();
         let own = &state.own;
         // A new version of a rule takes the place of the old one, so that the numbers do not
         // follow the order, but the name of a rule stays a good place to go on.
@@ -4000,7 +4015,7 @@ impl<'m> Optimization<'m> {
             Err(none) => return Ok(Tried::Failed(Failed::Tool(none.why), none.failures)),
         };
         // Only an agent reads them.
-        let wants_shares = call.is_some() && self.harness.options().shows_shares;
+        let wants_shares = call.is_some();
         if wants_shares && is_slower(&compared) {
             let [old, new] = &sides;
             match self.changed_shares((trials, measurer), [(rules, old), (changed.0, new)]) {
@@ -5793,6 +5808,7 @@ mod tests {
             not_checked: vec![],
             searched_again: None,
             tries_start_rules: false,
+            shows_shares: false,
             questions: Questions::default(),
         }
     }

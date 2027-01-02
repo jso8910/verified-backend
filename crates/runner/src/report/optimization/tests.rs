@@ -649,6 +649,28 @@ fn waiting_times_leave_out_the_stops_of_the_program() {
     );
 }
 
+/// The log of `start` is one from before it could say this.
+#[test]
+fn says_whether_agents_saw_the_shares_of_the_rules() {
+    let (with, without) = ("Agents and the orchestrator saw which", "Nobody saw which");
+    for (shows_shares, said, other) in [
+        (None, without, with),
+        (Some(false), without, with),
+        (Some(true), with, without),
+    ] {
+        let mut first = start();
+        if let Some(shows_shares) = shows_shares {
+            first["optimizes"]["shows_shares"] = shows_shares.into();
+        }
+        let text = report(&[first]);
+        has(
+            &text,
+            &[&format!("{said} share of the cycles each rule takes")],
+        );
+        assert!(!text.contains(other), "{text}");
+    }
+}
+
 #[test]
 fn a_rule_that_was_searched_again_is_named() {
     let text = report(&[start()]);

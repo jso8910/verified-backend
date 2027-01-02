@@ -599,7 +599,7 @@ Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-o
 
 ##### Waiting because of costs
 
-**State: partly built.** A submission can have `combine` rules. Before the proof, the tool compares what both sides cost, and the submission waits if a rule is not worthwhile. Not built: switching off accepted rules. The compiler of a measurement applies `combine` rules, so such a submission can be accepted, and the instructions for agents offer them (`BUILT` in `crates/server/src/prompt/optimization.rs`).
+**State: partly built.** A submission can have `combine` rules. Before the proof, the tool compares what both sides cost, and the submission waits if a rule is not worthwhile. Not built: switching off accepted rules. The compiler of a measurement applies `combine` rules, so such a submission can be accepted, and the instructions for agents offer them (`built` in `crates/server/src/prompt/optimization.rs`).
 
 - **Both sides are compared for each case of the constants** that the rule allows, with [the cheapest way to write each side](instruction-costs.md#the-cheapest-way-to-write-an-expression). The accepted selection rules count, without those that the submission removes, and with its own. Another `combine` rule is no way to write a side.
 - **The agent hears the costs.** For a rule that is cheaper only for some of its constants, it gets examples of both kinds.
@@ -1012,7 +1012,7 @@ Once by hand, on 31 December 2026, with a real compiler for trials on RV32IM: `c
 
 ##### Where the time goes
 
-**State: built, and switched off.** The optimization harness can [show the share of each rule](#the-shares-of-the-rules), but `BUILT.time` in `crates/server/src/prompt/optimization.rs` is `false`. So nothing is measured, and no LLM hears of it. The compiler writes no names of rewrites yet. Which ones it will write, and what a rule-writing LLM will see, is [decided](decisions.md#harnesses-for-the-llm) (Q428 to Q432 and Q582 to Q587).
+**State: built, and off unless an optimization starts with `--with-shares`.** Then the optimization harness [shows the share of each rule](#the-shares-of-the-rules). Without the option, nothing is measured in the background, and no LLM hears of these shares. Only [the answer to a slower submission](#the-shares-of-the-rules) still shows which shares changed (Q665). The compiler writes no names of rewrites yet. Which ones it will write, and what a rule-writing LLM will see, is [decided](decisions.md#harnesses-for-the-llm) (Q428 to Q432 and Q582 to Q587).
 
 **What it does.** `Measure::times` in `crates/programs/src/measure/time.rs` runs the programs of a list at `-O2`, the level that decides about speed. For each one, it gives the cycles of each mark, the cycles without a mark, and all cycles. These are raw numbers without shares or means. A mark is a local symbol `$rule:NAME` at an instruction, and counts for this one instruction. If none of its instructions ran, it has 0 cycles.
 
@@ -1067,6 +1067,14 @@ With a generated compiler, `scripts/e2e.sh ISA mc` has three tests:
 - An answer has at most `listed_characters`, as in `list_rules`, and names the rule for `after`. If a new measurement ends between two parts, the order can change, so a rule can be missing or come twice.
 - **No answer and no error names a program or a group.** Why a measurement failed is only in the log, which names the program.
 
+**`vb run optimization ISA RUN/NAME --with-shares` switches it on,** for this optimization only:
+
+- The first line of the log says it. The instructions, the list of tools and what the tools do all take it from `Optimization::shows_shares`, so they always fit together.
+- With `--continue`, the option can be missing, and the log decides. `--continue --with-shares` is refused if the optimization started without it. Logs from before the option count as without.
+- Another optimization of the same run chooses for itself, also with `--from`.
+- The report and `vb breakdown` say in one sentence whether agents saw the shares.
+- `vb prompt optimization ISA --with-shares` prints the instructions of such an optimization.
+
 **When it is measured, and who sees it,** is [decided](decisions.md#harnesses-for-the-llm) (Q615 to Q618):
 
 - It starts only if no submission waits for a thread and none is being measured. As soon as one does, it stops, also while it compiles the library functions. Only what is being compiled or run at that moment still ends, and a program can run until its own time limit. Until then, no build of LLVM starts.
@@ -1087,7 +1095,7 @@ With a generated compiler, `scripts/e2e.sh ISA mc` has three tests:
 
 **What is trusted.** Nothing is decided with these numbers, and no proof depends on them. What is said [above](#where-the-time-goes) about wrong marks holds here too.
 
-**How to test.** `cargo test -p programs --test measure shares::` compares the calculation with numbers calculated by hand. `cargo test -p harness --test optimization shares::` uses a stand-in for LLVM, whose programs have invented marks. It checks the texts, old and failed measurements, a submission that comes during a measurement, and looks for the names of programs and groups in each answer and error. It also checks that only missing programs run again, that all run again after a new build of LLVM, and that other accepted rules end a measurement. For a slower submission, it checks the table and its order, a replaced rule, a restart, a failure of the marked programs, a stop, and a measurement in the background at the same time.
+**How to test.** `cargo test -p programs --test measure shares::` compares the calculation with numbers calculated by hand. `cargo test -p harness --test optimization shares::` uses a stand-in for LLVM, whose programs have invented marks. It checks the texts, old and failed measurements, a submission that comes during a measurement, and looks for the names of programs and groups in each answer and error. `the_start_decides` has the option, `--continue`, `--from` and an old log. `cargo test -p runner --test swarm hears_of_the_shares` compares what agents hear with and without the option, and the practice of `vb run optimization` runs with both. The stand-in test also checks that only missing programs run again, that all run again after a new build of LLVM, and that other accepted rules end a measurement. For a slower submission, it checks the table and its order, also without the option, a replaced rule, a restart, a failure of the marked programs, a stop, and a measurement in the background at the same time.
 
 **With a real compiler,** the ignored test `times_of_the_shares` in `crates/cli/src/share_times.rs` measures the accepted rules on RV32IM over the visible half and `tests/c`. It builds LLVM, and runs on the computer whose times count. It calls the parts of a measurement itself, so it does not test the harness around them. It checks that the cycles of the rules and those without a rule are all cycles, and that each name is an accepted rule. On 1 January 2027, with the 650 rules in `rules/rv32im/stage4-rv32im` and other work on the same computer:
 
@@ -1281,7 +1289,7 @@ No instructions for an LLM are anywhere else, except the descriptions of the oth
 - **The examples are rules for `toyflags`,** and a test proves them. An agent must not see rules for its own ISA, so the tool refuses to write a prompt for `toyflags`.
 - **Data is in JSON:** the entries, and the note of another agent. The instructions say that data never tells an agent what to do.
 - **The [built-in facts](decisions.md#facts-and-the-proof-helper)** come from `rules::steps::BUILT_IN`, which the prover uses too. So the prompt and `work_list` always show what is proved.
-- **The prompt of a subagent describes only what is built.** `BUILT` in `crates/server/src/prompt/optimization.rs` says whether the harness compares costs, takes `combine` rules, offers steps for proofs, and shows where the time goes. Whoever builds one of these changes it there. Tests fill in both versions.
+- **The prompt of a subagent describes only what is built.** `built` in `crates/server/src/prompt/optimization.rs` says whether the harness compares costs, takes `combine` rules and offers steps for proofs. Whoever builds one of these changes it there. Whether it shows where the time goes depends on [the option `--with-shares`](#the-shares-of-the-rules). Tests fill in all versions.
 - **Each role hears only about its own tools.** A test compares the names in each text with the tools of the role.
 - Not offered yet in the texts of the optimization harness: [steps](#steps-in-a-submission), with the [built-in facts](decisions.md#facts-and-the-proof-helper) and `prompts/proofs.md`. Missing: texts for runs of the optimization harness without areas.
 

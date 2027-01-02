@@ -744,6 +744,7 @@ impl<'a> OptimizationReport<'a> {
                  does not count in comparisons. The start below is with these rules."
             )?;
         }
+        writeln!(f, "{}.", self.start.about_shares())?;
         if let Some(again) = &self.start.searched_again {
             writeln!(
                 f,

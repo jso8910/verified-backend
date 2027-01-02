@@ -230,8 +230,28 @@ pub struct Optimizes {
     /// agents begin. Logs from before it could do this do not say it, so these never do.
     #[serde(default)]
     pub tries_start_rules: bool,
+    /// Whether agents and the orchestrator see which share of the cycles each rule takes, see
+    /// [`crate::Options::shows_shares`]. Logs from before this line said it never show them.
+    #[serde(default)]
+    pub shows_shares: bool,
     #[serde(flatten)]
     pub questions: Questions,
+}
+
+impl Optimizes {
+    /// One sentence about [`Self::shows_shares`] for people, without its end.
+    pub fn about_shares(&self) -> &'static str {
+        match self.shows_shares {
+            true => {
+                "Agents and the orchestrator had `time_shares` and the shares in `list_rules` \
+                 (`--with-shares`)"
+            }
+            false => {
+                "Nobody had `time_shares` or the shares in `list_rules`, because it started \
+                 without `--with-shares`"
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -708,7 +708,7 @@ fn the_answer_says_that_no_share_changed() {
 /// Then the answer is as it was without the table, and nobody measures marks.
 #[test]
 fn only_a_slower_submission_shows_changed_shares() {
-    let mut test = test("not-slower");
+    let test = test("not-slower");
     let run = start(&test);
     // Those of the accepted rules, in the background.
     work_until_nothing_is_left(&run);
@@ -726,19 +726,6 @@ fn only_a_slower_submission_shows_changed_shares() {
     submit_and_measure(&run, 3, SUB_ADD, json!([]));
     assert_eq!(changed_shares(&run, 3), None);
     test.stand_in.remove("with/sub_add-2-O2");
-    assert_eq!(compiled(&test), [2; 3]);
-    drop(run);
-
-    // Without the option, also a slower one.
-    test.options.shows_shares = false;
-    let run = test.resume();
-    run.lead_with(LEADING);
-    submit_and_measure(&run, 4, &SUB_ADD.replace("$a", "$c"), json!([]));
-    assert_eq!(changed_shares(&run, 4), None);
-    let [.., last] = &test.compared()[..] else {
-        panic!("four results");
-    };
-    assert_eq!(both(last)[1], expected(RUNS + 2, OTHERS));
     assert_eq!(compiled(&test), [2; 3]);
     assert_eq!(test.failures(), [""; 0]);
 }
@@ -941,6 +928,59 @@ fn a_long_list_has_several_parts() {
     assert!(error.contains("nobody"), "{error}");
 }
 
+/// The stand-in has compiled a program for the shares. `sharing` is only there while it is held.
+fn has_measured(test: &Test) -> bool {
+    test.stand_in.place.join("shared").exists()
+}
+
+/// Nobody can switch it on or off later, and another optimization of the run chooses for itself.
+#[test]
+fn the_start_decides_for_the_whole_optimization() {
+    let mut test = test("start");
+    drop(start(&test));
+    assert!(!has_measured(&test));
+    test.options.shows_shares = false;
+    let run = test.resume();
+    assert!(run.shows_shares());
+    work_until_nothing_is_left(&run);
+    assert!(are_known(&run) && has_measured(&test));
+    test.stand_in.remove("shared");
+
+    // While the first one is open, and from its rules after it has stopped.
+    let names = (RUN, "other");
+    let other = try_start(model("toymin"), &test.folder, names, test.options.clone()).unwrap();
+    assert!(run.shows_shares() && !other.shows_shares());
+    drop((run, other));
+    let after = super::from::try_after(&test, NAME, "after").unwrap();
+    assert!(!after.shows_shares());
+    drop(after);
+    test.options.shows_shares = true;
+    let after = super::from::try_after(&test, "after", "again").unwrap();
+    assert!(after.shows_shares());
+    drop(after);
+
+    let resume = |name: &str| {
+        let options = test.options.clone();
+        try_resume(model("toymin"), &test.folder, (RUN, name), options)
+    };
+    assert!(resume(NAME).unwrap().shows_shares());
+    let error = resume("other").map(drop).unwrap_err();
+    assert!(error.contains("other started without --with-shares"));
+    // A log from before the option.
+    let text = fs::read_to_string(log(&test.folder)).unwrap();
+    let field = "\"shows_shares\":true,";
+    assert!(text.contains(field));
+    fs::write(log(&test.folder), text.replace(field, "")).unwrap();
+    let error = resume(NAME).map(drop).unwrap_err();
+    assert!(error.contains("started without --with-shares"), "{error}");
+    test.options.shows_shares = false;
+    let run = test.resume();
+    assert!(!run.shows_shares());
+    work_until_nothing_is_left(&run);
+    assert!(!has_measured(&test));
+    ask(&run, "a", "time_shares", json!({})).unwrap_err();
+}
+
 /// Without the setting, nobody hears of it, and nothing is measured.
 #[test]
 fn nobody_hears_of_it_if_it_is_switched_off() {
@@ -956,5 +996,36 @@ fn nobody_hears_of_it_if_it_is_switched_off() {
         let listed = ask(&run, agent, "list_rules", json!({})).unwrap();
         assert!(!listed.to_string().contains("share"), "{listed}");
     }
-    assert!(!test.stand_in.place.join("sharing").exists());
+    assert!(!has_measured(&test));
+}
+
+/// Q665: the table comes without the option too, but nothing else of the shares.
+#[test]
+fn a_slower_submission_shows_its_table_without_the_option() {
+    let mut test = test("table-alone");
+    test.options.shows_shares = false;
+    let marks = [(0, "sub_add")];
+    test.stand_in
+        .write("marked/with/sub_add", marked(RUNS + 2, OTHERS, 0, &marks));
+    let run = start(&test);
+    work_until_nothing_is_left(&run);
+    assert!(!has_measured(&test));
+    submit_and_measure(&run, 1, SUB_ADD, json!([]));
+    let line = "sub_add: 0% with the accepted rules, 8.3% with the submission";
+    assert_eq!(changed_shares(&run, 1).unwrap(), [line]);
+    let once = compiled(&test);
+    work_until_nothing_is_left(&run);
+    assert_eq!(compiled(&test), once);
+    for agent in ["a", "o"] {
+        let error = ask(&run, agent, "time_shares", json!({})).unwrap_err();
+        assert!(!error.contains("share of"), "{error}");
+        let listed = ask(&run, agent, "list_rules", json!({})).unwrap();
+        assert!(!listed.to_string().contains("share"), "{listed}");
+    }
+    drop(run);
+    let run = test.resume();
+    run.lead_with(LEADING);
+    assert_eq!(finish(&run, "a", 1)["state"], "measured");
+    assert_eq!(changed_shares(&run, 1).unwrap(), [line]);
+    assert_eq!(test.failures(), [""; 0]);
 }

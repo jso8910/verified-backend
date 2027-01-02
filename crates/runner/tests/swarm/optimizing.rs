@@ -247,6 +247,41 @@ fn an_orchestrator_leads_its_agents() {
     assert_eq!(test.agents().len(), 5);
 }
 
+/// The instructions, the tools and what they do fit together, also if the option is missing
+/// when it continues. Nothing is measured here, so no share is known.
+#[test]
+fn hears_of_the_shares_only_if_the_optimization_shows_them() {
+    for (name, shows_shares) in [
+        ("optimizing_without_shares", false),
+        ("optimizing_with_shares", true),
+    ] {
+        let test = test(name);
+        let start = harness::Options {
+            shows_shares,
+            ..base::options()
+        };
+        drop(open(&test, start));
+        let asks = match shows_shares {
+            true => "call time_shares '{}'\n",
+            false => "",
+        };
+        let areas = start_agent("sums", &["(add _ _)"]);
+        let orchestrator = [asks, &areas, WAIT_FOR_ALL, &end_run()].concat();
+        test.step(ORCHESTRATOR, 0, &orchestrator);
+        test.step(SUMS, 0, &[asks, &finished("done")].concat());
+        let report = "round1-group3-agent1";
+        test.step(report, 0, &write_report());
+        assert_eq!(work(&test, &OPTIONS), Ok(Ok(())));
+        for agent in [ORCHESTRATOR, SUMS] {
+            let heard = heard(&test, agent);
+            assert_eq!(heard.contains("time_shares"), shows_shares, "{agent}");
+            let answer = "It is not known yet which share";
+            assert_eq!(heard.contains(answer), shows_shares, "{agent}");
+        }
+        assert!(!heard(&test, report).contains("time_shares"));
+    }
+}
+
 /// A runner that never lets the orchestrator stop would spend everything.
 #[test]
 fn each_role_has_its_limit() {

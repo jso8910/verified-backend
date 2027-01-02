@@ -245,6 +245,7 @@ impl<'a> Text<'a> {
                 let summary = self.quote(0, &again.summary(&start.run));
                 self.say(&format!("- {summary}"));
             }
+            self.say(&format!("- {}", start.about_shares()));
             self.say(&format!(
                 "- Limits: {} seconds for each way to prove a rule, {} seconds for a question \
                  about the work list",

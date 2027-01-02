@@ -409,7 +409,8 @@ impl<'a, 'm> Team<'_, 'a, 'm> {
         note: Option<&str>,
     ) -> Result<Prompt, String> {
         let model = self.run.model();
-        let starting = self.options.starting;
+        let shows_shares = self.run.shows_shares();
+        let starting = (self.options.starting, shows_shares);
         match job {
             harness::Job::Area(name) => {
                 let wanted = self.run.wanted()?;
@@ -436,7 +437,7 @@ impl<'a, 'm> Team<'_, 'a, 'm> {
                 // The other one is from an agent that has begun the report.
                 let notes: Vec<_> = last.as_deref().into_iter().chain(note).collect();
                 let notes = (!notes.is_empty()).then(|| notes.join("\n\n"));
-                optimization::report_prompt(model, notes.as_deref())
+                optimization::report_prompt(model, shows_shares, notes.as_deref())
             }
         }
     }
