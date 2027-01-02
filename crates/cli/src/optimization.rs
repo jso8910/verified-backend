@@ -4,6 +4,7 @@ use std::{
     collections::BTreeMap,
     fs,
     io::{self, Write},
+    num::NonZero,
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     path::{Path, PathBuf},
     process,
@@ -35,7 +36,7 @@ use programs::{
 };
 use runner::{
     Budget, Ended, Interrupts, Open, Optimizing, Settings, Stop, end_program, how_ended,
-    optimize_until_end, report::optimization::OptimizationReport,
+    optimize_until_end, report::optimization::OptimizationReport, try_start_rules,
 };
 use server::optimization::{SHOWS_SHARES, StartingRules};
 use source_hash::Hash;
@@ -80,6 +81,13 @@ const UNFINISHED: usize = 2;
 const NOTE_CHARACTERS: usize = 10_000;
 const QUESTION_CHARACTERS: usize = 10_000;
 const OPEN_QUESTIONS: usize = 5;
+/// Q654. One is for a computer without enough memory for two.
+const REMOVALS_AT_ONCE: usize = 2;
+const MOST_REMOVALS_AT_ONCE: usize = 2;
+
+/// Two options for [`harness::Optimization::try_start_rules`].
+const REMOVALS: &str = "--removals-at-once";
+const KEEP: &str = "--keep-start-rules";
 
 /// The option for [`harness::Settings::check_limit`].
 const CHECK_SECONDS: &str = "--check-seconds";
@@ -89,6 +97,8 @@ pub fn usage() -> String {
         "       vb {COMMAND} optimization <isa> <run>/<name>\n           \
          [--from <run>/<stopped optimization> | --continue [--raise-budget-to N]]\n           \
          [--search-again <the rule of the run that the prover refuses now>]\n           \
+         [{KEEP}]\n           \
+         [{REMOVALS} <1 or 2, usually {REMOVALS_AT_ONCE}>]\n           \
          --claude <program> --claude-version <version> --model <name> --effort <{efforts}>\n           \
          --budget <weighted tokens> --report-reserve <weighted tokens>\n           \
          --round-budget <weighted tokens that a new round needs>\n           \
@@ -127,6 +137,10 @@ pub struct Options {
     from: Option<String>,
     /// The only rule of the run that the start may replace by a search.
     search_again: Option<String>,
+    /// Whether the tool removes no rules before the agents begin.
+    keeps_start_rules: bool,
+    /// How many measurements run at once when it does.
+    removals_at_once: NonZero<usize>,
     /// Its limit of an entry is the one of an area.
     settings: Settings,
     harness: harness::Settings,
@@ -153,8 +167,9 @@ impl Options {
     /// `place` is `RUN/NAME`.
     pub fn parse(place: &str, arguments: &[&str]) -> Result<Self, String> {
         let (run, name) = parts(place)?;
-        let mut values = super::run::named(arguments, &["--continue"])?;
+        let mut values = super::run::named(arguments, &["--continue", KEEP])?;
         let is_continued = values.remove("--continue").is_some();
+        let keeps_start_rules = values.remove(KEEP).is_some();
         let from = match values.remove("--from").map(parts).transpose()? {
             // The log says where it started.
             Some(_) if is_continued => {
@@ -215,6 +230,10 @@ impl Options {
         let note_characters = usual("--note-characters", NOTE_CHARACTERS)?;
         let question_characters = usual("--question-characters", QUESTION_CHARACTERS)?;
         let open_questions = usual("--open-questions", OPEN_QUESTIONS)?;
+        let removals_at_once = usual(REMOVALS, REMOVALS_AT_ONCE)?;
+        let removals_at_once = NonZero::new(removals_at_once)
+            .filter(|number| number.get() <= MOST_REMOVALS_AT_ONCE)
+            .ok_or_else(|| format!("{REMOVALS} must be 1 or 2, and not {removals_at_once}"))?;
         no_more(&values)?;
         Ok(Self {
             run: run.into(),
@@ -222,6 +241,8 @@ impl Options {
             is_continued,
             from,
             search_again,
+            keeps_start_rules,
+            removals_at_once,
             settings,
             harness,
             unfinished,
@@ -341,6 +362,7 @@ impl Options {
             question_characters: self.question_characters,
             open_questions: self.open_questions,
             measuring: Some(measuring),
+            keeps_start_rules: self.keeps_start_rules,
             shows_shares: SHOWS_SHARES,
         };
         let (run, name, settings) = (&*self.run, &*self.name, self.harness.clone());
@@ -377,6 +399,8 @@ impl Options {
         {
             eprintln!("{}", again.summary(&self.run));
         }
+        // Without an LLM and the budget. Afterwards, it has nothing to do any more.
+        try_start_rules(&run, self.removals_at_once, interrupts).map_err(Stop::reason)?;
         // This also checks that the settings fit those that agents have worked with.
         let (run, ended) = optimize_until_end(
             run,

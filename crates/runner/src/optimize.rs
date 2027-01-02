@@ -5,6 +5,7 @@
 //! agent, and [`lead`] adds a place for each that has none. So it does not matter where the
 //! program is killed.
 use std::{
+    num::NonZero,
     sync::atomic::{AtomicBool, Ordering},
     thread,
 };
@@ -49,6 +50,30 @@ pub struct Optimizing {
     pub raise_budget_to: Option<f64>,
     /// Where the first rules come from, because agents hear it.
     pub starting: StartingRules,
+}
+
+/// Before the first agent: lets the tool remove the rules of the start that make the programs
+/// worse, see [`Optimization::try_start_rules`]. This needs neither an LLM nor the budget. Does
+/// nothing if the optimization does not want it, or has done it. The first Ctrl-C ends it after
+/// the measurements that run then, and the optimization can continue.
+pub fn try_start_rules(
+    run: &Optimization,
+    at_once: NonZero<usize>,
+    interrupts: &Interrupts,
+) -> Result<(), Stop> {
+    if !run.has_start_rules_to_try().map_err(Stop::Run)? {
+        return Ok(());
+    }
+    eprintln!(
+        "Before the agents begin, the tool tries the rules without those of one operation at a \
+         time. Measurements at once: {at_once}"
+    );
+    interrupts.watch(run);
+    let tried = run.try_start_rules(at_once, || interrupts.count() > 0);
+    match tried.map_err(Stop::Run)? {
+        true => Ok(()),
+        false => Err(Stop::Interrupted),
+    }
 }
 
 /// Starts or continues the work of all agents, until the final report is there or the run

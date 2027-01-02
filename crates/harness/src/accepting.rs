@@ -106,6 +106,28 @@ pub fn decide(case: &Case) -> Result<(), No> {
     Ok(())
 }
 
+/// How much better both means get, if they do. This is for the rules that the tool removes by
+/// itself before the agents start (Q644), and is stricter than [`decide`]: that lets an agent
+/// remove rules if nothing changes.
+pub struct Gain(Means);
+
+impl Gain {
+    /// `None` if one of the means stays the same or gets worse, or if there is none.
+    pub fn of(programs: &[ComparedProgram]) -> Option<Self> {
+        let means = Means::of(programs).ok()?;
+        let is_better = |mean: &Ratio| mean.compare() == Ordering::Less;
+        (is_better(&means.cycles) && is_better(&means.bytes)).then_some(Self(means))
+    }
+
+    /// The larger one comes first: cycles at `-O2`, and then bytes at `-Os` (Q654). Both must be
+    /// about the same programs in the same groups, with the same old numbers.
+    pub fn compare(&self, Self(other): &Self) -> Ordering {
+        let Self(own) = self;
+        let compare = |own: &Ratio, other: &Ratio| own.against(other.clone()).compare();
+        compare(&own.cycles, &other.cycles).then_with(|| compare(&own.bytes, &other.bytes))
+    }
+}
+
 /// The programs that need more cycles at `-O2`, with both numbers. They are no reason to
 /// refuse anything.
 pub fn slower(programs: &[ComparedProgram]) -> impl Iterator<Item = (&str, [u64; 2])> {
@@ -449,6 +471,62 @@ mod tests {
     }
 
     const SAME: [u64; 2] = [100, 100];
+
+    #[test]
+    fn the_tool_removes_rules_only_if_both_means_get_better() {
+        let gain = |cycles, bytes| Gain::of(&[program(0, cycles, bytes), program(1, SAME, SAME)]);
+        let (better, worse) = ([100, 99], [100, 101]);
+        assert!(gain(better, better).is_some());
+        for (cycles, bytes) in [
+            (better, SAME),
+            (SAME, better),
+            (SAME, SAME),
+            (better, worse),
+            (worse, better),
+        ] {
+            assert!(gain(cycles, bytes).is_none(), "{cycles:?} {bytes:?}");
+        }
+        // The mean of 2/3, and of 9/4 and 1, is exactly 1. Rounded, it could be below.
+        let nearly = |last: u64| {
+            Gain::of(&[
+                program(0, [3_000_000, 2_000_000], better),
+                program(1, [4_000_000, last], SAME),
+                program(1, SAME, SAME),
+            ])
+        };
+        assert!(nearly(9_000_000).is_none());
+        assert!(nearly(8_999_999).is_some());
+        // Without a mean, nothing is better.
+        let mut fails = program(0, better, better);
+        fails.levels[1][1] = failed();
+        assert!(Gain::of(&[fails]).is_none());
+        let mut alone = program(0, better, better);
+        alone.group = None;
+        assert!(Gain::of(&[alone]).is_none());
+    }
+
+    #[test]
+    fn the_largest_gain_has_the_fewest_cycles_and_then_the_fewest_bytes() {
+        let gain = |cycles, bytes| {
+            let programs = [
+                program(0, [1_000_000, cycles], [1000, bytes]),
+                program(1, SAME, SAME),
+                program(1, SAME, SAME),
+            ];
+            Gain::of(&programs).unwrap()
+        };
+        let all = [
+            gain(900_000, 999),
+            gain(900_001, 1),
+            gain(900_001, 2),
+            gain(999_999, 1),
+        ];
+        for (index, one) in all.iter().enumerate() {
+            for (other, two) in all.iter().enumerate() {
+                assert_eq!(one.compare(two), index.cmp(&other));
+            }
+        }
+    }
 
     #[test]
     fn exactly_1_is_not_above_1() {

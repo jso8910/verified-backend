@@ -123,6 +123,8 @@ fn each_option_becomes_its_setting() {
     assert_eq!(options.open_questions, 5);
     assert_eq!(options.harness.proofs_at_once.get(), 16);
     assert_eq!(options.harness.check_limit.as_secs(), 600);
+    assert!(!options.keeps_start_rules);
+    assert_eq!(options.removals_at_once.get(), 2);
 
     let more = "--continue --raise-budget-to 2000 --unfinished 3 --note-characters 21 \
                 --question-characters 22 --proofs-at-once 23 \
@@ -137,6 +139,11 @@ fn each_option_becomes_its_setting() {
     assert_eq!(options.open_questions, 24);
     assert_eq!(options.harness.proofs_at_once.get(), 23);
     assert_eq!(options.harness.check_limit.as_secs(), 25);
+    for start in ["--from r/b", "--continue"] {
+        let options = parse("r/a", &format!("{start} {KEEP} {REMOVALS} 1")).unwrap();
+        assert!(options.keeps_start_rules);
+        assert_eq!(options.removals_at_once.get(), 1);
+    }
     let options = parse("r/next", "--from r/faster").unwrap();
     assert_eq!(options.from.as_deref(), Some("faster"));
     assert_eq!(options.search_again, None);
@@ -179,6 +186,12 @@ fn wrong_options_are_refused() {
             "r/a",
             "--unfinished 0",
             "--unfinished must be a whole number above 0",
+        ),
+        ("r/a", "--removals-at-once 0", "--removals-at-once must be"),
+        (
+            "r/a",
+            "--removals-at-once 3",
+            "--removals-at-once must be 1 or 2, and not 3",
         ),
     ] {
         let error = error(place, more);
