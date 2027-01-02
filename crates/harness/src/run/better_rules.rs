@@ -728,8 +728,8 @@ mod tests {
         }
     }
 
-    /// Q650: the new rule is only better for the constants that fit into it. For the others, the run
-    /// has a last resort that seems cheaper than the old rule, but does not win beside all rules.
+    /// The new rule is only better for the constants that fit into it. For the others, the run has a
+    /// last resort that is cheaper than the old rule, but only both rules are compared here.
     #[test]
     fn a_better_rule_must_be_there_for_all_constants() {
         let model = or1k();

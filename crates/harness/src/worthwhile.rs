@@ -697,16 +697,18 @@ mod tests {
         assert!(matches!(answer.costs, Costs::Dearer { .. }), "{answer:?}");
     }
 
-    /// Q650. This depends on a last resort that never wins, see [`WITHOUT_EQUAL`].
+    /// Q651: also if a last resort is cheaper, see [`WITHOUT_EQUAL`].
     #[test]
-    fn a_select_rule_waits_only_if_it_is_dearer_in_both_comparisons() {
+    fn a_select_rule_waits_if_a_last_resort_is_cheaper() {
         // 3 cycles, and the last resort costs 2.
         let longer = "ORI rd=$t ra=$a imm=0\nSFEQI ra=$t imm=c";
         let longer = EQUAL.replace("SFEQI ra=$a imm=c", longer);
         let [opposite, general, constant] = WITHOUT_EQUAL;
         for (others, waits) in [
             (vec![opposite], true),
-            (vec![opposite, general, constant], false),
+            (vec![opposite, general, constant], true),
+            // 4 cycles for the rule with two registers, and more for the constant.
+            (vec![general, constant], false),
         ] {
             let answer = selected_on(or1k(), &longer, &others.join("\n\n"));
             assert_eq!(answer.waits(), waits, "{answer:?}");

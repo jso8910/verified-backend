@@ -1312,14 +1312,11 @@ fn a_rule_hides_another_one_only_where_it_can_be_used() {
     });
 }
 
-/// Q650: a rule is only never used if it is useless beside all rules too. Here the constant does not
-/// count for `second`, because its rule cannot write the stack pointer. Without it, the `select`
-/// inside takes the opposite one as its last resort, for 3 cycles. Beside it, the rule `general`
-/// wins, for 5.
-///
-/// **This depends on a last resort that never wins against a rule.** Q337 b changes that.
+/// Q651: the last resort of the `select` inside `second`, the opposite one, costs 3 cycles with the
+/// addition. So `second` is useless with 4, also beside `general`, which costs 5. Here the constant
+/// does not count for `second`, because its rule cannot write the stack pointer (Q650).
 #[test]
-fn a_rule_is_only_hidden_if_it_is_beside_all_rules_too() {
+fn a_cheaper_last_resort_hides_a_rule_beside_all_rules() {
     let others = "select opposite\n(select (eq $a #c) $b $c)\nSFNEI ra=$a imm=c\n\
                   CMOV rd=$dst ra=$c rb=$b\n\n\
                   select sum\n(add $a $b)\nADD rd=$dst ra=$a rb=$b\n\n";
@@ -1330,9 +1327,9 @@ fn a_rule_is_only_hidden_if_it_is_beside_all_rules_too() {
     let second = "select second\n(add (select (ne $a #c) $b $c) $d)\nSFEQI ra=$a imm=c\n\
                   CMOV rd=$t ra=$c rb=$b\nADD rd=$u ra=$t rb=$d\nORI rd=$dst ra=$u imm=0\n\n";
     (isa_or1k::machine(), isa_or1k::abi::abi()).with(|model| {
-        for (rules, is_hidden) in [
-            (vec![others, second], true),
-            (vec![others, constant, general, second], false),
+        for rules in [
+            vec![others, second],
+            vec![others, constant, general, second],
         ] {
             let mut rules = RuleSet::parse(model, &rules.concat()).unwrap();
             for rule in &mut rules.rules {
@@ -1341,7 +1338,7 @@ fn a_rule_is_only_hidden_if_it_is_beside_all_rules_too() {
                     false => StackPointer::May,
                 });
             }
-            assert_eq!(hides_the_second(model, &rules), is_hidden);
+            assert!(hides_the_second(model, &rules));
         }
     });
 }
@@ -1905,12 +1902,16 @@ fn rules_after_expansion() {
     // A rule that always comes later is needed all the same if the first one
     // cannot be used everywhere.
     let clean = "select copy_twice\n (copy $a)\n MOV rd=$t rs=$a\n MOV rd=$dst rs=$t\n\n";
-    let is_unused = |rules: [&str; 2], name: &str| {
-        let (_, warnings) = list(&abi, &instead_of(&["select copy"], &rules.concat()));
+    let is_unused = |others: &[&str], rules: [&str; 2], name: &str| {
+        let (_, warnings) = list(&abi, &instead_of(others, &rules.concat()));
         warnings.iter().any(|warning| warning.rule == name)
     };
-    assert!(!is_unused([with_flags, clean], "copy_twice"));
-    assert!(is_unused([clean, with_flags], "copy_with_flags"));
+    // Without this rule, a copy by adding 0 is dearer.
+    let others = ["select copy", "select add_constant"];
+    assert!(!is_unused(&others, [with_flags, clean], "copy_twice"));
+    assert!(is_unused(&others, [clean, with_flags], "copy_with_flags"));
+    // With it, that is the cheapest way, and as possible everywhere as `copy_twice` (Q651).
+    assert!(is_unused(&others[..1], [with_flags, clean], "copy_twice"));
 
     // A far jump borrows two registers. The first that its instruction can name gets the
     // address, here `r4`. In a function with a frame pointer, that one is not borrowed.
