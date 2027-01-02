@@ -1,3 +1,5 @@
+#include <set>
+#include "llvm/Support/FileSystem.h"
 #include "Rules.h"
 #include "ABI.h"
 #include "MCTargetDesc/Forms.h"
@@ -910,6 +912,8 @@ struct Looked {
   LeftOut Left;
   /// The most rewrites that were inside each other.
   unsigned Rewrites = 0;
+  /// For counting only: the open operations that it led back to.
+  std::set<size_t> Hits;
 };
 
 auto orderOf(const Cost &Sum) {
@@ -938,6 +942,81 @@ Cost trialCost(const Rule &R) {
     C.Cycles *= 2;
   return C;
 }
+
+/// One line for each process in the file $VB_TRIAL_STEPS, without any name.
+struct TrialSteps {
+  uint64_t Searches = 0, Sum = 0, Most = 0, Over1000 = 0, Over100000 = 0, AtLimit = 0;
+  void add(uint64_t N) {
+    ++Searches; Sum += N; Most = std::max(Most, N);
+    Over1000 += N >= 1000; Over100000 += N >= 100000; AtLimit += N > 1000000;
+  }
+  ~TrialSteps();
+};
+TrialSteps &trialSteps() { static TrialSteps T; return T; }
+cl::opt<unsigned> TrialSkip("@NAME@-test-skip", cl::Hidden, cl::init(0));
+
+unsigned trialSkip() {
+  static const unsigned Skip = TrialSkip.getNumOccurrences() ? unsigned(TrialSkip) : getenv("VB_TRIAL_SKIP") ? atoi(getenv("VB_TRIAL_SKIP")) : 0;
+  return Skip;
+}
+TrialSteps::~TrialSteps() {
+  const char *File = getenv("VB_TRIAL_STEPS");
+  if (!File || !Searches) return;
+  std::error_code EC;
+  raw_fd_ostream OS(File, EC, sys::fs::OF_Append);
+  std::string Line;
+  raw_string_ostream(Line) << TrialLastResort << trialSkip() << ' ' << Searches << ' ' << Sum << ' ' << Most << ' ' << Over1000 << ' ' << Over100000 << ' ' << AtLimit << '\n';
+  OS << Line;
+}
+
+/// For each operation, each number of the cost of any way is at least this.
+struct Floors {
+  std::vector<std::optional<Cost>> Of;
+  Floors() : Of(std::size(RulesByOperation)) {
+    bool Changes = true;
+    auto Lower = [&](RuleOp Op, std::optional<Cost> New) {
+      if (!New) return;
+      auto &F = Of[unsigned(Op)];
+      if (!F) { F = New; Changes = true; return; }
+      for (auto M : {&Cost::Cycles, &Cost::Overwritten, &Cost::Registers, &Cost::Bytes, &Cost::Flags})
+        if ((*New).*M < (*F).*M) { (*F).*M = (*New).*M; Changes = true; }
+    };
+    while (std::exchange(Changes, false)) {
+      for (unsigned Op = 0; Op < Of.size(); ++Op)
+        for (uint16_t Index : RulesByOperation[Op]) {
+          const Rule &R = Rules[Index];
+          if (!R.IsRewrite) Lower(RuleOp(Op), costOf(R));
+          else if (R.Replacement[0].Kind != PatternNode::Operation) Lower(RuleOp(Op), Cost{});
+          else Lower(RuleOp(Op), Of[unsigned(R.Replacement[0].Op)]);
+        }
+      Lower(RuleOp::Select, sum(RuleOp::Branch, RuleOp::Copy));
+      for (unsigned Op = 0; Op < Of.size(); ++Op)
+        if (isComparison(RuleOp(Op))) {
+          Lower(RuleOp(Op), Of[unsigned(RuleOp::Select)]);
+          Lower(RuleOp(Op), opposite(RuleOp(Op)));
+        }
+    }
+  }
+  std::optional<Cost> sum(RuleOp A, RuleOp B) const {
+    auto X = Of[unsigned(A)], Y = Of[unsigned(B)];
+    if (!X || !Y) return std::nullopt;
+    return Cost{X->Cycles + Y->Cycles, X->Overwritten + Y->Overwritten, X->Registers + Y->Registers, X->Bytes + Y->Bytes, X->Flags + Y->Flags};
+  }
+  /// A weaker bound: of any comparison.
+  std::optional<Cost> opposite(RuleOp) const { return sum(RuleOp::Xor, RuleOp::Xor).has_value() ? cheapestComparison() : std::nullopt; }
+  std::optional<Cost> cheapestComparison() const {
+    std::optional<Cost> Least;
+    for (unsigned Op = 0; Op < Of.size(); ++Op)
+      if (isComparison(RuleOp(Op)))
+        if (auto S = sum(RuleOp(Op), RuleOp::Xor)) {
+          if (!Least) Least = S;
+          for (auto M : {&Cost::Cycles, &Cost::Overwritten, &Cost::Registers, &Cost::Bytes, &Cost::Flags})
+            (*Least).*M = std::min((*Least).*M, (*S).*M);
+        }
+    return Least;
+  }
+};
+const Floors &floors() { static const Floors F; return F; }
 
 /// Whether a hidden option for tests names this rule. Then it wins if it has a way.
 bool isPreferred(const Rule &R) { return R.Name == StringRef(PreferredRule); }
@@ -1132,7 +1211,11 @@ private:
   std::optional<LeftOut> leadsBack(const Question &Q, bool IsWhole) const;
   Found compare(const Question &Q);
   Found orElse(Found First, ArrayRef<Register> Before,
-               function_ref<Found(LeftOut)> Next);
+               function_ref<Found(LeftOut)> Next, std::optional<Cost> Least = Cost{});
+  unsigned Asked = 0, AskedAgain = 0;
+  Answers Seen;
+  std::set<std::pair<size_t, size_t>> InSameOpen, InSameOpenAndRewrites, WithSameHits;
+  size_t hashOfOpen(const OpenOperation &O) const { return hash_combine(HashOfDescription()(*O.Parts), O.IsWhole); }
   Found fallBack(const Question &Q, LeftOut Left);
   Found byBranch(Node Choice, LeftOut Left);
   Found branch(Node Branch, LeftOut Left);
@@ -1180,6 +1263,8 @@ bool RuleSelector::Search::addPart(Way &W, const Found &Part, LeftOut &Left) {
 }
 
 RuleSelector::Search::Found RuleSelector::Search::leaveOut(LeftOut Left) {
+  if (TestCosts && Left.BackTo != SIZE_MAX)
+    Look.Hits.insert(Left.BackTo);
   Look.Left.add(Left);
   return {nullptr, Left};
 }
@@ -1294,6 +1379,15 @@ RuleSelector::Search::Found RuleSelector::Search::cheapest(Node N,
   if (!IsRandom)
     if (std::optional<Found> Answer = recall(Q))
       return *Answer;
+  if (TestCosts) {
+    ++Asked;
+    if (!Seen.insert({Q.Parts, Known{}}).second) ++AskedAgain;
+    std::set<size_t> All;
+    for (const OpenOperation &O : Open) All.insert(hashOfOpen(O));
+    size_t H = hash_combine_range(All);
+    InSameOpen.insert({HashOfDescription()(Q.Parts), H});
+    InSameOpenAndRewrites.insert({HashOfDescription()(Q.Parts), hash_combine(H, Rewrites)});
+  }
   Looked Outside = std::exchange(Look, Looked{{}, Rewrites});
   SaveAndRestore Deeper(Depth, Depth + 1);
   IsTooDeep |= Depth > MaxDepth;
@@ -1301,6 +1395,12 @@ RuleSelector::Search::Found RuleSelector::Search::cheapest(Node N,
   Looked Inside = std::exchange(Look, Outside);
   Look.Left.add(Inside.Left);
   Look.Rewrites = std::max(Look.Rewrites, Inside.Rewrites);
+  if (TestCosts) {
+    std::set<size_t> Hit;
+    for (size_t I : Inside.Hits)
+      if (I < Open.size()) { Look.Hits.insert(I); Hit.insert(hashOfOpen(Open[I])); }
+    WithSameHits.insert({HashOfDescription()(Q.Parts), hash_combine_range(Hit)});
+  }
   // Otherwise, there can be a better way when the outer operation is not open.
   if (!IsRandom && Inside.Left.BackTo >= Open.size()) {
     if (Inside.Left.IsLimited)
@@ -1369,7 +1469,11 @@ RuleSelector::Search::compare(const Question &Q) {
   const Way *ByRule = Answer.Best;
   if (!Selector.IsCopying)
     Answer = orElse(Answer, Before,
-                    [&](LeftOut Left) { return fallBack(Q, Left); });
+                    [&](LeftOut Left) { return fallBack(Q, Left); },
+                    isComparison(Q.Root->Op) ? [&] {
+                      auto A = floors().cheapestComparison(), B = floors().Of[unsigned(RuleOp::Select)];
+                      return !A || (B && orderOf(*B) < orderOf(*A)) ? B : A;
+                    }() : Q.Root->Op == RuleOp::Select ? floors().Of[unsigned(RuleOp::Select)] : std::optional(Cost{}));
   if (ByRule && Answer.Best != ByRule)
     Answer.Best->BeatRule = true;
   Answer.IsFinal = false;
@@ -1381,8 +1485,11 @@ RuleSelector::Search::compare(const Question &Q) {
 /// free Before. If the first one is final, nothing is tried. It stays if both are equal.
 RuleSelector::Search::Found
 RuleSelector::Search::orElse(Found First, ArrayRef<Register> Before,
-                             function_ref<Found(LeftOut)> Next) {
+                             function_ref<Found(LeftOut)> Next, std::optional<Cost> Least) {
   if (First.IsFinal)
+    return First;
+  if ((trialSkip() & 1) && First.Best && !SavesRegisters &&
+      (!Least || !(orderOf(*Least) < orderOf(First.Best->Sum))))
     return First;
   SmallVector<Register, 16> After = std::exchange(
       Selector.Free, SmallVector<Register, 16>(Before.begin(), Before.end()));
@@ -1467,7 +1574,7 @@ RuleSelector::Search::fallBack(const Question &Q, LeftOut Left) {
       Left = Why;
       Found Choice = cheapest(Selector.choice(N), Q.Result);
       return Choice.Best ? By(Way::BySelect, Choice.Best, false) : Failed(Choice);
-    });
+    }, floors().Of[unsigned(RuleOp::Select)]);
   }
   if (N->Op == RuleOp::Select) {
     Found Answer = apply(ask(Selector.oppositeChoice(N), Q.Result), Left);
@@ -1476,7 +1583,7 @@ RuleSelector::Search::fallBack(const Question &Q, LeftOut Left) {
     // LLVM joins both values in a new register. It cannot do so in a certain one.
     return orElse(Answer, Before, [&](LeftOut Why) {
       return Q.Result.isPhysical() ? ThroughRegister(Why) : byBranch(N, Why);
-    });
+    }, Q.Result.isPhysical() ? floors().Of[unsigned(RuleOp::Select)] : floors().sum(RuleOp::Branch, RuleOp::Copy));
   }
   return ThroughRegister(Left);
 }
@@ -1628,6 +1735,14 @@ RuleSelector::Search::cheapestRule(const Question &Q) {
     // After too many steps, only instructions count. Without rewrites, each step goes to
     // a smaller expression, so the search ends soon.
     if ((isOver() && R.IsRewrite) || !Selector.canHold(R, Q.Result))
+      continue;
+    auto IsTooDear = [&] {
+      if (!(trialSkip() & 2) || !R.IsRewrite || !Answer.Best || SavesRegisters || IsRandom ||
+          R.Replacement[0].Kind != PatternNode::Operation) return false;
+      auto F = floors().Of[unsigned(R.Replacement[0].Op)];
+      return !F || !IsBetter(R, *F, 0);
+    };
+    if (IsTooDear())
       continue;
     SmallVector<Match, 2> Tried;
     Selector.firstMatch(R, Q.Root, [&](Match &M) -> std::optional<bool> {
@@ -1814,6 +1929,7 @@ RuleSelector::Search::search(function_ref<Found()> Find) {
   EndedEarly = isOver();
   WasLimited = EndedEarly || HasTooManyRewrites;
   const unsigned FirstSteps = Steps;
+  trialSteps().add(Steps);
   const bool WasTooDeep = IsTooDeep;
   // 0 if it is the first search.
   unsigned Few = 0;
@@ -1848,7 +1964,7 @@ RuleSelector::Search::search(function_ref<Found()> Find) {
   if (TestCosts) {
     if (WasTooDeep)
       errs() << "too deep ";
-    errs() << "costs " << Function << " in " << FirstSteps << " steps";
+    errs() << "costs " << Function << " in " << FirstSteps << " steps, " << Asked << " asked " << AskedAgain << " again, " << InSameOpenAndRewrites.size() << " contexts " << InSameOpen.size() << " open " << WithSameHits.size() << " hits";
     if (Few)
       errs() << " and with " << Few << " rewrites";
     errs() << ':';
@@ -2703,6 +2819,7 @@ RuleSelector::OldSearch::search(function_ref<Found()> Find) {
     internalError("an expression needs too many steps", Function);
   EndedEarly = isOver();
   WasLimited = EndedEarly || HasTooManyRewrites;
+  trialSteps().add(Steps);
   const unsigned FirstSteps = Steps;
   const bool WasTooDeep = IsTooDeep;
   // 0 if it is the first search.
