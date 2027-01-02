@@ -142,6 +142,24 @@ impl Measure<'_> {
     fn program(&self, program: &Program, index: usize, level: &str, rules: &Rules) -> Outcome {
         let named = |failure: Failure| failure.of(program, level);
         let (hash, size, file) = built(program, index, level, rules).map_err(named)?;
+        if let Ok(folder) = std::env::var("VB_SPOTS")
+            && level == LEVELS[0]
+        {
+            let options = Options {
+                records_executed: true,
+                ..program.options
+            };
+            let (_, exit) = self
+                .checked(&file, options, Some(&program.expected))
+                .map_err(named)?;
+            let name = program.name.replace([' ', '/', '(', ')'], "_");
+            let base = format!("{folder}/{}@{index}-{name}", rules.tools.triple());
+            let mut counts: Vec<_> = exit.executed.expect("recorded").into_iter().collect();
+            counts.sort();
+            let counts: String = counts.iter().map(|(a, c)| format!("{a:x} {c}\n")).collect();
+            fs::write(format!("{base}.counts"), counts).expect("it can be written");
+            fs::write(format!("{base}.elf"), &file).expect("it can be written");
+        }
         let mut run = self.run(&file, program.options, Some(&program.expected));
         // No ratio is possible with 0.
         if run.cost.as_ref().is_ok_and(|cost| cost.cycles == 0) || size == 0 {

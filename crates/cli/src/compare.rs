@@ -102,7 +102,11 @@ impl Options {
         let visible = visible_programs(Path::new(VISIBLE)).map_err(Error::msg)?;
         let too_long = not_measured(LIST, &fs::read_to_string(VISIBLE)?).map_err(Error::msg)?;
         let host = files.join("host");
-        let (list, mut left_out) = programs_of(model, &visible, &[], &host).map_err(Error::msg)?;
+        // Only for spots/: also our own programs, which are in no mean.
+        let own = fs::read_dir(programs::PROGRAMS)?.map(|file| file.unwrap().path());
+        let mut own: Vec<_> = own.filter(|f| f.extension().is_some_and(|e| e == "c")).collect();
+        own.sort();
+        let (list, mut left_out) = programs_of(model, &visible, &own, &host).map_err(Error::msg)?;
         left_out.extend(too_long);
 
         let build = build_name(isa, "compare")?;
@@ -128,7 +132,7 @@ impl Options {
                 name,
                 &common,
                 (model.machine, &abi),
-                side.rules(),
+                with_marks(side.rules()),
                 &results,
             )?);
         }
@@ -143,6 +147,14 @@ impl Options {
         let table = report(&common.list, &names, &measured, &left_out).map_err(Error::msg)?;
         Ok(format!("{about}\n{table}"))
     }
+}
+
+/// Only for spots/: marks do not change a program.
+fn with_marks(mut rules: Rules) -> Rules {
+    let marks = format!("-{}-test-rule-marks", rules.tools.triple());
+    rules.options.extend(["-mllvm".to_owned(), marks]);
+    rules.library.clear();
+    rules
 }
 
 /// The name of each version, and the folder of its rules.
