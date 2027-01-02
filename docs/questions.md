@@ -6,7 +6,24 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-The next question is Q649.
+The next question is Q650.
+
+**The most urgent is Q649:** [#179](https://github.com/jso8910/verified-backend/pull/179) waits for it since 1 January 2027, 19:37. No run waits.
+
+## Q649: may a rule for the stack pointer be replaced by one that needs a free register there?
+
+[Q641](decisions.md#harnesses-for-the-llm) says that a rule only counts as a replacement if it needs no more additional registers. The strict review of #179 found a case where the tool counts wrongly. Both rules add a large constant in two steps:
+
+- `move_sp` changes the stack pointer directly, twice, and needs no other register.
+- `far` first writes an intermediate value into a register, and then the result. Usually the intermediate value can share the register of the result, so the tool counts 0 additional registers. But if the result goes to the stack pointer, it cannot, and `far` needs one free register.
+
+So the tool lets an agent remove `move_sp`, because `far` seems to do the same. The reviewer showed this with a test on RV32. Programs stay correct and still compile. But where no register is free, the stack pointer then moves in many small steps, which is slow. That last part is from reading the code, not measured.
+
+- **a)** If the result of a rule can be the stack pointer, the tool also compares how many registers both rules need there. Exact copies still count as a replacement, and so do rules with equally many intermediate values. But this narrows [Q637](decisions.md#harnesses-for-the-llm) a little: a rule with an intermediate value no longer replaces one without, if that one can write the stack pointer.
+- **b)** The same, but only for rules that always write the stack pointer, like `move_sp`.
+- **c)** Leave it, and document it as a known limit.
+
+**Recommendation: a** (the reviewer's too). It can only refuse more removals and give fewer warnings. Some new rules that bring nothing may then get through more easily. Before the merge, we count for the rules of stage 4 what changes.
 
 Q644 to Q648 come from the runs that [compare three models](harnesses.md#three-models-compared-on-rv32im). The designer agreed on 1 January 2027 that they are written down. Nothing of them is built or started. Nothing waits for an answer today. All numbers about runs are from the logs of Haiku 1, Sonnet 1, Opus 1 and Haiku 2.
 
