@@ -6716,6 +6716,19 @@ mod tests {
         (run, folder)
     }
 
+    /// Only the lines of the tries can lead to a change without a submission.
+    #[test]
+    fn the_tool_changes_no_rules_by_itself_after_the_start() {
+        let (run, _) = start("tool-alone");
+        let mut state = run.state().unwrap();
+        for line in [0, 1] {
+            let (reason, why) = run.commit(&mut state, line, ChangedBy::Tool).unwrap_err();
+            assert_eq!(reason, Reason::ToolFailed);
+            assert!(why.contains("does not lead to this change"), "{why}");
+        }
+        assert_eq!(state.rules.version(), 0);
+    }
+
     /// The change makes every program better.
     fn measured(run: &Optimization, number: u64, version: u64) {
         measured_as(run, number, version, [2, 1]);
@@ -6778,7 +6791,11 @@ mod tests {
         let call = state.own.submission("a", 2).unwrap();
         let version = state.rules.version();
         state.own.accepts.insert(0, call);
-        run.commit(&mut state, 0, call, version).unwrap();
+        let by = ChangedBy::Submission {
+            call,
+            measured_for: version,
+        };
+        run.commit(&mut state, 0, by).unwrap();
     }
 
     const LONG: &str = "select long\n  (add $a $b)\n  SUB rd=$u ra=$a rb=$a\n  \

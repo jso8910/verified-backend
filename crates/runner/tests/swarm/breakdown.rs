@@ -954,6 +954,26 @@ fn a_breakdown_reads_the_log_of_an_optimization() {
         select.lines().collect::<Vec<_>>()
     );
 
+    // The tool removes a rule before the agents begin, so nobody has called `accept`.
+    let tried = json!({ "optimization": { "tried_without": {
+        "version": 0, "entries": ["`add`"], "rules": ["add"], "uncovered": [],
+        "result": { "measured": { "compared": &measured } },
+    } } });
+    let change = |line: u64, added: Value| {
+        let changed = json!({ "call": line, "removed": ["add"], "added": added });
+        of(&log_of(&[
+            events[0].clone(),
+            tried.clone(),
+            json!({ "changed": changed }),
+        ])
+        .concat())
+    };
+    let text = change(1, json!([])).unwrap();
+    has(&text, &["second at -Os without the rules of `add`"]);
+    let error = change(1, json!([RULE])).unwrap_err();
+    assert!(error.contains("the tool added rules"), "{error}");
+    change(0, json!([])).unwrap_err();
+
     let replaced = "One rule of the run was replaced before the start: the prover refuses `old`";
     let text = of(&lines.concat()).unwrap();
     assert!(!text.contains(replaced), "{text}");

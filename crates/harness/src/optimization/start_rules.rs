@@ -416,3 +416,49 @@ fn uncovered(before: &WorkList, after: &WorkList, operation: &Operation) -> Vec<
     });
     lost.map(|(_, after)| after.name.clone()).collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::common::{LIMIT, model};
+
+    const ADD: &str = "select add\n  (add $a $b)\n  ADD rd=$dst ra=$a rb=$b";
+    const LTS: &str = "select lts\n  (lts $a $b)\n  SLT rd=$dst ra=$a rb=$b";
+    const ROTATE: &str = "rewrite rotl\n  (rotl $a $b)\n  \
+                          (or (shl $a (and $b 31)) (shru $a (and (sub 0 $b) 31)))";
+    const ROTATE_BY_0: &str = "rewrite rotl_by_0\n  (rotl $a 0)\n  (or $a 0)";
+    const COMBINE: &str = "combine same\n  (lts (add $a $b) (add $a $b))\n  (lts $a $a)";
+
+    #[test]
+    fn only_operations_that_llvm_can_replace_are_tried() {
+        let model = model("toymin");
+        let rules = [ADD, LTS, ROTATE, COMBINE, ROTATE_BY_0];
+        let rules = rules.map(|text| Marked::new(model, text, LIMIT).ok().expect(text));
+        let mut list = WorkList::new(model, &set_of(&selection(&rules))).unwrap();
+        let of = |list: &WorkList| -> Vec<_> {
+            let all = operations(list, &rules).into_iter();
+            all.map(|one| (one.entries, one.rules)).collect()
+        };
+        let one = |entries: &[&str], rules: &[&str]| {
+            let all = [entries, rules].map(|all| all.iter().map(ToString::to_string).collect());
+            let [entries, rules]: [Vec<String>; 2] = all;
+            (entries, rules)
+        };
+        // In the order of the list. Programs need `add`, and a `combine` rule covers nothing.
+        let rotate = ["rotl", "rotl_by_0"];
+        let lts = one(&["`lts`"], &["lts"]);
+        assert_eq!(of(&list), [one(&["`rotl`"], &rotate), lts.clone()]);
+        // Another entry about the same operation has the same rules, so they are tried once.
+        let place = list.entries.iter().position(|entry| entry.name == "`rotl`");
+        let mut other = list.entries[place.unwrap()].clone();
+        other.name = "another".into();
+        list.entries.push(other);
+        assert_eq!(
+            of(&list),
+            [one(&["`rotl`", "another"], &rotate), lts.clone()]
+        );
+        // If programs need that one, the rules can be for it.
+        list.entries.last_mut().unwrap().is_required = true;
+        assert_eq!(of(&list), [lts]);
+    }
+}
