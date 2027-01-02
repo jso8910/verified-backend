@@ -177,9 +177,9 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-No question is open. [The one measurement of the hidden half](harnesses.md#the-same-runs-on-the-hidden-half) is done.
+Two questions are open: [Q670](questions.md#q670-who-sees-how-often-a-rule-is-used-and-the-tool-for-patterns) and [Q671](questions.md#q671-does-the-agent-that-writes-the-final-report-get-the-tool-for-patterns), about the count of uses and the tool for patterns. [The one measurement of the hidden half](harnesses.md#the-same-runs-on-the-hidden-half) is done.
 
-Q402 to Q532, Q534 to Q577 and Q579 to Q669 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q670.
+Q402 to Q532, Q534 to Q577 and Q579 to Q669 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q672.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
