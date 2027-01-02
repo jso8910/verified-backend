@@ -43,8 +43,12 @@
 # shared    a line for each file of these programs whose compiler has begun
 # hold-shares-library  the same for the library functions of the shares
 # shared-library  a line for each of these functions whose compiler has begun
+#
+# Tests call this thousands of times, and starting programs was most of their time. So it uses
+# what the shell itself can do, also instead of `$(...)`, which starts a process too.
 set -eu
-place=$(dirname "$(realpath "$0")")
+place=$(realpath "$0")
+place=${place%/*}
 
 # Waits while the file hold-$1 is there, and adds its own file to the file $2.
 hold() {
@@ -65,16 +69,17 @@ killed_often() {
     fi
 }
 
-# Prints each NAME of the files $1NAME that is not a rule of the program.
+# Sets `found` to each NAME of the files $1NAME that is not a rule of the program.
 without() {
+    found=
     for file in "$place/$1"*; do
         if [ ! -e "$file" ]; then continue; fi
         name=${file#"$place/$1"}
-        case " $(echo $names) " in *" ${name%-[0-9]*-O?} "*) ;; *) echo "$name" ;; esac
+        case "$spaced " in *" ${name%-[0-9]*-O?} "*) ;; *) found="$found $name" ;; esac
     done
 }
 
-# The value after the last option $1.
+# Sets `value` to the value after the last option $1.
 after() {
     wanted=$1
     shift
@@ -83,7 +88,6 @@ after() {
         if [ "$1" = "$wanted" ] && [ $# -gt 1 ]; then value=$2; fi
         shift
     done
-    echo "$value"
 }
 
 # Ends as Clang after an internal error if the file $1 is there.
@@ -94,7 +98,7 @@ internal_error() {
     fi
 }
 
-case $(basename "$0") in
+case ${0##*/} in
 build.sh)
     echo "$$" >>"$place/builds"
     while [ -e "$place/hold" ]; do sleep 0.02; done
@@ -115,7 +119,10 @@ JSON
     ;;
 library)
     # The library is the text of the table.
-    cp "$(after -I "$@")/Rules.inc" "$(after -o "$@")"
+    after -I "$@"
+    from=$value/Rules.inc
+    after -o "$@"
+    cp "$from" "$value"
     ;;
 clang)
     # Programs and library functions, for agents and for measurements, all need this option.
@@ -127,8 +134,8 @@ clang)
         ;;
     esac
     case "$* " in
-    *-test-PostLegalizer-steps-error\ *) touch "$place/limit-is-error" ;;
-    *) touch "$place/limit-is-no-error" ;;
+    *-test-PostLegalizer-steps-error\ *) : >>"$place/limit-is-error" ;;
+    *) : >>"$place/limit-is-no-error" ;;
     esac
     rules= used= level= marks=
     for option; do
@@ -140,9 +147,33 @@ clang)
         esac
     done
     # As if the program needed every rule. They are after `{"`, each in one table.
-    names=$(grep '^constexpr Rule ' "$rules" | grep -o '{"[^"]*"' | tr -d '{"' || true)
-    to=$(after -o "$@")
-    which=$(basename "$to" | sed -E 's/^([0-9]+-O.).*/\1/')
+    lines=$(grep '^constexpr Rule ' "$rules" || true)
+    names= spaced= before=
+    # Splits them at each `"`, and `set -f` leaves a `*` or `[]` in them as it is.
+    set -f
+    IFS='"'
+    for part in $lines; do
+        case $before in
+        *'{')
+            names="$names$part
+"
+            spaced="$spaced $part"
+            before=
+            ;;
+        *) before=$part ;;
+        esac
+    done
+    unset IFS
+    set +f
+    after -o "$@"
+    to=$value
+    output=${to##*/}
+    # INDEX-LEVEL, if the name begins with it.
+    which=$output
+    index=${output%%[!0-9]*}
+    case $output in
+    "$index"-O?*) if [ -n "$index" ]; then which=${output%"${output#"$index"-O?}"}; fi ;;
+    esac
     case $to in
     */library-*)
         case $to in
@@ -153,24 +184,26 @@ clang)
         esac
         if [ -e "$place/killed-library" ]; then kill -KILL $$; fi
         # Only once.
-        for name in $(without killed-library-without-); do
+        without killed-library-without-
+        for name in $found; do
             if mv "$place/killed-library-without-$name" "$to.killed" 2>/dev/null; then kill -KILL $$; fi
         done
         for name in $names; do
             if [ -e "$place/killed-library-$name" ]; then kill -KILL $$; fi
         done
         internal_error internal-error-library
-        if mv "$place/library-once" "$to.once" 2>/dev/null; then
-            basename "$to" >"$place/library-first"
+        if [ -e "$place/library-once" ] && mv "$place/library-once" "$to.once" 2>/dev/null; then
+            echo "$output" >"$place/library-first"
             cat "$to.once" >&2
             exit 70
         fi
-        if [ "$(cat "$place/library-first" 2>/dev/null)" = "$(basename "$to")" ] &&
-            [ -n "$(without library-lost-without-)" ]; then
+        without library-lost-without-
+        if [ -n "$found" ] && [ "$(cat "$place/library-first" 2>/dev/null)" = "$output" ]; then
             echo "x.c:1:1: error: this is not supported" >&2
             exit 1
         fi
-        for name in $(without library-once-without-); do
+        without library-once-without-
+        for name in $found; do
             # Only one of several compilers can take it away.
             if mv "$place/library-once-without-$name" "$to.once" 2>/dev/null; then
                 cat "$to.once" >&2
@@ -191,8 +224,10 @@ clang)
                 hold "measured-$name" measuring
                 killed_often "$place/killed-with/$name-$which"
             done
-            for name in $(without hold-without-); do hold "without-$name" measuring; done
-            for name in $(without killed-without/); do
+            without hold-without-
+            for name in $found; do hold "without-$name" measuring; done
+            without killed-without/
+            for name in $found; do
                 case $name in *-"$which") killed_often "$place/killed-without/$name" ;; esac
             done
             killed killed
@@ -220,10 +255,13 @@ clang)
         fi
         ;;
     esac
-    if [ -n "$used" ]; then echo "$names" | sed '/^$/d' >>"$used"; fi
+    if [ -n "$used" ]; then
+        # At once, because several compilers write into it.
+        printf '%s' "$names" >>"$used"
+    fi
     # LLVM writes a comment after each label.
     {
-        printf '# rules:%s\n' "$(echo "$names" | sed 's/^/ /' | tr -d '\n')"
+        printf '# rules:%s\n' "${spaced:- }"
         printf '# compiled%s\n' "$marks"
         printf '\t.type\tmain,@function\nmain: # @main\n'
         for name in $names; do printf '\t%s\n' "$name"; done
@@ -250,13 +288,17 @@ ld.lld)
     for option; do
         case $option in
         *.o)
-            own=$(sed -n 's/^# rules://p' "$option")
+            # The compiler above writes them into the first two lines. Without the file, `sed`
+            # says so and ends with 2.
+            [ -e "$option" ] || sed -n p "$option"
+            { IFS= read -r own && IFS= read -r compiled; } <"$option"
+            own=${own#"# rules:"}
             if [ -n "$rules" ] && [ "$own" != "$rules" ]; then
                 echo "$option was compiled with other rules" >&2
                 exit 1
             fi
             rules=$own
-            own=$(sed -n 's/^# compiled/compiled/p' "$option")
+            own=${compiled#"# "}
             if [ -n "$marks" ] && [ "$own" != "$marks" ]; then
                 echo "only some of the files were compiled with marks" >&2
                 exit 1
@@ -265,12 +307,14 @@ ld.lld)
             ;;
         esac
     done
-    to=$(after -o "$@")
+    after -o "$@"
+    to=$value
     from=$place/program
     if [ -e "$place/with" ]; then
-        which=$(basename "$to" -linked.elf)
+        which=${to##*/}
+        which=${which%-linked.elf}
         for file in "$place/with"/*+*; do
-            both=$(basename "$file")
+            both=${file##*/}
             case " $rules " in *" ${both%+*} "*) ;; *) continue ;; esac
             case " $rules " in *" ${both#*+} "*) from=$file; break ;; esac
         done
