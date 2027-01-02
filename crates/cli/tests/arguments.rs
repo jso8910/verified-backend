@@ -294,7 +294,9 @@ fn prints_what_the_agents_of_an_optimization_get() {
     let both = print(&options);
     assert_eq!(both, print(&[options[1], options[0]]));
     for (text, before) in [(print(&options[..1]), &with), (both, &without)] {
-        assert!(text.contains("`time_shares`") && !before.contains("time_shares"));
+        for tool in ["time_shares", "pattern_cycles"] {
+            assert!(text.contains(tool) && !before.contains(tool), "{tool}");
+        }
         let searched = "No search has looked";
         assert_eq!(text.contains(searched), before.contains(searched));
     }

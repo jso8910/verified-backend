@@ -52,6 +52,20 @@ Shows which share of the benchmark's cycles at -O2 each accepted rule takes, the
 
 Only the rules that come after the one with this name. If an answer does not show all rules, its note says which name shows the next ones.
 
+### pattern_cycles
+
+Shows which share of the benchmark's cycles at -O2 is spent now at the places where a pattern fits, and in how many groups of similar programs. Use it before you work on a rule, to see whether it can matter. This is the most that a rule for the pattern could save, not what it will save. If it occurs in only one or two groups, a rule may help only a few programs.
+
+All instructions count that calculate an operation of the pattern, each of them once. If a rule covers the pattern and more, all its instructions count. `needed_elsewhere` is the part of the share for operations inside the pattern whose results something else needs too. A new rule will usually not save that part. Instructions that only put a constant into a register or copy a value are not in the share, and equal instructions that LLVM merged count for only one of their places.
+
+The pattern is compared with the program just before instructions are chosen. So 0% can mean that LLVM or a `combine` rule replaced it before. For example, LLVM often turns the condition of a branch around, so `(branch (lts _ _) _)` can find nothing where `(branch (ges _ _) _)` does. A load inside another operation always gives 0%, because the compiler never uses one rule for both. A place where the added constant would be 0 counts only for addresses: `(load32 (add _ #_))` also fits a load without an addition.
+
+The share is calculated as in `time_shares`, and is as old as the shares there.
+
+### pattern_cycles.pattern
+
+The left side of a rule, with `_` for any value and `#_` for any constant, such as `(add _ (shl _ #_))`. It can be outside of your area. At most 4 operations can be inside each other.
+
 ### submit_change
 
 Submits a change of the accepted rules: rules to add, and rules that they replace or that are only removed. Name the note that explains the idea. All of it belongs together. This checks the rules, but not their proofs, and then returns with the number of the submission. The proofs are made while you go on. After them, all programs are compiled and run with the accepted rules and with the change, and `work_list` shows the numbers. A submission does not change the rules of the compiler: only `accept` does. If it is refused, the answer says why. There is no need to call `check` with the same rules before.

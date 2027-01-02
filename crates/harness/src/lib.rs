@@ -36,6 +36,7 @@ pub mod log;
 mod measuring;
 mod optimization;
 mod origins;
+pub mod patterns;
 mod proved;
 mod review;
 mod run;

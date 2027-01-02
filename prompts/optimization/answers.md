@@ -293,6 +293,18 @@ wrote no instruction itself. The tool cannot show yet how many cycles came from 
 
 not known. It changes the program before instructions are chosen, and the tool cannot show yet how many cycles came from it
 
+### pattern, most
+
+This is the most that a rule for this pattern could save, not what it will save
+
+### pattern, none
+
+No instruction for this pattern ran in a group. This can also mean that LLVM or a `combine` rule replaces the pattern before instructions are chosen, for example a comparison by its opposite. A load inside another operation always has 0%
+
+### pattern, too deep
+
+The pattern has {{levels}} operations inside each other, and at most {{most}} are possible. Write `_` instead of the innermost ones
+
 ### shares, old rules
 
 {{share}} of the cycles belonged to rules that were replaced or removed since then

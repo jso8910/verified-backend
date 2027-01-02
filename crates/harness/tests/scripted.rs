@@ -3528,6 +3528,7 @@ fn no_agent_sees_a_time_or_a_method() {
                 | Answer::Areas(_)
                 | Answer::Rules(_)
                 | Answer::TimeShares(_)
+                | Answer::PatternCycles(_)
                 | Answer::Notes(_)
                 | Answer::Note(_)
                 | Answer::AllNotes(_)

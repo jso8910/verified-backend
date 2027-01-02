@@ -10,7 +10,7 @@
 //! them.
 use std::{
     collections::BTreeMap,
-    sync::{Mutex, PoisonError},
+    sync::{Arc, Mutex, PoisonError},
 };
 
 use object::{
@@ -43,7 +43,7 @@ pub struct Time {
     /// rule without such a place is missing.
     pub uses: BTreeMap<String, u64>,
     /// The functions of which anything with a root ran, by the addresses where they start.
-    pub functions: BTreeMap<u32, Ran>,
+    pub functions: BTreeMap<u32, Arc<Ran>>,
 }
 
 /// One program of a [`List`]. It has no name, because these numbers must not get into a log
@@ -145,7 +145,7 @@ impl Time {
         let functions = operations(file)?.into_iter();
         let functions = functions.filter_map(|(start, function)| {
             let ran = function.ran(|address| executed.get(&address).copied().unwrap_or_default());
-            Some((start, ran?))
+            Some((start, Arc::new(ran?)))
         });
         let functions = functions.collect();
         Ok(Self {

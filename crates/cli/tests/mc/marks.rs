@@ -4,9 +4,11 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
-use ::rules::{Node, Rule, operation::Operation};
+use ::rules::{Node, Rule, operation::Operation, outline::Outline};
+use harness::patterns;
 use model::TargetModel;
 use programs::{
     Output, in_parallel,
@@ -531,6 +533,17 @@ fn covered(program: &[u8], function: &Function) -> Vec<(Vec<String>, Vec<String>
     roots.into_iter().map(describe).collect()
 }
 
+/// How many instructions without copies are at places where a pattern fits, and how many of them
+/// only calculate something that other operations need too.
+fn counted(model: &TargetModel, program: &[u8], function: &Function, pattern: &str) -> [u64; 2] {
+    let marks = marks(program).unwrap();
+    let count = |address| u64::from(!marks[&address].purposes.contains(&Purpose::Copy));
+    let ran = function.clone().ran(count).expect("instructions");
+    let function = patterns::Function::new(model, Arc::new(ran)).unwrap();
+    let found = function.cycles(&Outline::parse(model, pattern).unwrap());
+    [found.all, found.elsewhere]
+}
+
 /// Which operations the instructions calculate. All is counted by hand.
 pub fn check_operations(isa: &str, model: &TargetModel, tools: &Tools) {
     if !rules::has_test_rules(isa) {
@@ -542,11 +555,95 @@ pub fn check_operations(isa: &str, model: &TargetModel, tools: &Tools) {
         let functions = operations(&program).unwrap();
         let functions = functions.into_values();
         let found = functions.map(|function| (covered(&program, &function), function));
-        found.collect::<Vec<_>>()
+        (found.collect::<Vec<_>>(), program)
     };
     let strings = |texts: &[&str]| -> Vec<String> { texts.iter().map(|s| s.to_string()).collect() };
     let [(near, near_ir), (turned, turned_ir)] = branches();
-    let mut wrong = vec![];
+    // The instructions at the places of a pattern, and those of them that are needed elsewhere.
+    // So what a pattern fits here is the same as what the rules above fit in the compiler.
+    let patterns: BTreeMap<&str, &[(&str, [u64; 2])]> = BTreeMap::from([
+        (
+            "chain",
+            &[
+                ("(add _ (add _ _))", [3, 0]),
+                ("(add (add (add _ _) _) _)", [3, 0]),
+                ("(add _ #_)", [0, 0]),
+            ][..],
+        ),
+        (
+            "two-uses",
+            &[
+                ("(shl _ #_)", [1, 0]),
+                ("(sub (shl _ #_) _)", [2, 1]),
+                ("(sub _ (shl _ #_))", [0, 0]),
+                ("(xor (shl _ _) _)", [2, 1]),
+                ("(xor (sub (shl _ _) _) _)", [3, 1]),
+            ],
+        ),
+        (
+            "shared-address",
+            &[
+                ("(add _ #_)", [2, 0]),
+                ("(store32 (add _ #_) _)", [2, 0]),
+                ("(store32 _ _)", [2, 0]),
+            ],
+        ),
+        (
+            "sign-extended",
+            &[("(sext8 _)", [2, 0]), ("(shrs (shl _ #_) #_)", [0, 0])],
+        ),
+        (
+            "sign-extended-20",
+            &[("(shrs (shl _ #_) #_)", [2, 0]), ("(shl _ #_)", [2, 0])],
+        ),
+        ("own-variable", &[("(store32 (add _ #_) _)", [1, 0])]),
+        (
+            near,
+            &[
+                ("(branch (ges _ _) _)", [2, 0]),
+                ("(branch (lts _ _) _)", [0, 0]),
+                // An address without an addition fits the rule with an offset.
+                ("(store32 (add _ #_) _)", [2, 0]),
+                ("(store32 (add _ _) _)", [0, 0]),
+                ("(store32 _ (add _ #_))", [0, 0]),
+            ],
+        ),
+        (
+            turned,
+            &[
+                ("(branch (lts _ _) _)", [2, 0]),
+                ("(branch (gts _ _) _)", [2, 0]),
+                ("(lts _ _)", [2, 0]),
+            ],
+        ),
+        (
+            "turned-later",
+            &[
+                ("(branch (ges _ _) _)", [2, 0]),
+                ("(branch (lts _ _) _)", [0, 0]),
+            ],
+        ),
+        ("comparison", &[("(lts _ _)", [4, 0])]),
+        ("select", &[("(select (lts _ _) _ _)", [2, 0])]),
+        (
+            "swapped",
+            &[
+                ("(and _ #_)", [1, 0]),
+                ("(and #_ _)", [1, 0]),
+                ("(or (and _ #_) _)", [2, 0]),
+                ("(or _ (and _ #_))", [2, 0]),
+            ],
+        ),
+        (
+            "unsigned",
+            &[
+                ("(branch (ltu _ _) _)", [2, 0]),
+                ("(branch (gtu _ _) _)", [2, 0]),
+                ("(branch (geu _ _) _)", [0, 0]),
+            ],
+        ),
+    ]);
+    let (mut wrong, mut compared) = (vec![], 0);
     for (name, ir, expected) in [
         (
             "chain",
@@ -711,9 +808,41 @@ pub fn check_operations(isa: &str, model: &TargetModel, tools: &Tools) {
                 &["branch_lts", "branch_lts"],
             )],
         ),
+        // The compiler also tries the operands the other way round.
+        (
+            "swapped",
+            "define i32 @f(i32 %a, i32 %b) {
+               %x = and i32 %a, 12
+               %y = or i32 %b, %x
+               ret i32 %y
+             }",
+            &[
+                (&["(and $_ 12)"], &["constant_small", "and"]),
+                (&["(or $_ (and $_ 12))"], &["or"]),
+            ],
+        ),
+        (
+            "unsigned",
+            "define void @f(i32 %a, i32 %b, ptr %p) {
+               %c = icmp ugt i32 %a, %b
+               br i1 %c, label %two, label %one
+             one:
+               store volatile i32 %a, ptr %p
+               br label %two
+             two:
+               ret void
+             }",
+            &[
+                (
+                    &["(gtu $_ $_)", "(branch (gtu $_ $_) @_)"],
+                    &["branch_ltu", "branch_ltu"],
+                ),
+                (&["(store32 $_ $_)"], &["store32_offset"]),
+            ],
+        ),
     ] {
-        let found = functions(&format!("operations-{name}"), &[ir], &[]);
-        let [(found, _)] = &found[..] else {
+        let (found, program) = functions(&format!("operations-{name}"), &[ir], &[]);
+        let [(found, function)] = &found[..] else {
             panic!("{name}: {found:?}");
         };
         let expected = expected.iter();
@@ -723,7 +852,15 @@ pub fn check_operations(isa: &str, model: &TargetModel, tools: &Tools) {
         if found != &expected {
             wrong.push(format!("{name}:\n  {found:?}\ninstead of\n  {expected:?}"));
         }
+        for (pattern, expected) in patterns[name] {
+            let found = counted(model, &program, function, pattern);
+            if found != *expected {
+                wrong.push(format!("{name}, {pattern}: {found:?}, not {expected:?}"));
+            }
+        }
+        compared += 1;
     }
+    assert_eq!(compared, patterns.len());
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 
     // Two functions with the same name, and the same numbers of their operations.
@@ -745,7 +882,8 @@ pub fn check_operations(isa: &str, model: &TargetModel, tools: &Tools) {
              }}"
         )
     });
-    let found = functions("operations-same-name", &files.each_ref().map(|f| &**f), &[]);
+    let files = files.each_ref().map(|file| &**file);
+    let (found, program) = functions("operations-same-name", &files, &[]);
     let expected = ["add", "xor"].map(|name| {
         let tree = format!("({name} $_ $_)");
         vec![(vec![tree], strings(&[name]))]
@@ -755,4 +893,7 @@ pub fn check_operations(isa: &str, model: &TargetModel, tools: &Tools) {
         "{found:?}"
     );
     assert!(found[0].1.covered.keys().eq(found[1].1.covered.keys()));
+    for ((_, function), expected) in found.iter().zip([[1, 0], [0, 0]]) {
+        assert_eq!(counted(model, &program, function, "(add _ _)"), expected);
+    }
 }

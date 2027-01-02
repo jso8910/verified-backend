@@ -12,7 +12,7 @@ use std::{
 use model::TargetModel;
 use programs::measure::{
     self, Arithmetic, Changed, Comparison, Finished, List, Measure, Measured, NoShares, Outcome,
-    Problem, Ratios, Shares,
+    Problem, Ratios, Shares, Timed, in_groups,
 };
 use rules::RuleSet;
 
@@ -27,6 +27,7 @@ use crate::{
         CompilerNote, LevelRatios, MeanRatios, MeasuringTimes, ProgramFailure, ProgramProblem,
         ProgramResult, milliseconds,
     },
+    patterns::Patterns,
     proved::{Rules, set_of},
     texts::{answer as text, fill},
     tools::{ChangedCount, ChangedShares, Means, MeasuredChange, MeasuredProgram, OldNew},
@@ -310,17 +311,48 @@ impl<'m> Measurer<'m> {
         })
     }
 
-    /// The shares of the rules of this side, or None if `is_stopped` said so before the end.
-    /// After a stop, the next call with the same accepted rules and the same build of LLVM goes
-    /// on with the programs that are missing. They are only in memory. What waits for the end of
-    /// this waits at most for the files and programs that are being compiled or run when
-    /// `is_stopped` changes.
+    /// The shares of the rules of this side, or None if `is_stopped` said so before the end, see
+    /// [`Self::timed`].
     pub fn shares(
         &self,
         trials: &Trials,
         side: &Side,
         is_stopped: impl Fn() -> bool + Sync,
     ) -> Result<Option<Shares>, SharesFailed> {
+        let timed = self.timed(trials, side, is_stopped)?;
+        let shares = timed.map(|timed| Shares::of(&self.list, &timed));
+        shares.transpose().map_err(|none| no_shares(none, side))
+    }
+
+    /// The same, and the operations of the programs, for the cycles of a pattern.
+    pub fn shares_and_patterns(
+        &self,
+        model: &TargetModel,
+        trials: &Trials,
+        side: &Side,
+        is_stopped: impl Fn() -> bool + Sync,
+    ) -> Result<Option<(Shares, Patterns)>, SharesFailed> {
+        let Some(timed) = self.timed(trials, side, is_stopped)? else {
+            return Ok(None);
+        };
+        let failed = |none| no_shares(none, side);
+        let shares = Shares::of(&self.list, &timed).map_err(failed)?;
+        let groups = in_groups(&self.list, &timed).map_err(failed)?;
+        let patterns = Patterns::new(model, &groups).map_err(SharesFailed::Rules)?;
+        Ok(Some((shares, patterns)))
+    }
+
+    /// The times of all programs of the list, or None if `is_stopped` said so before the end.
+    /// After a stop, the next call with the same accepted rules and the same build of LLVM goes
+    /// on with the programs that are missing. They are only in memory. What waits for the end of
+    /// this waits at most for the files and programs that are being compiled or run when
+    /// `is_stopped` changes.
+    fn timed(
+        &self,
+        trials: &Trials,
+        side: &Side,
+        is_stopped: impl Fn() -> bool + Sync,
+    ) -> Result<Option<Vec<Timed>>, SharesFailed> {
         let _only = self.shares.lock().unwrap_or_else(PoisonError::into_inner);
         if is_stopped() {
             return Ok(None);
@@ -331,26 +363,24 @@ impl<'m> Measurer<'m> {
         };
         let finished = self.finished(side);
         let timed = (self.measure).times(&self.list, &normal, &marked, &finished, is_stopped);
-        let Some(timed) = timed.map_err(SharesFailed::Rules)? else {
-            return Ok(None);
-        };
-        Shares::of(&self.list, &timed).map(Some).map_err(|none| {
-            let failures = match none {
-                NoShares::Failed(failures) => failures,
-                NoShares::NoGroups => {
-                    return SharesFailed::Rules("no program is in a group".into());
-                }
-                NoShares::Wrong(why) => return SharesFailed::Rules(why),
-            };
-            let is_tool = |failure| problem(failure, side) == ProgramProblem::ToolFailed;
-            let is_tool = failures.iter().any(is_tool);
-            let why: Vec<_> = failures.into_iter().map(|failure| failure.text).collect();
-            let why = why.join("\n");
-            match is_tool {
-                true => SharesFailed::Tool(why),
-                false => SharesFailed::Rules(why),
-            }
-        })
+        timed.map_err(SharesFailed::Rules)
+    }
+}
+
+/// `side` has the compiler of the programs.
+fn no_shares(none: NoShares, side: &Side) -> SharesFailed {
+    let failures = match none {
+        NoShares::Failed(failures) => failures,
+        NoShares::NoGroups => return SharesFailed::Rules("no program is in a group".into()),
+        NoShares::Wrong(why) => return SharesFailed::Rules(why),
+    };
+    let is_tool = |failure| problem(failure, side) == ProgramProblem::ToolFailed;
+    let is_tool = failures.iter().any(is_tool);
+    let why: Vec<_> = failures.into_iter().map(|failure| failure.text).collect();
+    let why = why.join("\n");
+    match is_tool {
+        true => SharesFailed::Tool(why),
+        false => SharesFailed::Rules(why),
     }
 }
 

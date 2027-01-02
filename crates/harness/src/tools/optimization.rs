@@ -28,6 +28,7 @@ pub const AGENT: &[Tool] = &[
         text("list_rules")
     ),
     TIME_SHARES,
+    PATTERN_CYCLES,
     FIND_INSTRUCTIONS,
     CHECK,
     COMPILE,
@@ -75,6 +76,12 @@ const TIME_SHARES: Tool = tool!(
     text("time_shares")
 );
 
+const PATTERN_CYCLES: Tool = tool!(
+    PatternCycles(PatternCyclesArguments),
+    "pattern_cycles",
+    text("pattern_cycles")
+);
+
 const READ_ALL_NOTES: Tool = tool!(
     ReadAllNotes(ReadAllNotesArguments),
     "read_notes",
@@ -87,6 +94,7 @@ pub const ORCHESTRATOR: &[Tool] = &[
     OVERVIEW,
     LIST_ALL_RULES,
     TIME_SHARES,
+    PATTERN_CYCLES,
     FIND_INSTRUCTIONS,
     READ_ALL_NOTES,
     tool!(
@@ -122,10 +130,11 @@ pub const REPORTER: &[Tool] = &[
     ),
 ];
 
-/// Those of these tools that an agent has. Without `shows_shares`, nobody hears of the tool for
-/// the shares of the rules, see [`crate::Options::shows_shares`].
+/// Those of these tools that an agent has. Without `shows_shares`, nobody hears of the tools that
+/// say where the cycles go, see [`crate::Options::shows_shares`].
 pub fn offered(tools: &[Tool], shows_shares: bool) -> Vec<Tool> {
-    let is_offered = |tool: &&Tool| shows_shares || tool.name != TIME_SHARES.name;
+    let about_shares = [TIME_SHARES.name, PATTERN_CYCLES.name];
+    let is_offered = |tool: &&Tool| shows_shares || !about_shares.contains(&tool.name);
     tools.iter().filter(is_offered).copied().collect()
 }
 
@@ -135,6 +144,13 @@ pub struct TimeSharesArguments {
     #[serde(default)]
     #[schemars(description = text("time_shares.after"))]
     pub after: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PatternCyclesArguments {
+    #[schemars(description = text("pattern_cycles.pattern"))]
+    pub pattern: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -750,6 +766,22 @@ pub struct TimeShares {
     pub others: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+}
+
+/// What is spent now at places where a pattern fits. It names no program and no group.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PatternCycles {
+    /// Which rules the numbers belong to, or why there are none.
+    pub measured: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub share: Option<String>,
+    /// The part of it that calculates only what something else needs too. Missing if there is
+    /// none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub needed_elsewhere: Option<String>,
+    /// What the share means.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<&'static str>,
 }
 
 /// The names of the notes of an agent.

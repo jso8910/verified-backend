@@ -130,7 +130,8 @@ fn orders(outline: &Node, node: &Node) -> impl Iterator<Item = bool> {
             false => wanted == operation,
             true => fits_swapped(*wanted, *operation),
         };
-        is_it && pairs(outline, node, *is_swapped).all(|(_, pattern, operand)| fits(pattern, operand))
+        is_it
+            && pairs(outline, node, *is_swapped).all(|(_, pattern, operand)| fits(pattern, operand))
     })
 }
 

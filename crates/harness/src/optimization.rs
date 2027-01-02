@@ -2373,6 +2373,9 @@ impl<'m> Optimization<'m> {
             (_, Call::TimeShares(arguments)) if !is_reporter && self.shows_shares() => {
                 self.time_shares(&arguments)?
             }
+            (_, Call::PatternCycles(arguments)) if !is_reporter && self.shows_shares() => {
+                self.pattern_cycles(&arguments)?
+            }
             (true, Call::ReadAllNotes(arguments)) => self.read_all_notes(&arguments)?,
             (true, Call::WriteReport(arguments)) if is_reporter => {
                 self.hand_in(agent, arguments)?
