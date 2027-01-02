@@ -174,9 +174,9 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-**Open since 1 January 2027, 19:37:** [Q643 to Q649](questions.md): Q649 about the stack pointer, for which #179 waits, the warning that a `rewrite` is never used, and the five suggestions from the runs that compare three models. Nothing waits for the others today. [The one measurement of these runs on the hidden half](decisions.md#test-programs) waits for the designer's own message after the sixth run.
+No question is open. [The one measurement of these runs on the hidden half](decisions.md#test-programs) waits for the designer's own message after the sixth run.
 
-Q402 to Q532, Q534 to Q577 and Q579 to Q642 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q643.
+Q402 to Q532, Q534 to Q577 and Q579 to Q649 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q650.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
@@ -1440,6 +1440,11 @@ In the order in which the designer made them, since this work began:
   - "yeah" to "Should I ask vb-build to run that comparison after the sixth run, and to include Clang with GlobalISel as a second reference?": [a new comparison with Clang on RV32IM](decisions.md#compared-with-other-compilers)
   - "I think all 5 suggestions sound good." to five proposals about how the optimization harness starts and ends. Only writing them as exact questions is approved, and nothing gets built or started before the answers.
   - [What LLVM's own combine rules are worth](llvm-combine-rules.md) stands near the top of the README.
+- 1 January 2027, recorded at 19:46, passed on by vb-advisor ("all sounds good" to "Should I tell vb-build to go with a for Q649, c for Q643 and Q647, and b for Q644, Q645, Q646 and Q648?"):
+  - Q649 a: [registers are also compared for a result in the stack pointer](decisions.md#harnesses-for-the-llm)
+  - Q643 c: [no warning for a `rewrite` if the tool finds no other way](decisions.md#harnesses-for-the-llm)
+  - Q646 b: [which rules are used more or less, if a submission makes programs slower](decisions.md#harnesses-for-the-llm)
+  - Q644 b, Q645 b, Q647 c and Q648 b: [what follows from the comparison of three models](decisions.md#runs-of-the-optimization-harness). Q645 and Q648 are only plans, and start no run.
 
 ## 5. Merged pull requests
 
