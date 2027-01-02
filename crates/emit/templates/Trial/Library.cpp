@@ -23,8 +23,13 @@ extern const char vbTrialNote[];
 
 const char vbTrialFingerprint[] = VB_FINGERPRINT;
 LLVM_REQUIRE_CONSTANT_INITIALIZATION
-const RuleTable vbTrialRules = {OperationInfo, Opcodes,  Rules,
-                                RulesByOperation, Combines, CombinesByOperation};
+const RuleTable vbTrialRules = {OperationInfo,
+                                Opcodes,
+                                Rules,
+                                RulesByOperation,
+                                AdditionsChangeNothingElse,
+                                Combines,
+                                CombinesByOperation};
 // Says which rules are unproved or hand-written, for a person who finds the file.
 const char vbTrialNote[] =
 #include "Note.inc"

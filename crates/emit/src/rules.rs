@@ -544,6 +544,50 @@ fn describe_rule(
     })
 }
 
+/// Whether no rule that can take part in an addition of a constant to a register changes
+/// anything besides its result.
+pub fn additions_change_nothing_else(model: &TargetModel, rules: &[Rule]) -> bool {
+    // An addition of 0 is a copy. Rewrites can add more operations.
+    let mut reached = vec![
+        Operation::Binary(Binary::Add),
+        Operation::Copy,
+        Operation::Value,
+    ];
+    loop {
+        let before = reached.len();
+        for rule in rules {
+            let mut can_match = true;
+            rule.pattern.visit(&mut |node| {
+                if let Node::Operation(operation, _) = node {
+                    can_match &= reached.contains(operation);
+                }
+            });
+            if !can_match {
+                continue;
+            }
+            if !rule.changes(model).is_empty() {
+                return false;
+            }
+            if let Action::Rewrite(replacement) = &rule.action {
+                replacement.visit(&mut |node| {
+                    if let Node::Operation(operation, _) = node
+                        && !reached.contains(operation)
+                    {
+                        reached.push(*operation);
+                    }
+                });
+            }
+        }
+        // The search has more ways for these than rules, see `fallBack` in Rules.cpp.
+        if (reached.iter()).any(|o| matches!(o, Operation::Compare(_) | Operation::Select)) {
+            return false;
+        }
+        if reached.len() == before {
+            return true;
+        }
+    }
+}
+
 fn emit_inc(
     model: &TargetModel,
     rule_set: Option<&RuleSet>,
@@ -603,6 +647,8 @@ fn emit_inc(
         let indexes = (0..combines.len()).filter(|&index| combines[index].serves(operation));
         combines_by_operation.push(arrays.add("uint16_t", indexes.map(|index| index.to_string())));
     }
+    let set = rule_set.map_or(&[][..], |set| &set.rules);
+    let additions = additions_change_nothing_else(model, set);
     let opcodes = OPERATIONS.iter().filter_map(|(_, operation, opcode)| {
         let name = operation_name(*operation);
         opcode.map(|opcode| format!("{{TargetOpcode::{opcode}, RuleOp::{name}}}"))
@@ -615,6 +661,8 @@ fn emit_inc(
          // The best rule is first.\n\
          constexpr ArrayRef<Rule> Rules = {rows};\n\
          constexpr ArrayRef<uint16_t> RulesByOperation[] = {{{}}};\n\n\
+         // See `RuleSelector::additionsChangeNothingElse`.\n\
+         constexpr bool AdditionsChangeNothingElse = {additions};\n\n\
          // The `combine` rules, in the order of the rule file.\n\
          constexpr ArrayRef<Rule> Combines = {combining};\n\
          constexpr ArrayRef<uint16_t> CombinesByOperation[] = {{{}}};\n",
@@ -989,6 +1037,50 @@ mod tests {
         let rules = marked(&model, rules);
         crate::emit(&model, abi.elf.machine, Some(&rules), "")?;
         Ok(definitions(&model, &rules)?)
+    }
+
+    /// LLVM may calculate an address in the stack frame again only if this is true.
+    #[test]
+    fn additions_can_change_flags_through_a_rewrite() {
+        let mut toys = toy_isas::all().into_iter();
+        let (machine, abi) = toys.find(|(m, _)| m.name == "toyshort").unwrap();
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let check = |rules: &[&str]| {
+            let set = RuleSet::parse(&model, &rules.concat()).unwrap();
+            additions_change_nothing_else(&model, &set.rules)
+        };
+        let to_sub = "rewrite add_by_sub\n  (add $a #c)\n  (sub $a #(0 - c))\n";
+        let to_xor = "rewrite sub_by_xor\n  (sub $a $b)\n  (add (xor $b -1) $a)\n";
+        let xor = "select xor\n  (xor $a $b)\n  XOR rd=$a -> $dst rs=$b\n";
+        let with_flags = [xor, "  CMP rs=$dst rb=$dst\n"].concat();
+        let inside = "select add_inside\n  (add (xor $a $b) $c)\n  XOR rd=$a -> $t rs=$b\n  \
+                      ADD rd=$t -> $dst rs=$c\n  CMP rs=$dst rb=$dst\n";
+        let to_select = "rewrite add_by_select\n  (add $a #c)\n  (select (eq $a 0) $a $a)\n";
+        assert!(check(&[COPY_ON_TOYSHORT, xor]));
+        // An addition never needs these, without the rewrites before them.
+        assert!(check(&[&with_flags]));
+        assert!(check(&[inside]));
+        assert!(check(&[to_xor, &with_flags]));
+        // The order of the rules does not matter.
+        assert!(!check(&[to_sub, to_xor, &with_flags]));
+        assert!(!check(&[&with_flags, to_xor, to_sub]));
+        assert!(!check(&[inside, to_xor, to_sub]));
+        assert!(check(&[to_sub, to_xor, xor]));
+        assert!(!check(&[to_select]));
+        let copy_with_flags = [COPY_ON_TOYSHORT, "  CMP rs=$dst rb=$dst\n"].concat();
+        assert!(!check(&[&copy_with_flags]));
+
+        // OpenRISC's addition writes the carry. RISC-V has no flags.
+        let or1k = include_str!("../../../tests/unproved-rules/or1k.rules");
+        let riscv = include_str!("../../../tests/unproved-rules/rv32im.rules");
+        for ((machine, abi), rules, expected) in [
+            ((isa_or1k::machine(), isa_or1k::abi::abi()), or1k, false),
+            ((isa_riscv::machine(), isa_riscv::abi::ilp32()), riscv, true),
+        ] {
+            let model = TargetModel::derive(&machine, &abi).unwrap();
+            let rules = RuleSet::parse(&model, rules).unwrap().rules;
+            assert_eq!(additions_change_nothing_else(&model, &rules), expected);
+        }
     }
 
     /// Every rule needs an answer of the prover about the stack pointer.

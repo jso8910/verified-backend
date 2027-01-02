@@ -14,6 +14,7 @@ LLVM runs these passes on each function:
 |---|---|---|
 | IR translation | LLVM, with our `CallLowering.cpp` | Turns IR into generic operations such as `G_ADD` |
 | Combining, first time | LLVM's rules, listed in `Combiner.td` | Improves the operations. Not with `-O0`. |
+| Moving constants | LLVM's `Localizer`, directed by `shouldLocalize` in our `TargetLowering.cpp` | Puts [constants beside their uses](#constants-that-are-calculated-again). Not with `-O0`. |
 | Legalization | LLVM, directed by our `LegalizerInfo.cpp` | Rewrites operations until the target can do all that are left |
 | Combining, second time | LLVM's rules, a shorter list, then [our `combine` rules](#combine-rules) | Cleans up, and applies the rules of the LLM. Not with `-O0`. |
 | Register bank selection | Our `RegisterBankInfo.cpp` | Puts every value in the only bank |
@@ -84,6 +85,21 @@ For each operation, `Operations.cpp` builds a small tree with the operations tha
 - **Copies of the stack pointer** are selected with rules too ([decision](decisions.md#applying-rules-)). LLVM's own `COPY` can get any register, but perhaps no instruction can copy the stack pointer to or from each of them. The instruction of a rule limits the choice. All other copies stay LLVM's until registers are allocated.
 
 Stack frames, spills and copies use the same class, `RuleSelector`, later in the compiler. See [calls and frames](calls-and-frames.md).
+
+### Constants that are calculated again
+
+A constant that is needed in several places can stay in a register, or the program can calculate it again. The second way needs no register in between, so fewer values have to be saved on the stack ([decision](decisions.md#undefined-values)). LLVM decides this. The compiler tells it three things, all from the ISA description and the rules:
+
+- **What may be calculated again.** The flag `isReMaterializable` in `Target.td` is for instructions that only calculate one result from their operands. They write no flag and no other register, access no memory, do not read the PC, do not jump and have no undefined case (`depends_on_operands` in `crates/emit/src/description.rs`). The pseudo-instruction of a rule never gets it, because its instructions write a flag or another fixed register. LLVM then only repeats one whose operands are all constant.
+- **What is as cheap as a copy.** A constant counts so if one instruction makes it, and no rule that copies a register with one instruction is cheaper, in cycles or bytes (`isCheapConstant` in `Rules.cpp`). LLVM then calculates it again even where a register is free.
+- **Which constants move to their uses.** LLVM makes all constants of a function at its start. Its pass `Localizer` moves each one to the blocks that use it, just before the first use. Whole numbers and addresses that are loaded from a word near the code stay where they are, because a load in a loop costs more than a register. `shouldLocalize` asks the same search that later chooses the instructions, so conditions, costs and rewrites count. Of a number with 64 bits, it asks for each half, and the constant stays if one of them is loaded. Floating-point constants always move, also loaded ones: on ARM, whose rules load them, that made the floating-point programs faster and smaller, although a load can then be in a loop ([decision](decisions.md#undefined-values), Q621).
+
+**Addresses in the stack frame** may be calculated again too, and count as cheap as a copy. But their instructions are chosen only when the frame is known. So this holds only if no rule that can take part in such an addition changes anything else (`additions_change_nothing_else` in `crates/emit/src/rules.rs`, which also follows rewrites). On OpenRISC and toyflags, an addition writes flags, so these addresses stay in registers or on the stack.
+
+Two things can make slower code, but not wrong code:
+
+- A frame address far from the stack pointer needs several instructions, and still counts as cheap.
+- A constant of several instructions is not one unit. LLVM repeats only those of its instructions that read no register.
 
 ### Instructions with undefined cases
 
@@ -187,6 +203,8 @@ So the target's `IRTranslator` puts a `freeze` on each variable index, before LL
 
 The matcher, the legalizer's choices and all of LLVM. They are tested, not proved. A proof of a rule says nothing about whether the matcher applies it correctly.
 
+That a constant or address is calculated again is LLVM's work. Nothing about it is proved: neither that LLVM does it only where the result is the same, nor that our flags are right.
+
 ## How to test
 
 `scripts/e2e.sh ISA mc` runs these tests, in `crates/cli/tests/mc`:
@@ -198,6 +216,12 @@ The matcher, the legalizer's choices and all of LLVM. They are tested, not prove
 | `applied_combines` | That [`combine` rules](#combine-rules) apply where they should. Most of these rules are wrong, so the results of functions show which one applied, and with which values. They change calculations, branches, loads and stores of all sizes. Also: the number and order of `volatile` accesses, an access with too little alignment, the number of `G_FREEZE`, that new operations have no flags, rules that lead back to each other, to LLVM's or to themselves, the limit of steps, saturating shifts, `-O0` and `-g`. One rule is an ordinary one, which applies without an option. Only toyshort has such rules. |
 | `answers_about_combines` | That the prover proves the right ones of these rules, and finds an example against each wrong one. Only toyshort has such rules. |
 | `numbers_of_combines` | That the compiler calculates the conditions and constants of `combine` rules like `crates/rules`, at the borders of 32 bits and with larger numbers. Only toyshort has such rules. |
+| `constants_again` | In the registers that LLVM chooses, that a constant and a frame address which two calls need are calculated twice. The constant is not if a copy is smaller, as on toymixed. The address is not if a rule for additions or copies changes something else. On ARM, also that a constant is not if its instruction writes flags. |
+| `constants_of_loops` | That `Localizer` moves constants of several types into the loop that needs them, except loaded whole numbers and addresses. On toyshort, also a constant for which the first rule that fits loads a word, but the cheapest way does not. |
+| `constant_arguments` | That a rule which writes a constant to the register of an argument does not overwrite this argument, if the constant is needed between the arguments of a call. Only toyshort has such a rule. |
+| `constant_arguments_selected` | The same just after the selector, so that a mistake there shows up itself. |
+| `repeated_constants` | A program that needs many constants and frame addresses at once, also in loops, between comparisons and with odd sizes. It must print the same as on the host, at `-O1`, `-O2` and `-Os`: as usual, with 6 registers, with a large frame, with another register allocator of LLVM, and with each rule for a constant, copy or addition that changes flags. |
+| `frame_addresses` | A program that needs the same frame addresses inside of calls with arguments on the stack, and after arrays of variable size. It must print the same as on the host, at four levels, with and without a frame pointer. |
 | `undefined_values` | Functions with undefined values and operations whose result is still defined, also with rules that use such a value twice. They must give the right result, and the machine code must have no undefined value. `c_programs` checks the same machine code for all C programs. |
 | `codegen_scaffolding` | Among other things, that MachineCSE and MachineLICM move every calculation with two operands before a check, except those with undefined cases. If it writes another register, such as flags, only MachineLICM moves it, and only if that register is marked as dead. |
 | `unread_registers` | That LLVM moves an addition out of a loop, also if it writes flags. In all code that LLVM prints, each write to a flag or a hard-wired register must be marked as dead exactly if nobody reads it, neither in its basic block nor in one that follows and has the flag as a live-in. Each flag that an instruction reads must have a value there, from its block or from every block before it. A call leaves no flag with a value. Marks on other registers, such as `lr` on toyshort, are not checked. `c_programs` and `embench` check the same for their code. |

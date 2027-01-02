@@ -17,18 +17,20 @@ use crate::{
     tools::Tools,
 };
 
-const LEVELS: [&str; 3] = ["-O1", "-O2", "-Os"];
+pub const LEVELS: [&str; 3] = ["-O1", "-O2", "-Os"];
 const MERGED: &str = "@_MergedGlobals";
 
-fn source(name: &str) -> PathBuf {
+pub fn source(name: &str) -> PathBuf {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/passes");
     folder.join(name)
 }
 
-/// Compiles and runs a program at each level, and compares what it prints with this machine.
-fn run_programs(
+/// Compiles and runs a program at each of the levels, and compares what it prints with this
+/// machine, whose compiler gets no `-mllvm` options.
+pub fn run_programs(
     (isa, model, tools): (&str, &TargetModel, &Tools),
     kind: &str,
+    levels: &[&str],
     programs: &[(String, Vec<PathBuf>, Vec<String>)],
 ) {
     let include = format!("-I{PROGRAMS}");
@@ -36,8 +38,11 @@ fn run_programs(
     for (name, files, options) in programs {
         let options: Vec<_> = options.iter().map(String::as_str).collect();
         let options = [&options[..], &[&*include]].concat();
-        let expected = host_output(tools, name, files, &options);
-        for level in LEVELS {
+        let is_ours = |at: usize| options[at] == "-mllvm" || at > 0 && options[at - 1] == "-mllvm";
+        let host = (0..options.len()).filter(|&at| !is_ours(at));
+        let host: Vec<_> = host.map(|at| options[at]).collect();
+        let expected = host_output(tools, name, files, &host);
+        for &level in levels {
             let prefix = format!("{name}{level}-");
             let options = [&options[..], &[level]].concat();
             let compile = |file: &PathBuf| compile_file(tools, &prefix, file, &options);
@@ -225,7 +230,7 @@ pub fn check_merged(isa: &str, model: &TargetModel, tools: &Tools) {
             .succeeded();
     }
 
-    run_programs((isa, model, tools), "merged", &programs);
+    run_programs((isa, model, tools), "merged", &LEVELS, &programs);
 }
 
 /// The functions in LLVM IR that `llc` prints.
@@ -284,6 +289,7 @@ pub fn check_promoted(isa: &str, model: &TargetModel, tools: &Tools) {
     run_programs(
         (isa, model, tools),
         "promoted",
+        &LEVELS,
         &[("promoted".into(), vec![file], vec![])],
     );
 }

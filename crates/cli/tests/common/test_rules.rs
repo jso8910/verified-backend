@@ -110,6 +110,15 @@ select test_only_inside
   OR rd=$a -> $dst rs=$c
 ";
 
+/// Writes a small constant to the register of the first argument. So it fits only where the
+/// result is there. A test prefers it.
+pub const TO_ARGUMENT: &str = "test_constant_to_argument";
+
+/// A constant that the usual rule loads from a word near the code. A rewrite makes a small
+/// one of it, which is cheaper. That is wrong, so no program may use it. No rule that is
+/// right does this, because toyshort loads a word in one cycle.
+pub const REWRITTEN: i64 = 1_234_577;
+
 /// `combine` rules that are right.
 pub const RIGHT_COMBINES: &str = "
 combine select_to_mask
@@ -163,9 +172,11 @@ combine add_right
   (add (add $a $b) $c)
   (add $a (add $b $c))
 
+; Not for -1: with constants, LLVM's rule `xor_of_and_with_same_reg` leads back from there.
 combine distribute
-  (and (xor $a $b) $c)
-  (xor (and $a $c) (and $b $c))
+  (and (xor $a #b) $c)
+  if b != -1
+  (xor (and $a $c) (and #b $c))
 
 ; LLVM calculates the shift of a constant.
 combine shift_apart
@@ -640,7 +651,9 @@ pub fn all_rules(model: &TargetModel) -> (RuleSet, Vec<Query>) {
          select {WITH_FOUR}\n  (store32 (add sp #c) $v)\n  if c >= {FAR}\n  \
          LDPC rd=$t target=pool(c)\n  MOVSP rd=$x\n  MOVI rd=$y imm=0\n  \
          MOVI rd=$z imm=0\n  ADD rd=$t -> $r rs=$x\n  ADD rd=$r -> $s rs=$y\n  \
-         ADD rd=$s -> $u rs=$z\n  SW rs=$v imm=0 rb=$u\n"
+         ADD rd=$s -> $u rs=$z\n  SW rs=$v imm=0 rb=$u\n\
+         select {TO_ARGUMENT}\n  (value #c) -> r0\n  MOVI rd=r0 imm=c\n\
+         rewrite test_rewritten_constant\n  (value #c)\n  if c == {REWRITTEN}\n  (value 7)\n"
     );
     set.rules.extend(
         RuleSet::parse(model, &(text + BRANCHES + AVERAGES + ONLY_INSIDE))
