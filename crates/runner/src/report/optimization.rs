@@ -14,9 +14,9 @@ use harness::{
     areas::{Allowed, Decision, Part, Refused},
     files_of, full_name,
     log::{
-        Asked, ComparedProgram, Count, DecidedAbout, Event, Held, LevelRatios, Line, Measurement,
-        OptimizationEvent as Happened, Optimizes, ProgramResult, Progress as State, Reason,
-        RunnerEvent, Tokens, word,
+        Asked, ComparedProgram, ComparedRules, Count, DecidedAbout, Event, Held, LevelRatios, Line,
+        Measurement, OptimizationEvent as Happened, Optimizes, ProgramResult, Progress as State,
+        Reason, RunnerEvent, Tokens, TriedWithout, WithoutRules, word,
     },
     tools::{Call, ReportKind},
 };
@@ -68,6 +68,11 @@ pub struct OptimizationReport<'a> {
     first: Option<&'a [ComparedProgram]>,
     /// The calls of the accepted submissions, in the order in which they were accepted.
     accepted: Vec<u64>,
+    /// What the tool tried before the agents began, by its line.
+    tried_without: BTreeMap<u64, &'a TriedWithout>,
+    /// Both changes of the accepted rules by the tool and by submissions, in their order. None
+    /// if the log has no comparison for one.
+    changes: Vec<(String, Option<&'a ComparedRules>)>,
     /// Why calls became no submission.
     not_submitted: BTreeMap<String, usize>,
     /// The numbers of the questions that the answers of the tools show.
@@ -212,6 +217,8 @@ impl<'a> OptimizationReport<'a> {
             submissions: BTreeMap::new(),
             first: None,
             accepted: vec![],
+            tried_without: BTreeMap::new(),
+            changes: vec![],
             not_submitted: BTreeMap::new(),
             shown: BTreeSet::new(),
             decided: BTreeMap::new(),
@@ -257,6 +264,21 @@ impl<'a> OptimizationReport<'a> {
                 calls.insert(line.number, (agent, call));
             }
             Event::Changed(change) => {
+                if let Some((_, is_old)) = &mut self.written {
+                    *is_old = true;
+                }
+                if let Some(tried) = self.tried_without.get(&change.call()) {
+                    if !change.added().is_empty() {
+                        return Err("the tool added rules to those of the start".into());
+                    }
+                    let compared = match &tried.result {
+                        WithoutRules::Measured(Measurement::Compared(compared)) => Some(&**compared),
+                        _ => return Err("the tool removed rules without a comparison".into()),
+                    };
+                    let title = format!("the rules of {}", tried.entries.join(", "));
+                    self.changes.push((title, compared));
+                    return Ok(());
+                }
                 let (agent, call) = calls.get(&change.call()).ok_or("no call for the change")?;
                 let Call::Accept(arguments) = call else {
                     return Err("another call than `accept` changed the rules".into());
@@ -266,10 +288,8 @@ impl<'a> OptimizationReport<'a> {
                     .find(|(_, one)| (one.owner, one.number) == (*agent, arguments.submission))
                     .ok_or("an unknown submission was accepted")?;
                 submission.is_accepted = true;
-                if let Some((_, is_old)) = &mut self.written {
-                    *is_old = true;
-                }
                 self.accepted.push(*call);
+                self.changes.push((submission.title(), submission.compared()));
             }
             Event::Answered {
                 call,
@@ -310,6 +330,15 @@ impl<'a> OptimizationReport<'a> {
             | Event::NeededRules { .. } => {}
         }
         Ok(())
+    }
+
+    /// The first comparison has the numbers of the start.
+    fn compared(&mut self, result: &'a Measurement) {
+        if let Measurement::Compared(compared) = result
+            && self.changes.is_empty()
+        {
+            self.first.get_or_insert(&compared.programs);
+        }
     }
 
     fn answered(
@@ -428,15 +457,22 @@ impl<'a> OptimizationReport<'a> {
             Happened::Measured { submission, result } => {
                 let submission = self.submissions.get_mut(submission).ok_or(unknown)?;
                 submission.measured = Some(result);
-                if let Measurement::Compared(compared) = result
-                    && self.accepted.is_empty()
-                {
-                    self.first.get_or_insert(&compared.programs);
-                }
+                self.compared(result);
                 let wrong = result.wrong_results().into_iter();
                 self.wrong_results
                     .extend(wrong.map(|program| (line.number, program)));
             }
+            Happened::TriedWithout(tried) => {
+                self.tried_without.insert(line.number, tried);
+                if let WithoutRules::Measured(result) = &tried.result {
+                    self.compared(result);
+                }
+                let wrong = tried.wrong_results().into_iter();
+                self.wrong_results
+                    .extend(wrong.map(|program| (line.number, program)));
+            }
+            // Whatever was removed has a line of its own.
+            Happened::StartRulesTried => {}
             Happened::Compared {
                 comparisons,
                 milliseconds,
@@ -596,7 +632,7 @@ impl<'a> OptimizationReport<'a> {
                 }
             });
             let programs: Vec<_> = programs.collect();
-            return (!programs.is_empty() && self.accepted.is_empty()).then_some(Ok(programs));
+            return (!programs.is_empty() && self.changes.is_empty()).then_some(Ok(programs));
         };
         let mut now = first.to_vec();
         for program in &mut now {
@@ -604,9 +640,8 @@ impl<'a> OptimizationReport<'a> {
                 new.clone_from(old);
             }
         }
-        for call in &self.accepted {
-            let submission = &self.submissions[call];
-            let next = submission.compared().map(|compared| &compared.programs);
+        for (title, compared) in &self.changes {
+            let next = compared.map(|compared| &compared.programs);
             let fits = next.is_some_and(|next| {
                 next.len() == now.len()
                     && now.iter().zip(next).all(|(now, next)| {
@@ -616,9 +651,8 @@ impl<'a> OptimizationReport<'a> {
             });
             let Some(next) = next.filter(|_| fits) else {
                 return Some(Err(format!(
-                    "The numbers of {} do not begin where those before it end, so nothing can be \
-                     said about all changes together.",
-                    submission.title()
+                    "The numbers of {title} do not begin where those before it end, so nothing \
+                     can be said about all changes together."
                 )));
             };
             for (now, next) in now.iter_mut().zip(next) {
@@ -630,7 +664,7 @@ impl<'a> OptimizationReport<'a> {
         Some(Ok(now))
     }
 
-    /// The means at both levels, new divided by old. Each accepted submission was compared
+    /// The means at both levels, new divided by old. Each change was compared
     /// with the rules right before it, and geometric means can be multiplied.
     fn means(&self) -> [Option<LevelRatios>; 2] {
         [0, 1].map(|level| {
@@ -638,9 +672,9 @@ impl<'a> OptimizationReport<'a> {
                 cycles: 1.0,
                 bytes: 1.0,
             };
-            let mut accepted = self.accepted.iter();
-            accepted.try_fold(nothing, |all, call| {
-                let one = self.submissions[call].mean(level)?;
+            let mut changes = self.changes.iter();
+            changes.try_fold(nothing, |all, (_, compared)| {
+                let one = mean((*compared)?, level)?;
                 Some(LevelRatios {
                     cycles: all.cycles * one.cycles,
                     bytes: all.bytes * one.bytes,
@@ -1074,7 +1108,7 @@ enum Fate {
     Waiting,
 }
 
-impl Submission<'_> {
+impl<'a> Submission<'a> {
     fn fate(&self) -> Fate {
         match self.state {
             _ if self.is_accepted => Fate::Accepted,
@@ -1091,7 +1125,7 @@ impl Submission<'_> {
         }
     }
 
-    fn compared(&self) -> Option<&harness::log::ComparedRules> {
+    fn compared(&self) -> Option<&'a ComparedRules> {
         match self.measured? {
             Measurement::Compared(compared) => Some(compared),
             Measurement::NotBuilt | Measurement::ToolFailed { .. } => None,
@@ -1099,7 +1133,7 @@ impl Submission<'_> {
     }
 
     fn mean(&self, level: usize) -> Option<LevelRatios> {
-        self.compared()?.totals[level].as_ref()?.all
+        mean(self.compared()?, level)
     }
 
     fn title(&self) -> String {
@@ -1176,6 +1210,11 @@ fn word_of(about: &Asked) -> &'static str {
         Asked::RefusedIdea { .. } => "refused_idea",
         Asked::AreaTooLarge => "area_too_large",
     }
+}
+
+/// Of all groups, at the level with this index.
+fn mean(compared: &ComparedRules, level: usize) -> Option<LevelRatios> {
+    compared.totals[level].as_ref()?.all
 }
 
 /// The cycles and the bytes, or what went wrong.

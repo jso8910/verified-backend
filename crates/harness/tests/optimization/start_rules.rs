@@ -1,0 +1,420 @@
+//! Before the agents begin, the tool tries the rules of the start without those of one operation
+//! at a time. `toymin` has three such operations, in this order: `eq`, `ltu` and `lts`.
+use std::{num::NonZero, sync::atomic::AtomicUsize};
+
+use harness::log::{Measurement, ProgramResult, TriedWithout, WithoutRules};
+
+use super::{
+    measuring::{
+        OTHERS, RUNS, Test, both, during_a_measurement, expected, finish, program, wait_for,
+    },
+    *,
+};
+
+const ONE: NonZero<usize> = NonZero::<usize>::MIN;
+const TWO: NonZero<usize> = NonZero::new(2).unwrap();
+const LTS: &str = "select lts\n  (lts $a $b)\n  SLT rd=$dst ra=$a rb=$b";
+
+/// With the rules of every operation, and a file for each program that the linker of the stand-in
+/// makes instead of `program`: how many instructions it runs more, and how many it has more
+/// that never run. So a rule is bad if its file is larger.
+fn test(name: &str, files: &[(&str, usize, usize)]) -> Test {
+    let mut test = Test::with_all_rules(&format!("start-rules-{name}"));
+    test.options.keeps_start_rules = false;
+    for (file, runs, others) in files {
+        let program = program(RUNS + runs, OTHERS + others, 0);
+        test.stand_in.write(&format!("with/{file}"), program);
+    }
+    test
+}
+
+/// Both are bad, and `lts` is worse. The third number is after that.
+const TWO_BAD: [(&str, usize, usize); 3] = [("ltu+lts", 3, 0), ("lts", 2, 0), ("ltu", 1, 0)];
+
+fn try_all(run: &Optimization, at_once: NonZero<usize>) {
+    assert_eq!(run.try_start_rules(at_once, || false), Ok(true));
+}
+
+fn tried(folder: &Path) -> Vec<TriedWithout> {
+    let all = happened(folder).into_iter();
+    let all = all.filter_map(|happened| match happened {
+        OptimizationEvent::TriedWithout(tried) => Some(*tried),
+        _ => None,
+    });
+    all.collect()
+}
+
+/// What each line of the tries says, without the line of a start or what depends on the time.
+fn said(folder: &Path) -> Vec<String> {
+    let lines = lines(folder);
+    let said = lines.iter().filter_map(|line| match &line.event {
+        Event::Changed(change) => {
+            let Event::Optimization(OptimizationEvent::TriedWithout(tried)) =
+                &lines[change.call() as usize].event
+            else {
+                panic!("line {} removes nothing that was tried", line.number);
+            };
+            assert!(change.added().is_empty());
+            Some(format!("without {}", tried.rules.join(", ")))
+        }
+        Event::Optimization(OptimizationEvent::TriedWithout(tried)) => {
+            let result = match &tried.result {
+                WithoutRules::Needed(why) => format!("needed: {}", why.join("; ")),
+                WithoutRules::Measured(Measurement::Compared(compared)) => {
+                    let numbers = |result: &ProgramResult| match result {
+                        ProgramResult::Numbers { cycles, bytes, .. } => format!("{cycles}/{bytes}"),
+                        ProgramResult::Failed { problem, .. } => format!("{problem:?}"),
+                    };
+                    let [old, new] = &compared.programs[0].levels[0];
+                    format!("{} -> {}", numbers(old), numbers(new))
+                }
+                WithoutRules::Measured(other) => format!("{other:?}"),
+            };
+            Some(format!("{}: {result}", tried.rules.join(", ")))
+        }
+        Event::Optimization(OptimizationEvent::StartRulesTried) => Some("end".into()),
+        _ => None,
+    });
+    said.collect()
+}
+
+/// The names of the accepted rules, as an agent sees them.
+fn names(run: &Optimization, agent: &str) -> BTreeSet<String> {
+    let all = call(run, agent, "list_rules", json!({ "others": true })).unwrap();
+    let rules = all["rules"].as_array().unwrap().iter();
+    rules
+        .map(|rule| rule["id"]["name"].as_str().unwrap().into())
+        .collect()
+}
+
+#[test]
+fn the_largest_gain_goes_first_and_then_all_others_are_tried_again() {
+    let test = test("largest", &TWO_BAD);
+    let run = test.try_start().unwrap();
+    let error = run.begin("a", Some("all")).unwrap_err();
+    assert!(error.contains("rules of the start"), "{error}");
+    try_all(&run, ONE);
+    let expected_lines = [
+        "eq_zero, eq: 13/68 -> 13/68",
+        "ltu: 13/68 -> 12/64",
+        "lts: 13/68 -> 11/60",
+        "without lts",
+        "eq_zero, eq: 11/60 -> 11/60",
+        "ltu: 11/60 -> 10/56",
+        "without ltu",
+        "eq_zero, eq: 10/56 -> 10/56",
+        "end",
+    ];
+    assert_eq!(said(&test.folder), expected_lines);
+    // LLVM can replace these too, but the log says which ones have no rule any more.
+    let all = tried(&test.folder);
+    assert_eq!(all[2].entries, ["`lts`"]);
+    assert_eq!(all[2].uncovered, ["`les`", "`gts`", "`ges`"]);
+    let versions: Vec<_> = all.iter().map(|tried| tried.version).collect();
+    assert_eq!(versions, [0, 0, 0, 1, 1, 2]);
+    // There is nothing left to do, also after a restart.
+    try_all(&run, ONE);
+    drop(run);
+    let run = test.resume();
+    try_all(&run, ONE);
+    assert_eq!(said(&test.folder), expected_lines);
+    run.begin("a", Some("all")).unwrap();
+    let names = names(&run, "a");
+    assert!(names.contains("eq") && names.contains("branch_lts"));
+    assert!(!names.contains("lts") && !names.contains("ltu"));
+}
+
+/// The line of a try has a small number, and so has the first call. And a removed rule is a
+/// rule like any other one.
+#[test]
+fn a_removed_rule_can_be_submitted_again_and_is_measured() {
+    let test = test("again", &TWO_BAD);
+    let run = test.try_start().unwrap();
+    try_all(&run, TWO);
+    run.begin("a", Some("all")).unwrap();
+    note(&run, "a", "idea", "text");
+    submit(&run, "a", LTS, json!([])).unwrap();
+    assert_eq!(finish(&run, "a", 1)["state"], "measured");
+    submit(&run, "a", ADD_SUB, json!([])).unwrap();
+    assert_eq!(finish(&run, "a", 2)["state"], "measured");
+    let compared = test.compared();
+    assert_eq!(compared[0].version, 2);
+    let old = expected(RUNS, OTHERS);
+    assert_eq!(both(&compared[0]), [old, expected(RUNS + 2, OTHERS)]);
+    assert_eq!(both(&compared[1]), [old, expected(RUNS - 5, OTHERS + 5)]);
+}
+
+/// Without a removal, the version of the rules is still that of the tries.
+#[test]
+fn nothing_gets_better() {
+    let test = test("nothing", &[]);
+    let run = test.try_start().unwrap();
+    try_all(&run, TWO);
+    let mut said = said(&test.folder);
+    assert_eq!(said.pop().unwrap(), "end");
+    said.sort();
+    let same = ["eq_zero, eq", "lts", "ltu"].map(|rules| format!("{rules}: 10/56 -> 10/56"));
+    assert_eq!(said, same);
+    run.begin("a", Some("all")).unwrap();
+    note(&run, "a", "idea", "text");
+    submit(&run, "a", ADD_SUB, json!([])).unwrap();
+    finish(&run, "a", 1);
+    let new = expected(RUNS - 5, OTHERS + 5);
+    assert_eq!(
+        both(&test.compared()[0]),
+        [expected(RUNS, OTHERS), new],
+        "the first submission gets a compiler of its own"
+    );
+}
+
+/// The gain would be the largest one each time.
+#[test]
+fn rules_stay_if_something_fails_or_only_one_mean_gets_better() {
+    let cases = [
+        ("wrong", program(1, 0, 3), "WrongResult"),
+        ("long", program(1010, 0, 0), "TooLong"),
+        ("cycles", program(RUNS, OTHERS + 5, 0), "10/76"),
+        ("bytes", program(RUNS + 5, 0, 0), "15/60"),
+    ];
+    for (name, without, result) in cases {
+        let test = test(name, &[("lts", 5, 0)]);
+        test.stand_in.write("program", without);
+        let run = test.try_start().unwrap();
+        try_all(&run, TWO);
+        let said = said(&test.folder);
+        assert_eq!(said.len(), 4, "{said:?}");
+        let line = format!("lts: 15/76 -> {result}");
+        assert!(said.contains(&line), "{said:?}");
+        let all = tried(&test.folder);
+        let wrong: Vec<_> = all.iter().flat_map(TriedWithout::wrong_results).collect();
+        match name {
+            "wrong" => {
+                assert_eq!(wrong.len(), 6);
+                assert_eq!(wrong[0], "first at -O2 without the rules of `lts`");
+            }
+            _ => assert_eq!(wrong, [""; 0]),
+        }
+        run.begin("a", Some("all")).unwrap();
+        assert!(names(&run, "a").contains("lts"));
+    }
+}
+
+/// A required entry is covered by a `rewrite` that needs the operation.
+#[test]
+fn rules_that_a_required_entry_needs_are_not_measured() {
+    let mut test = test("needed", &[("lts", 5, 0)]);
+    let old = "select branch_lts\n  (branch (lts $a $b) @l)\n";
+    let rewrite = "rewrite branch_lts\n  (branch (lts $a $b) @l)\n  \
+                   (branch (eq (xor (lts $a $b) 1) 0) @l)";
+    let text = fs::read_to_string(hand_written::rule_file("toymin")).unwrap();
+    let rest = text.split(old).nth(1).expect("the rule has changed");
+    let old = format!("{old}{}", rest.split("\n\n").next().unwrap());
+    let more = [LTS];
+    let finished = base::finish_with("start-rules-rewrite", &[(&old, rewrite)], &more);
+    test.folder = base::copy(&finished, "start-rules-rewritten");
+    let run = test.try_start().unwrap();
+    try_all(&run, ONE);
+    let said = said(&test.folder);
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(
+        said[0].starts_with("lts: needed: no rule covers"),
+        "{said:?}"
+    );
+    assert!(said[0].contains("branch"), "{said:?}");
+    run.begin("a", Some("all")).unwrap();
+}
+
+/// The lines come in the order in which the measurements end.
+#[test]
+fn the_work_list_decides_between_two_with_the_same_gain() {
+    let files = [("ltu+lts", 3, 0), ("lts", 1, 0), ("ltu", 1, 0)];
+    let test = test("same", &files);
+    let run = test.try_start().unwrap();
+    try_all(&run, ONE);
+    drop(run);
+    let wanted = said(&test.folder);
+    assert_eq!(wanted[3], "without ltu");
+    let text = fs::read_to_string(log(&test.folder)).unwrap();
+    let all: Vec<Value> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let is_change = |line: &Value| line["event"].get("changed").is_some();
+    let first = all.iter().position(is_change).unwrap();
+    let mut swapped = all[..first].to_vec();
+    let (ltu, lts) = (first - 2, first - 1);
+    swapped[ltu]["event"] = all[lts]["event"].clone();
+    swapped[lts]["event"] = all[ltu]["event"].clone();
+    let swapped: Vec<_> = swapped.iter().map(|line| format!("{line}\n")).collect();
+    fs::write(log(&test.folder), swapped.concat()).unwrap();
+    try_all(&test.resume(), TWO);
+    assert_eq!(said(&test.folder)[3], "without ltu");
+}
+
+/// After a line of a measurement, after the last one of a round, after a change, and before
+/// the end.
+#[test]
+fn goes_on_wherever_it_was_killed() {
+    let test = test("killed", &TWO_BAD);
+    let run = test.try_start().unwrap();
+    try_all(&run, ONE);
+    drop(run);
+    let wanted = said(&test.folder);
+    let text = fs::read_to_string(log(&test.folder)).unwrap();
+    let all: Vec<_> = text.lines().collect();
+    let lines = lines(&test.folder);
+    let position = |from: usize, is_it: fn(&Event) -> bool| {
+        let place = lines[from..].iter().position(|line| is_it(&line.event));
+        from + place.unwrap()
+    };
+    let first = position(0, |event| {
+        matches!(
+            event,
+            Event::Optimization(OptimizationEvent::TriedWithout(_))
+        )
+    });
+    let change = position(first, |event| matches!(event, Event::Changed(_)));
+    for count in [first, change - 1, change, all.len() - 2].map(|last| last + 1) {
+        fs::write(log(&test.folder), all[..count].join("\n") + "\n").unwrap();
+        let run = test.resume();
+        assert_eq!(run.has_start_rules_to_try(), Ok(true), "{count}");
+        try_all(&run, ONE);
+        assert_eq!(said(&test.folder), wanted, "{count}");
+        run.begin("a", Some("all")).unwrap();
+        assert!(!names(&run, "a").contains("ltu"), "{count}");
+    }
+}
+
+#[test]
+fn stops_between_two_measurements() {
+    let test = test("stopped", &TWO_BAD);
+    let run = test.try_start().unwrap();
+    let asked = AtomicUsize::new(0);
+    let is_stopped = || asked.fetch_add(1, Ordering::Relaxed) >= 2;
+    assert_eq!(run.try_start_rules(ONE, is_stopped), Ok(false));
+    assert_eq!(said(&test.folder).len(), 2);
+    assert!(run.begin("a", Some("all")).is_err());
+    drop(run);
+    try_all(&test.resume(), ONE);
+    assert_eq!(said(&test.folder).len(), 9);
+}
+
+/// Only an optimization whose first line says so ever tries the rules.
+#[test]
+fn an_old_log_has_no_tries() {
+    let test = test("old", &TWO_BAD);
+    drop(test.try_start().unwrap());
+    let text = fs::read_to_string(log(&test.folder)).unwrap();
+    let field = "\"tries_start_rules\":true,";
+    assert!(text.contains(field));
+    fs::write(log(&test.folder), text.replace(field, "")).unwrap();
+    let run = test.resume();
+    assert_eq!(run.has_start_rules_to_try(), Ok(false));
+    try_all(&run, ONE);
+    assert_eq!(said(&test.folder), [""; 0]);
+    run.begin("a", Some("all")).unwrap();
+}
+
+#[test]
+fn the_option_must_fit_the_start() {
+    let mut test = test("option", &TWO_BAD);
+    test.options.keeps_start_rules = true;
+    let run = test.try_start().unwrap();
+    assert_eq!(run.has_start_rules_to_try(), Ok(false));
+    drop(run);
+    // It may be missing, and changes nothing then.
+    test.options.keeps_start_rules = false;
+    let run = test.resume();
+    assert_eq!(run.has_start_rules_to_try(), Ok(false));
+    drop(run);
+    let folder = log(&test.folder);
+    fs::remove_dir_all(folder.parent().unwrap()).unwrap();
+    drop(test.try_start().unwrap());
+    test.options.keeps_start_rules = true;
+    let options = test.options.clone();
+    let error = try_resume(model("toymin"), &test.folder, (RUN, NAME), options);
+    let error = error.map(drop).unwrap_err();
+    assert!(error.contains("without --keep-start-rules"), "{error}");
+}
+
+/// Somebody kills the compiler of one of two measurements that run at the same time. That says
+/// nothing about the rules, so it comes once more.
+#[test]
+fn a_killed_compiler_is_no_failure_of_the_rules() {
+    let test = test("tool", &TWO_BAD);
+    let run = test.try_start().unwrap();
+    let once = "killed-without/lts-0-O2";
+    fs::create_dir(test.stand_in.place.join("killed-without")).unwrap();
+    test.stand_in.write(once, "1");
+    // The first two are `eq` and `ltu`, so `lts` runs beside one of them.
+    test.stand_in.write("hold-measured", "");
+    let ended = thread::scope(|scope| {
+        let ended = scope.spawn(|| run.try_start_rules(TWO, || false));
+        wait_for("two measurements at the same time", || {
+            let waiting = fs::read_to_string(test.stand_in.place.join("measuring"));
+            let waiting = waiting.unwrap_or_default();
+            let folders = waiting.lines().map(|file| Path::new(file).parent());
+            folders.collect::<BTreeSet<_>>().len() == 2
+        });
+        during_a_measurement(&test, || assert_eq!(said(&test.folder), [""; 0]));
+        test.stand_in.remove("hold-measured");
+        ended.join().unwrap()
+    });
+    assert_eq!(ended, Ok(true));
+    let failures = test.failures();
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    let start = "without the rules of `lts`: a measurement was stopped";
+    assert!(failures[0].starts_with(start), "{failures:?}");
+    assert_eq!(
+        said(&test.folder)
+            .iter()
+            .filter(|line| line.starts_with("without"))
+            .collect::<Vec<_>>(),
+        ["without lts", "without ltu"]
+    );
+}
+
+/// The rules must not stay only because the tool failed.
+#[test]
+fn two_failures_of_the_tool_are_an_error() {
+    let test = test("twice", &TWO_BAD);
+    let run = test.try_start().unwrap();
+    fs::create_dir(test.stand_in.place.join("killed-without")).unwrap();
+    test.stand_in.write("killed-without/lts-0-O2", "2");
+    let error = run.try_start_rules(TWO, || false).unwrap_err();
+    for part in ["`lts`", "--continue", "--keep-start-rules"] {
+        assert!(error.contains(part), "{error}");
+    }
+    // The others are in the log, and nothing says that these rules stay.
+    let mut before = said(&test.folder);
+    before.sort();
+    let others = ["eq_zero, eq: 13/68 -> 13/68", "ltu: 13/68 -> 12/64"];
+    assert_eq!(before, others);
+    assert!(run.begin("a", Some("all")).is_err());
+    drop(run);
+    try_all(&test.resume(), TWO);
+    let said = said(&test.folder);
+    assert_eq!(said.len(), 9, "{said:?}");
+    assert_eq!(said[2..4], ["lts: 13/68 -> 11/60", "without lts"]);
+}
+
+/// Clang ends like this after an internal error, and without enough memory. No program needs the
+/// function here, so nothing else fails.
+#[test]
+fn a_library_function_without_memory_is_no_failure_of_the_rules() {
+    let test = test("library", &TWO_BAD);
+    let run = test.try_start().unwrap();
+    let text = "LLVM ERROR: out of memory";
+    test.stand_in.write("library-once-without-lts", text);
+    try_all(&run, ONE);
+    let failures = test.failures();
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert!(failures[0].contains(text), "{failures:?}");
+    let all = tried(&test.folder);
+    assert!(all.iter().all(|tried| match &tried.result {
+        WithoutRules::Measured(Measurement::Compared(compared)) =>
+            compared.broken_functions.is_empty(),
+        _ => false,
+    }));
+    assert_eq!(said(&test.folder)[3], "without lts");
+}

@@ -191,6 +191,8 @@ struct Reading<'a> {
     /// Those that never became one of a tool.
     not_read: Vec<Refusal<'a>>,
     search: Search<'a>,
+    /// The lines in which the tool tried the rules of the start without some of them.
+    tried_without: BTreeSet<u64>,
     /// Later parts of the run that took better rules, and how many of these it has at the end.
     /// One is without a change if the program was killed before that line. Repeating the command then
     /// adds another one.
@@ -325,6 +327,7 @@ impl<'a> Reading<'a> {
             calls: BTreeMap::new(),
             not_read: vec![],
             search: Search::default(),
+            tried_without: BTreeSet::new(),
             better: BTreeMap::new(),
             reports: vec![],
             compiler_failures: vec![],
@@ -374,6 +377,12 @@ impl<'a> Reading<'a> {
             }
             Event::Optimization(OptimizationEvent::Measured { result, .. }) => {
                 let wrong = result.wrong_results().into_iter();
+                self.wrong_measured
+                    .extend(wrong.map(|program| (line.number, program)));
+            }
+            Event::Optimization(OptimizationEvent::TriedWithout(tried)) => {
+                self.tried_without.insert(line.number);
+                let wrong = tried.wrong_results().into_iter();
                 self.wrong_measured
                     .extend(wrong.map(|program| (line.number, program)));
             }
@@ -436,6 +445,11 @@ impl<'a> Reading<'a> {
                     // They have the patterns and conditions of the old ones, so every entry
                     // stays as it was.
                     better.is_taken = true;
+                } else if self.tried_without.contains(&change.call()) {
+                    // The tool removed rules before the agents began, so nobody has called it.
+                    if !added.is_empty() {
+                        return Err("the tool added rules to those of the start".into());
+                    }
                 } else if !self.search.is_from(change.call()) {
                     let called = self.called(change.call())?;
                     called.is_changed = true;

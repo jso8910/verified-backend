@@ -18,12 +18,15 @@
 # killed    the compiler of a measurement is killed
 # killed-INDEX-LEVEL  the same, only for this program of a list
 # killed-with/NAME-INDEX-LEVEL  the same with the rule NAME, as often as the number in the file
+# killed-without/NAME-INDEX-LEVEL  the same without the rule NAME
+# hold-without-NAME  as hold-measured, only without the rule NAME
 # temporary the compiler of a measurement leaves a file with its arguments in TMPDIR
 # crashed   the compiler of a measurement crashes after it has written this text
 # internal-error  the compiler of a measurement ends with this text and 70, as Clang after an
 #           internal error
 # internal-error-INDEX-LEVEL  the same, only for this program of a list
 # internal-error-library  the same for the functions that programs can call
+# library-once-without-NAME  the same without the rule NAME, and only for the first function
 # limit-is-error, limit-is-no-error  exist if the compiler was called with and without the option
 #           with which the limit of combining steps is an error
 # program   what the linker makes
@@ -48,6 +51,23 @@ hold() {
 # As if somebody killed the compiler, if the file $1 or the one for this program is there.
 killed() {
     if [ -e "$place/$1" ] || [ -e "$place/$1-$which" ]; then kill -KILL $$; fi
+}
+
+# The same, as often as the number in the file $1.
+killed_often() {
+    if [ -e "$1" ] && [ "$(cat "$1")" -gt 0 ]; then
+        echo $(($(cat "$1") - 1)) >"$1"
+        kill -KILL $$
+    fi
+}
+
+# Prints each NAME of the files $1NAME that is not a rule of the program.
+without() {
+    for file in "$place/$1"*; do
+        if [ ! -e "$file" ]; then continue; fi
+        name=${file#"$place/$1"}
+        case " $(echo $names) " in *" ${name%-[0-9]*-O?} "*) ;; *) echo "$name" ;; esac
+    done
 }
 
 # The value after the last option $1.
@@ -132,6 +152,13 @@ clang)
             if [ -e "$place/killed-library-$name" ]; then kill -KILL $$; fi
         done
         internal_error internal-error-library
+        for name in $(without library-once-without-); do
+            # Only one of several compilers can take it away.
+            if mv "$place/library-once-without-$name" "$to.once" 2>/dev/null; then
+                cat "$to.once" >&2
+                exit 70
+            fi
+        done
         if [ -e "$place/library-errors" ]; then
             cat "$place/library-errors" >&2
             exit 1
@@ -144,11 +171,11 @@ clang)
             if [ -e "$place/temporary" ]; then echo "$*" >"$TMPDIR/clang-$which"; fi
             for name in $names; do
                 hold "measured-$name" measuring
-                file=$place/killed-with/$name-$which
-                if [ -e "$file" ] && [ "$(cat "$file")" -gt 0 ]; then
-                    echo $(($(cat "$file") - 1)) >"$file"
-                    kill -KILL $$
-                fi
+                killed_often "$place/killed-with/$name-$which"
+            done
+            for name in $(without hold-without-); do hold "without-$name" measuring; done
+            for name in $(without killed-without/); do
+                case $name in *-"$which") killed_often "$place/killed-without/$name" ;; esac
             done
             killed killed
             if [ -e "$place/crashed" ]; then

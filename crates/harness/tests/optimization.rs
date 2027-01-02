@@ -53,6 +53,8 @@ mod saved;
 mod search_again;
 #[path = "optimization/shares.rs"]
 mod shares;
+#[path = "optimization/start_rules.rs"]
+mod start_rules;
 #[path = "common/times.rs"]
 mod times;
 #[path = "optimization/waiting.rs"]

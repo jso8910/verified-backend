@@ -226,6 +226,10 @@ pub struct Optimizes {
     /// found another one (Q569). Also if `from` has done this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub searched_again: Option<SearchedAgain>,
+    /// Whether the tool looks for rules of the start that make the programs worse, before the
+    /// agents begin. Logs from before it could do this do not say it, so these never do.
+    #[serde(default)]
+    pub tries_start_rules: bool,
     #[serde(flatten)]
     pub questions: Questions,
 }
@@ -330,6 +334,12 @@ pub struct BetterRule {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OptimizationEvent {
+    /// Before any agent began, the tool tried the rules without those of one operation. If it
+    /// removes them, an [`Event::Changed`] names this line. Which ones it removes always follows
+    /// from these lines.
+    TriedWithout(Box<TriedWithout>),
+    /// No rules of another operation have to go, so the agents can begin.
+    StartRulesTried,
     AreasSet {
         areas: Vec<Area>,
     },
@@ -582,6 +592,32 @@ pub enum Held {
     Questions,
 }
 
+/// The accepted rules without all rules of one operation that LLVM can replace.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TriedWithout {
+    /// How often the accepted rules had changed.
+    pub version: u64,
+    /// The entries of the work list whose rules these are. Several can have the same ones.
+    pub entries: Vec<String>,
+    /// The names of the rules, in their order.
+    pub rules: Vec<String>,
+    /// The other entries that were covered, and are not without these rules. LLVM can replace
+    /// all of them.
+    pub uncovered: Vec<String>,
+    pub result: WithoutRules,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WithoutRules {
+    /// Nothing was measured, because the compiler would fail without these rules, for these
+    /// reasons.
+    Needed(Vec<String>),
+    /// Never [`Measurement::NotBuilt`]. It is only [`Measurement::ToolFailed`] if there was a
+    /// wrong result too.
+    Measured(Measurement),
+}
+
 /// What the programs say about a submission.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -603,21 +639,40 @@ impl Measurement {
     pub fn wrong_results(&self) -> Vec<String> {
         match self {
             Self::Compared(compared) => compared.wrong_results(),
-            Self::ToolFailed { failures } => wrong_among(failures),
+            Self::ToolFailed { failures } => wrong_among(failures, SUBMISSION),
             Self::NotBuilt => vec![],
         }
     }
 }
 
-fn wrong_among(failures: &[ProgramFailure]) -> Vec<String> {
+impl TriedWithout {
+    /// See [`ComparedRules::wrong_results`]. Such rules stay.
+    pub fn wrong_results(&self) -> Vec<String> {
+        let rules = format!("without the rules of {}", self.entries.join(", "));
+        match &self.result {
+            WithoutRules::Measured(Measurement::Compared(compared)) => {
+                wrong_among(&compared.failures(), &rules)
+            }
+            WithoutRules::Measured(Measurement::ToolFailed { failures }) => {
+                wrong_among(failures, &rules)
+            }
+            WithoutRules::Measured(Measurement::NotBuilt) | WithoutRules::Needed(_) => vec![],
+        }
+    }
+}
+
+const SUBMISSION: &str = "with the submission";
+
+/// `new` says which rules are new.
+fn wrong_among(failures: &[ProgramFailure], new: &str) -> Vec<String> {
     let failures = failures.iter();
     let wrong = failures.filter(|failure| failure.problem == ProgramProblem::WrongResult);
     let wrong = wrong.map(|failure| {
         let rules = match failure.is_new {
-            true => "the submission",
-            false => "the accepted rules",
+            true => new,
+            false => "with the accepted rules",
         };
-        format!("{} at {} with {rules}", failure.program, failure.level)
+        format!("{} at {} {rules}", failure.program, failure.level)
     });
     wrong.collect()
 }
@@ -744,7 +799,7 @@ impl ComparedRules {
     /// Each program that did something wrong, with its level and the rules. Such a submission
     /// can never be accepted.
     pub fn wrong_results(&self) -> Vec<String> {
-        wrong_among(&self.failures())
+        wrong_among(&self.failures(), SUBMISSION)
     }
 
     pub fn failures(&self) -> Vec<ProgramFailure> {
@@ -772,7 +827,7 @@ impl ComparedRules {
 pub struct ProgramFailure {
     pub program: String,
     pub level: String,
-    /// With the submission.
+    /// With the submission, or without the rules that the tool has left out.
     pub is_new: bool,
     pub problem: ProgramProblem,
     /// Only for people, because it can have paths.

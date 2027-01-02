@@ -8,6 +8,7 @@
 mod leading;
 pub(crate) mod search_again;
 mod shares;
+mod start_rules;
 
 use std::{
     borrow::Cow,
@@ -117,6 +118,10 @@ pub struct Options {
     /// measured, and the log says that nobody has checked the programs. An optimization cannot
     /// change this later.
     pub measuring: Option<Measuring>,
+    /// Whether all rules of the start stay until an agent changes them. Otherwise, a new
+    /// optimization that measures, and starts from the run itself, needs
+    /// [`Optimization::try_start_rules`] before its agents. To continue, it is not needed.
+    pub keeps_start_rules: bool,
     /// Whether agents and the orchestrator see which share of the cycles each rule takes. If
     /// not, nobody hears of it, and it is not measured. It can change when an optimization
     /// continues.
@@ -149,6 +154,7 @@ pub struct Improvement<'m> {
 pub struct Work<'m> {
     /// Belongs to the accepted rules.
     list: Arc<WorkList>,
+    start_rules: start_rules::Tries,
     areas: Areas,
     /// Counts everything that can change whether a rule is in scope.
     generation: u64,
@@ -540,6 +546,7 @@ impl<'m> Harness<'m> for Improvement<'m> {
         }
         Ok(Work {
             list: Arc::new(list),
+            start_rules: start_rules::Tries::default(),
             areas: Areas::new(cases.model, true, vec![])?,
             generation: 0,
             agents: BTreeMap::new(),
@@ -1496,6 +1503,9 @@ fn start_from<'m>(
             None => vec!["whether all programs are right with these rules".into()],
         },
         searched_again: earlier,
+        tries_start_rules: options.measuring.is_some()
+            && from.is_none()
+            && !options.keeps_start_rules,
         questions: Questions::default(),
     };
     let is_replaced = replacement.is_some();
@@ -1624,6 +1634,11 @@ fn may_continue<'e>(
                 "{name} started {what}, and this cannot change. Now it is --search-again {wanted}"
             ));
         }
+    }
+    if options.keeps_start_rules && start.tries_start_rules {
+        return Err(format!(
+            "{name} started without --keep-start-rules, and this cannot change"
+        ));
     }
     let programs = options.measuring.as_ref().map(Measuring::names);
     if start.programs != programs {
@@ -2047,6 +2062,9 @@ impl<'m> Optimization<'m> {
     /// its name before. After a restart, it goes on without this.
     pub fn begin(&self, agent: &str, area: Option<&str>) -> Result<(), String> {
         let mut state = self.going_on()?;
+        if state.own.start_rules.go_on() {
+            return Err("the tool has not tried all rules of the start yet".into());
+        }
         state.own.is_new(agent)?;
         match area {
             None if state.own.orchestrator().is_some() => {
@@ -3084,8 +3102,11 @@ impl<'m> Optimization<'m> {
             }
             let is_new_result = seen.is_some() && state.own.is_new_result(call);
             let measured = is_new_result.then(|| measuring::shown(&compared));
-            self.commit(&mut state, line, call, compared.version)
-                .map_err(&mut refuse)?;
+            let by = ChangedBy::Submission {
+                call,
+                measured_for: compared.version,
+            };
+            self.commit(&mut state, line, by).map_err(&mut refuse)?;
             state.own.list = Arc::new(list);
             let new = &state.own.submissions[&call].new;
             let rules = new.iter().filter_map(|(_, rule)| {
@@ -3251,33 +3272,51 @@ impl<'m> Optimization<'m> {
         Ok(Some(Next::Check(call)))
     }
 
-    /// The only place that changes the rules of an optimization. The areas come first: if they
-    /// refuse, nothing has happened. Then the line in the log changes both, now and whenever the
-    /// optimization continues.
+    /// The only place that changes the rules of an optimization. The line in the log changes
+    /// both the rules and what follows from them, now and whenever the optimization continues.
+    /// `line` is what the change names.
+    ///
+    /// For a submission, the areas come first: if they refuse, nothing has happened. Without one,
+    /// the tool can only remove rules of the start, before the first agent begins.
     fn commit(
         &self,
         state: &mut State<'m, Improvement<'m>>,
         line: u64,
-        call: u64,
-        measured_for: u64,
+        by: ChangedBy,
     ) -> Result<(), (Reason, String)> {
         let failed = |why: String| (Reason::ToolFailed, why);
         let own = &state.own;
-        // The line of the change only names the call, so without this the areas would not follow.
-        if own.accepts.get(&line) != Some(&call) {
-            return Err(failed("the call does not belong to this submission".into()));
-        }
-        let submission = &own.submissions[&call];
-        let decisions = own.decisions(self.model, call);
-        let mut areas = own.areas.clone();
-        submission
-            .judged(|submission| areas.record(self.model, submission, &decisions))
-            .map_err(failed)?;
-        let removed = submission.removed();
-        // Only what this program has proved, and only that was measured.
-        let proofs = own.proofs.get(&call);
-        let proofs = proofs.ok_or_else(|| failed("a proof is missing".into()))?;
-        let new = proofs.rules.clone();
+        let (removed, new, measured_for) = match by {
+            ChangedBy::Submission { call, measured_for } => {
+                // The line of the change only names the call, so without this the areas would
+                // not follow.
+                if own.accepts.get(&line) != Some(&call) {
+                    return Err(failed("the call does not belong to this submission".into()));
+                }
+                let submission = &own.submissions[&call];
+                let decisions = own.decisions(self.model, call);
+                let mut areas = own.areas.clone();
+                submission
+                    .judged(|submission| areas.record(self.model, submission, &decisions))
+                    .map_err(failed)?;
+                // Only what this program has proved, and only that was measured.
+                let proofs = own.proofs.get(&call);
+                let proofs = proofs.ok_or_else(|| failed("a proof is missing".into()))?;
+                (submission.removed(), proofs.rules.clone(), measured_for)
+            }
+            ChangedBy::Tool => {
+                // The log must lead to the same removal, and the rest only makes sure of it.
+                let next = own.start_rules.next(&own.list, &state.rules);
+                let tried = match next {
+                    start_rules::Next::Remove(chosen, tried) if chosen == line => tried,
+                    _ => return Err(failed("the log does not lead to this change".into())),
+                };
+                if !own.agents.is_empty() {
+                    return Err(failed("an agent has begun already".into()));
+                }
+                (tried.rules.clone(), vec![], tried.version)
+            }
+        };
         let changed = state.commit(self.model, measured_for, line, &removed, new);
         changed.map_err(|why| match why {
             NotChanged::Outdated => failed("the rules have changed since the measurement".into()),
@@ -3987,6 +4026,14 @@ impl<'m> Optimization<'m> {
         self.log(&mut state, Happened::Measured { submission, result })?;
         Ok(())
     }
+}
+
+/// What wants to change the rules, see [`Optimization::commit`].
+enum ChangedBy {
+    /// The submission of this call. It was measured for this version of the rules.
+    Submission { call: u64, measured_for: u64 },
+    /// See [`Optimization::try_start_rules`].
+    Tool,
 }
 
 /// What came out of one try to measure a change of the rules.
@@ -4736,6 +4783,7 @@ impl<'m> Work<'m> {
                 self.measures = start.programs.is_some();
                 let areas = Areas::new(model, start.has_areas, vec![]);
                 self.areas = areas.expect("there is no area to refuse");
+                self.start_rules = start_rules::Tries::new(start.tries_start_rules);
             }
             Event::Called { agent, call } => {
                 self.arrived(agent);
@@ -4759,6 +4807,7 @@ impl<'m> Work<'m> {
             Event::Changed(change) => {
                 let source = self.accept_calls.get(&change.call()).cloned();
                 self.added_by.push(source);
+                self.start_rules.rules_changed();
                 self.accepted(model, line, change.call());
             }
             Event::Answered {
@@ -4810,6 +4859,7 @@ impl<'m> Work<'m> {
                 }
             }
             Event::Optimization(happened) => {
+                self.start_rules.follow(line, happened);
                 self.follow_lead(happened);
                 self.follow(model, line, happened);
             }
@@ -4909,6 +4959,8 @@ impl<'m> Work<'m> {
                 self.areas.end_round();
                 self.generation += 1;
             }
+            // See `start_rules`.
+            Happened::TriedWithout(_) | Happened::StartRulesTried => {}
             // See `follow_lead`.
             Happened::RunEnded { .. } | Happened::ReportWritten { .. } => {}
             Happened::NoteWritten { call, agent, name } => {
@@ -5708,6 +5760,7 @@ mod tests {
             numbers: vec![],
             not_checked: vec![],
             searched_again: None,
+            tries_start_rules: false,
             questions: Questions::default(),
         }
     }
@@ -5731,6 +5784,7 @@ mod tests {
             open_questions: 5,
             note_characters: 100,
             question_characters: 100,
+            keeps_start_rules: true,
             shows_shares: false,
             measuring: None,
         };
