@@ -2,8 +2,9 @@
 //! run beside them. Prints no number of a single program, and no name of one that works.
 use std::{
     fs,
+    num::NonZero,
     path::Path,
-    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 
@@ -14,6 +15,7 @@ use model::TargetModel;
 use programs::measure::{Finished, Measure, Shares};
 use prover::{Answer, STACK_POINTER_LIMIT, decide_each};
 use rules::{Rule, RuleSet};
+use search::try_in_parallel;
 
 use super::{
     compare::{build_name, take_folder},
@@ -30,30 +32,17 @@ const START: &str = concat!(
 const PROOF_LIMIT: Duration = Duration::from_secs(60);
 
 /// Of the 4 threads of a run with 4 agents, one measures.
-const PROVERS: usize = 3;
+const PROVERS: NonZero<usize> = NonZero::new(3).unwrap();
 
-/// Proves each rule on this many threads. Gives the time of each, and whether it has an answer.
-fn proved(model: &TargetModel, rules: &[&Rule], threads: usize) -> Vec<(Duration, bool)> {
-    let next = AtomicUsize::new(0);
-    let results = std::sync::Mutex::new(vec![]);
-    std::thread::scope(|scope| {
-        for _ in 0..threads {
-            scope.spawn(|| {
-                while let index = next.fetch_add(1, Ordering::Relaxed)
-                    && let Some(rule) = rules.get(index)
-                {
-                    let start = Instant::now();
-                    let answer = decide_each(model, rule, None, PROOF_LIMIT).unwrap().answer;
-                    let has_answer = !matches!(answer, Answer::Unknown(_));
-                    let result = (index, (start.elapsed(), has_answer));
-                    results.lock().unwrap().push(result);
-                }
-            });
-        }
-    });
-    let mut results = results.into_inner().unwrap();
-    results.sort_by_key(|(index, _)| *index);
-    results.into_iter().map(|(_, result)| result).collect()
+/// The time of each proof, and whether it has an answer.
+fn proved(model: &TargetModel, rules: &[&Rule]) -> Vec<(Duration, bool)> {
+    let prove = |rule: &&Rule| {
+        let start = Instant::now();
+        let answer = decide_each(model, rule, None, PROOF_LIMIT)?.answer;
+        let has_answer = !matches!(answer, Answer::Unknown(_));
+        Ok::<_, String>((start.elapsed(), has_answer))
+    };
+    try_in_parallel(PROVERS, rules, prove, |_| true).unwrap()
 }
 
 fn show(what: &str, results: &[(Duration, bool)]) {
@@ -139,13 +128,13 @@ fn times_of_the_shares() {
 
         // The 20 that need the most time.
         let all: Vec<_> = set.rules.iter().collect();
-        let times = proved(model, &all, PROVERS);
+        let times = proved(model, &all);
         show("all rules", &times);
         let mut slowest: Vec<_> = all.iter().zip(&times).collect();
         slowest.sort_by_key(|(_, (time, _))| std::cmp::Reverse(*time));
         let slowest: Vec<_> = slowest.iter().take(20).map(|(rule, _)| **rule).collect();
         for _ in 0..2 {
-            show("alone", &proved(model, &slowest, PROVERS));
+            show("alone", &proved(model, &slowest));
             let has_ended = AtomicBool::new(false);
             let beside = std::thread::scope(|scope| {
                 let measuring = scope.spawn(|| {
@@ -154,7 +143,7 @@ fn times_of_the_shares() {
                     }
                     Ok::<_, Error>(())
                 });
-                let results = proved(model, &slowest, PROVERS);
+                let results = proved(model, &slowest);
                 has_ended.store(true, Ordering::Relaxed);
                 measuring.join().unwrap().map(|()| results)
             })?;

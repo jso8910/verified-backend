@@ -282,8 +282,9 @@ impl<'m> Measurer<'m> {
         ))
     }
 
-    /// Of an earlier call with the same rules. A new build of LLVM for the same rules can only
-    /// have more instructions that they do not use, so the programs stay the same.
+    /// Of an earlier call with the same rules, also if LLVM was built again since then. Such a
+    /// build can have more register classes, which could change which registers LLVM chooses (see
+    /// docs/trust.md). So the times can come from programs of two builds.
     fn finished(&self, side: &Side) -> Arc<Finished> {
         let (rules, _) = side.key();
         let last = self.finished.lock();
