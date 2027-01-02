@@ -4,6 +4,7 @@
 //! their instructions count. Each rule has an instruction of its own, so that a test can
 //! choose what it costs.
 mod circles;
+mod scratch;
 #[path = "../common/mod.rs"]
 mod common;
 mod every_way;
