@@ -9,8 +9,9 @@ versions=("${@/%/=$rules}")
 export VB_NO_MATURE=1 VB_LESS=1
 case $isa in rv32im | arm7tdmi) VB_LESS=3 ;; esac
 cargo build -q -p cli --bin vb || exit 1
-scripts/heavy.sh target/debug/vb compare-compilers "$isa" "${versions[@]}" 2>again.err | grep -v UNPROVED | cut -c1-300
+scripts/heavy.sh target/debug/vb compare-compilers "$isa" "${versions[@]}" 2> >(tee again.err | grep --line-buffered 'builds the compiler' >&2) | grep -v UNPROVED | cut -c1-300
 code=${PIPESTATUS[0]}
+sleep 2
 grep -v '^|\|never used\|^flock' again.err | cut -c1-600 | tail -60
 if ((code)); then
     grep -hE -A6 "error:|undefined" "target/compare-compilers/$isa/compiler/build.log" | head -80

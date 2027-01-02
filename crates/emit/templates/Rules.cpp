@@ -1944,6 +1944,25 @@ void RuleSelector::Search::print(const Way &W, raw_ostream &OS) {
     OS << " P_SELECT";
 }
 
+struct OldLeftOut {
+  /// The outermost open operation that one of them came back to.
+  size_t BackTo = SIZE_MAX;
+  /// Whether one needed more rewrites inside each other than the limit.
+  bool IsLimited = false;
+
+  void add(const OldLeftOut &Other) {
+    BackTo = std::min(BackTo, Other.BackTo);
+    IsLimited |= Other.IsLimited;
+  }
+};
+
+/// What the search depended on since it started for the innermost operation.
+struct OldLooked {
+  OldLeftOut Left;
+  /// The most rewrites that were inside each other.
+  unsigned Rewrites = 0;
+};
+
 class RuleSelector::OldSearch {
   RuleSelector &Selector;
   std::deque<Way> Ways;
@@ -1952,8 +1971,8 @@ class RuleSelector::OldSearch {
   /// The best way, if there is one.
   struct Found {
     const Way *Best = nullptr;
-    /// Why there may be none, see LeftOut.
-    LeftOut Left = {};
+    /// Why there may be none, see OldLeftOut.
+    OldLeftOut Left = {};
     /// Whether nothing else is tried or compared, see apply.
     bool IsFinal = false;
     /// For a branch: whether this is one with the opposite condition.
@@ -1969,7 +1988,7 @@ class RuleSelector::OldSearch {
   /// An answer that does not depend on what is around the operation.
   struct Known {
     const Way *Best;
-    LeftOut Left;
+    OldLeftOut Left;
     /// How many more rewrites were inside each other while looking for it.
     unsigned Rewrites;
     /// The steps that looked for it.
@@ -1989,7 +2008,7 @@ class RuleSelector::OldSearch {
 
   /// The outermost one first.
   SmallVector<OpenOperation, 16> Open;
-  Looked Look;
+  OldLooked Look;
   using Answers = std::unordered_map<Description, Known, HashOfDescription>;
   Answers Remembered;
   /// See canWrite.
@@ -2044,25 +2063,25 @@ private:
   void describe(Node N, Description &Parts, SmallVectorImpl<Node> &Operations,
                 SmallVectorImpl<Register> &Registers,
                 SmallVectorImpl<std::pair<size_t, Register>> &Calculated);
-  Found leaveOut(LeftOut Left);
+  Found leaveOut(OldLeftOut Left);
   const Way *make(Way W);
   Found cheapest(Node N, Register Result);
   std::optional<Found> recall(Question &Q);
   void open(const Description &Parts);
   Found compare(const Question &Q);
   Found orElse(Found First, ArrayRef<Register> Before,
-               function_ref<Found(LeftOut)> Next);
-  Found fallBack(const Question &Q, LeftOut Left);
-  Found byBranch(Node Choice, LeftOut Left);
-  Found branch(Node Branch, LeftOut Left);
-  Found apply(const Question &Q, LeftOut Left);
+               function_ref<Found(OldLeftOut)> Next);
+  Found fallBack(const Question &Q, OldLeftOut Left);
+  Found byBranch(Node Choice, OldLeftOut Left);
+  Found branch(Node Branch, OldLeftOut Left);
+  Found apply(const Question &Q, OldLeftOut Left);
   bool canWrite(const Question &Q);
   Found cheapestRule(const Question &Q);
   Found insertRule(const Rule &R, const Match &M, MutableArrayRef<Register> Slots);
   bool addCopies(const Rule &R, SmallVector<Register, 8> Slots, Way &W,
-                 LeftOut &Left);
+                 OldLeftOut &Left);
   Found follow(const Rule &R, Match M, Register Result);
-  bool addPart(Way &W, const Found &Part, LeftOut &Left);
+  bool addPart(Way &W, const Found &Part, OldLeftOut &Left);
 };
 
 /// Returns false if the sum does not fit into 32 bits. Then the way does not count: a sum
@@ -2075,7 +2094,7 @@ const RuleSelector::Way *RuleSelector::OldSearch::make(Way W) {
 
 /// Adds the next step of a way. Returns false if there is none, and Left then has the
 /// reason, together with why this way was tried at all.
-bool RuleSelector::OldSearch::addPart(Way &W, const Found &Part, LeftOut &Left) {
+bool RuleSelector::OldSearch::addPart(Way &W, const Found &Part, OldLeftOut &Left) {
   if (!Part.Best) {
     Left.add(Part.Left);
     return false;
@@ -2085,7 +2104,7 @@ bool RuleSelector::OldSearch::addPart(Way &W, const Found &Part, LeftOut &Left) 
   return addCost(W.Sum, Part.Best->Sum);
 }
 
-RuleSelector::OldSearch::Found RuleSelector::OldSearch::leaveOut(LeftOut Left) {
+RuleSelector::OldSearch::Found RuleSelector::OldSearch::leaveOut(OldLeftOut Left) {
   Look.Left.add(Left);
   return {nullptr, Left};
 }
@@ -2201,11 +2220,11 @@ RuleSelector::OldSearch::Found RuleSelector::OldSearch::cheapest(Node N,
     if (std::optional<Found> Answer = recall(Q))
       return *Answer;
   unsigned Start = Steps;
-  Looked Outside = std::exchange(Look, Looked{{}, Rewrites});
+  OldLooked Outside = std::exchange(Look, OldLooked{{}, Rewrites});
   SaveAndRestore Deeper(Depth, Depth + 1);
   IsTooDeep |= Depth > MaxDepth;
   Found Answer = compare(Q);
-  Looked Inside = std::exchange(Look, Outside);
+  OldLooked Inside = std::exchange(Look, Outside);
   Look.Left.add(Inside.Left);
   Look.Rewrites = std::max(Look.Rewrites, Inside.Rewrites);
   // Otherwise, there can be a better way when the outer operation is not open.
@@ -2279,7 +2298,7 @@ RuleSelector::OldSearch::compare(const Question &Q) {
   Found Answer = apply(Q, {});
   if (!Selector.IsCopying)
     Answer = orElse(Answer, Before,
-                    [&](LeftOut Left) { return fallBack(Q, Left); });
+                    [&](OldLeftOut Left) { return fallBack(Q, Left); });
   Answer.IsFinal = false;
   Open.pop_back();
   return Answer;
@@ -2289,7 +2308,7 @@ RuleSelector::OldSearch::compare(const Question &Q) {
 /// one is final. The first one stays if both are equal.
 RuleSelector::OldSearch::Found
 RuleSelector::OldSearch::orElse(Found First, ArrayRef<Register> Before,
-                             function_ref<Found(LeftOut)> Next) {
+                             function_ref<Found(OldLeftOut)> Next) {
   if (First.IsFinal)
     return First;
   SmallVector<Register, 16> After = std::exchange(
@@ -2310,14 +2329,14 @@ RuleSelector::OldSearch::orElse(Found First, ArrayRef<Register> Before,
 
 /// What to do if no rule fits: these have no pattern, but are always right.
 RuleSelector::OldSearch::Found
-RuleSelector::OldSearch::fallBack(const Question &Q, LeftOut Left) {
+RuleSelector::OldSearch::fallBack(const Question &Q, OldLeftOut Left) {
   Node N = Q.Root;
   // A way with these parts, whose costs are added.
   auto By = [&](Way::KindTy Kind, ArrayRef<const Way *> Parts,
                 bool IsFinal) -> Found {
     Way W;
     W.Kind = Kind;
-    LeftOut None;
+    OldLeftOut None;
     for (const Way *Part : Parts)
       if (!addPart(W, {Part}, None))
         return {};
@@ -2328,7 +2347,7 @@ RuleSelector::OldSearch::fallBack(const Question &Q, LeftOut Left) {
     return Answer;
   };
   // Perhaps only a copy can write the result's register.
-  auto ThroughRegister = [&](LeftOut Why) -> Found {
+  auto ThroughRegister = [&](OldLeftOut Why) -> Found {
     Left = Why;
     if (!Q.Result.isPhysical())
       return {nullptr, Left};
@@ -2372,7 +2391,7 @@ RuleSelector::OldSearch::fallBack(const Question &Q, LeftOut Left) {
         Answer = Negated;
       }
     }
-    return orElse(Answer, Before, [&](LeftOut Why) {
+    return orElse(Answer, Before, [&](OldLeftOut Why) {
       Left = Why;
       Found Choice = cheapest(Selector.choice(N), Q.Result);
       return Choice.Best ? By(Way::BySelect, Choice.Best, false) : Failed(Choice);
@@ -2383,7 +2402,7 @@ RuleSelector::OldSearch::fallBack(const Question &Q, LeftOut Left) {
     if (Answer.Best)
       Answer = By(Way::ByOppositeSelect, Answer.Best, Answer.IsFinal);
     return orElse(Answer, Before,
-                  [&](LeftOut Why) { return byBranch(N, Why); });
+                  [&](OldLeftOut Why) { return byBranch(N, Why); });
   }
   return ThroughRegister(Left);
 }
@@ -2391,7 +2410,7 @@ RuleSelector::OldSearch::fallBack(const Question &Q, LeftOut Left) {
 /// The values that the branch needs, the branch and a copy. After register allocation, this
 /// is no way: LLVM cannot insert a branch any more.
 RuleSelector::OldSearch::Found RuleSelector::OldSearch::byBranch(Node Choice,
-                                                           LeftOut Left) {
+                                                           OldLeftOut Left) {
   if (!Selector.MBB.getParent()->getRegInfo().isSSA())
     return {nullptr, Left};
   Node Condition = Choice->Children[0];
@@ -2436,10 +2455,10 @@ RuleSelector::OldSearch::Found RuleSelector::OldSearch::byBranch(Node Choice,
 }
 
 RuleSelector::OldSearch::Found
-RuleSelector::OldSearch::branch(Node Branch, LeftOut Left) {
+RuleSelector::OldSearch::branch(Node Branch, OldLeftOut Left) {
   SmallVector<Register, 16> Before = Selector.Free;
   Found First = apply(ask(Branch, Register()), Left);
-  Found Answer = orElse(First, Before, [&](LeftOut Why) {
+  Found Answer = orElse(First, Before, [&](OldLeftOut Why) {
     Node Opposite = Selector.operation(
         RuleOp::Branch,
         {Selector.opposite(Branch->Children[0]), Branch->Children[1]});
@@ -2462,7 +2481,7 @@ RuleSelector::OldSearch::branch(Node Branch, LeftOut Left) {
 /// resorts of this operation. So one more rewrite can never take away the only way, or make
 /// it dearer.
 RuleSelector::OldSearch::Found
-RuleSelector::OldSearch::apply(const Question &Q, LeftOut Left) {
+RuleSelector::OldSearch::apply(const Question &Q, OldLeftOut Left) {
   RuleOp Op = Q.Root->Op;
   bool HasLastResort = Q.Result.isPhysical() || Op == RuleOp::Branch ||
                        Op == RuleOp::Copy || Op == RuleOp::Select ||
@@ -2509,7 +2528,7 @@ bool RuleSelector::OldSearch::canWrite(const Question &Q) {
   SaveAndRestore Strict(IsStrict, true);
   SaveAndRestore NoRewrites(Rewrites, 0u);
   SaveAndRestore Before(Selector.Free);
-  Looked Outside = std::exchange(Look, {});
+  OldLooked Outside = std::exchange(Look, {});
   Answers Others = std::exchange(Remembered, {});
   auto Outer = std::exchange(Open, {});
   if (Around)
@@ -2629,7 +2648,7 @@ RuleSelector::OldSearch::insertRule(const Rule &R, const Match &M,
   W.Outer = &R;
   W.Swaps = M.Swaps;
   W.Sum = costOf(R);
-  LeftOut Left;
+  OldLeftOut Left;
   auto Add = [&](Node N, Register Reg, bool IsKnown) {
     if (!IsKnown || !isThere(*N))
       return addPart(W, cheapest(N, Reg), Left);
@@ -2649,7 +2668,7 @@ RuleSelector::OldSearch::insertRule(const Rule &R, const Match &M,
 /// rule is expanded, no register is free, so these copies cannot take one of another part.
 bool RuleSelector::OldSearch::addCopies(const Rule &R,
                                      SmallVector<Register, 8> Slots, Way &W,
-                                     LeftOut &Left) {
+                                     OldLeftOut &Left) {
   MachineFunction &MF = *Selector.MBB.getParent();
   if (MF.getRegInfo().isSSA())
     return true;
@@ -2723,7 +2742,7 @@ RuleSelector::OldSearch::follow(const Rule &R, Match M, Register Result) {
   W.Kind = Way::ByRule;
   W.Outer = &R;
   W.Swaps = M.Swaps;
-  LeftOut Left;
+  OldLeftOut Left;
   auto Add = [&](Node Value, Register Reg) {
     return addPart(W, cheapest(Value, Reg), Left);
   };
