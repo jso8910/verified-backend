@@ -174,7 +174,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-**Open since 1 January 2027, 19:38:** [Q643 to Q648](questions.md), the warning that a `rewrite` is never used, and the five suggestions from the runs that compare three models. Nothing waits for them today. [The one measurement of these runs on the hidden half](decisions.md#test-programs) waits for the designer's own message after the sixth run.
+**Open since 1 January 2027, 19:37:** [Q643 to Q649](questions.md): Q649 about the stack pointer, for which #179 waits, the warning that a `rewrite` is never used, and the five suggestions from the runs that compare three models. Nothing waits for the others today. [The one measurement of these runs on the hidden half](decisions.md#test-programs) waits for the designer's own message after the sixth run.
 
 Q402 to Q532, Q534 to Q577 and Q579 to Q642 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q643.
 
