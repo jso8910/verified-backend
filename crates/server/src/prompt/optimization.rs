@@ -34,7 +34,7 @@ struct Built {
     costs: bool,
     /// Submitting `combine` rules.
     combine: bool,
-    /// Showing which share of the time a rule takes.
+    /// Showing which share of the time a rule or a pattern takes.
     time: bool,
     /// Switching off a rule of LLVM.
     switching_off: bool,
@@ -313,11 +313,9 @@ fn agent(built: Built, rules: StartingRules) -> Result<String, String> {
     if !built.combine {
         missing.push(part("without combine")?);
     }
-    // Nothing shows the share of a pattern yet.
-    missing.push(part(match built.time {
-        true => "with time, missing",
-        false => "without time",
-    })?);
+    if !built.time {
+        missing.push(part("without time")?);
+    }
     if !built.switching_off {
         missing.push(part("without switching off")?);
     }
@@ -509,7 +507,13 @@ mod tests {
                 false,
                 false,
             ),
-            ("of the benchmark a pattern takes", false, true, true),
+            ("- `time shares`", true, false, false),
+            (
+                "`pattern_cycles` shows which share of the cycles",
+                false,
+                true,
+                true,
+            ),
             ("`time_shares` shows which share", false, true, true),
             ("- `switch off`", true, true, false),
             ("- **A `combine` rule** goes on if", true, true, true),
@@ -612,7 +616,9 @@ mod tests {
                     assert!(all.contains("The ISA is `toymin`."));
                     assert!(all.contains("at most 8 can start in one round"));
                     // Everything that an agent can get, also the descriptions of the tools.
-                    assert_eq!(all.contains("time_shares"), shows_shares);
+                    for tool in ["time_shares", "pattern_cycles"] {
+                        assert_eq!(all.contains(tool), shows_shares);
+                    }
                 }
             }
         });

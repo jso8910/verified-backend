@@ -1,28 +1,31 @@
 //! Which share of the cycles belongs to each accepted rule, and in how many places it is used:
 //! measured in the background, while no submission waits. `time_shares` shows the shares, and
-//! `list_rules` both. Nobody decides anything with them, and they say nothing about whether a
+//! `list_rules` both. `pattern_cycles` takes the cycles of a pattern from the same measurement.
+//! Nobody decides anything with them, and they say nothing about whether a
 //! rule is right.
 //!
 //! The names of programs and groups never leave [`Measurer::shares`], except for the log.
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fmt::Display,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Instant,
 };
 
 use programs::measure::{Share, Shares};
-use rules::{Rule, RuleSet};
+use rules::{Rule, RuleSet, outline::Outline};
 
 use super::{MEASURE_AGAIN, Optimization};
 use crate::{
     compiler::{Failed, Side, Trials},
     log::ChangedShare,
     measuring::{Measurer, SharesFailed, percent},
+    patterns::{MOST_LEVELS, PatternTime, Patterns},
     proved::{View, set_of},
     shared::{first_part, seen},
     texts::{answer as text, fill},
-    tools::{self, Answer, TimeSharesArguments},
+    tools::{self, Answer, PatternCyclesArguments, TimeSharesArguments},
     worthwhile::{is_combine, is_rewrite},
 };
 
@@ -59,6 +62,8 @@ pub(super) struct Known {
     /// Of the accepted rules that were measured.
     version: u64,
     shares: Shares,
+    /// Only to answer about a pattern.
+    patterns: Patterns,
 }
 
 /// Why a measurement gave no shares.
@@ -97,11 +102,15 @@ impl Newest {
         Some(Running(self))
     }
 
-    fn end(&self, version: u64, result: Result<Shares, End>) {
+    fn end(&self, version: u64, result: Result<(Shares, Patterns), End>) {
         let mut inner = self.inner();
         inner.not_before = None;
         let shown = match result {
-            Ok(shares) => Shown::Known(Arc::new(Known { version, shares })),
+            Ok((shares, patterns)) => Shown::Known(Arc::new(Known {
+                version,
+                shares,
+                patterns,
+            })),
             Err(End::Stopped) => return,
             Err(End::Later) => {
                 inner.not_before = Some(Instant::now() + MEASURE_AGAIN);
@@ -152,15 +161,19 @@ impl Known {
         match self.share_of(view) {
             None => text("share, new").into(),
             Some(share) if share.groups == 0 => text("share, none").into(),
-            Some(share) => fill(
-                "share",
-                &[
-                    ("share", &percent(share.of_cycles)),
-                    ("groups", &share.groups),
-                    ("all", &self.shares.groups),
-                ],
-            ),
+            Some(share) => self.in_groups(share),
         }
+    }
+
+    fn in_groups(&self, share: Share) -> String {
+        fill(
+            "share",
+            &[
+                ("share", &percent(share.of_cycles)),
+                ("groups", &share.groups),
+                ("all", &self.shares.groups),
+            ],
+        )
     }
 
     /// In how many places the compiler uses this rule. Unlike the share, rules of all kinds
@@ -319,7 +332,7 @@ impl<'m> Optimization<'m> {
         (trials, measurer): (&Trials<'m>, &Measurer<'m>),
         (rules, version): (&RuleSet, u64),
         is_stopped: &(impl Fn() -> bool + Sync),
-    ) -> Result<Result<Shares, End>, String> {
+    ) -> Result<Result<(Shares, Patterns), End>, String> {
         let mut notes = vec![];
         let side = trials.accepted((rules, version), &mut notes);
         self.note_compiler(None, notes)?;
@@ -345,12 +358,13 @@ impl<'m> Optimization<'m> {
             })
         };
         let must_stop = || is_stopped() || waits();
-        let shares = match measurer.shares(trials, &side, must_stop) {
-            Ok(Some(shares)) => shares,
+        let found = measurer.shares_and_patterns(self.model, trials, &side, must_stop);
+        let found = match found {
+            Ok(Some(found)) => found,
             Ok(None) => return Ok(Err(End::Stopped)),
             Err(failed) => return Ok(Err(End::Failed(failed))),
         };
-        let named = names_only(&shares, rules).map(|()| shares);
+        let named = names_only(&found.0, rules).map(|()| found);
         Ok(named.map_err(|why| End::Failed(SharesFailed::Rules(why))))
     }
 
@@ -430,11 +444,51 @@ impl<'m> Optimization<'m> {
             note,
         }))
     }
+
+    pub(super) fn pattern_cycles(
+        &self,
+        PatternCyclesArguments { pattern }: &PatternCyclesArguments,
+    ) -> Result<Answer, String> {
+        let outline = Outline::parse(self.model, pattern)?;
+        let levels = outline.depth();
+        if levels > MOST_LEVELS {
+            let values: [(&str, &dyn Display); _] = [("levels", &levels), ("most", &MOST_LEVELS)];
+            return Err(fill("pattern, too deep", &values));
+        }
+        let (known, version) = {
+            let state = self.state()?;
+            (self.harness.shares.look(), state.rules.version())
+        };
+        // Nobody waits for the state while this looks at all programs.
+        let answer = match known {
+            Err(why) => tools::PatternCycles {
+                measured: why.into(),
+                share: None,
+                needed_elsewhere: None,
+                note: None,
+            },
+            Ok(known) => {
+                let PatternTime { all, elsewhere } = known.patterns.time(&outline);
+                let (share, note) = match all.groups {
+                    0 => (percent(0.0), "pattern, none"),
+                    _ => (known.in_groups(all), "pattern, most"),
+                };
+                tools::PatternCycles {
+                    measured: known.age(version),
+                    share: Some(share),
+                    needed_elsewhere: (elsewhere.groups > 0).then(|| known.in_groups(elsewhere)),
+                    note: Some(text(note)),
+                }
+            }
+        };
+        Ok(Answer::PatternCycles(answer))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::common::model;
 
     #[test]
     fn small_shares_are_not_0() {
@@ -452,7 +506,12 @@ mod tests {
             uses: Default::default(),
             groups: 1,
         };
-        let known = Known { version: 3, shares };
+        let patterns = Patterns::new(model("toymin"), &[]).unwrap();
+        let known = Known {
+            version: 3,
+            shares,
+            patterns,
+        };
         assert!(known.age(3).contains("accepted now"));
         assert!(known.age(4).ends_with("before the last accepted change"));
         assert!(known.age(5).contains("the last 2 accepted changes"));

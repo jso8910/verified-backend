@@ -262,7 +262,7 @@ fn hears_of_the_shares_only_if_the_optimization_shows_them() {
         };
         drop(open(&test, start));
         let asks = match shows_shares {
-            true => "call time_shares '{}'\n",
+            true => "call time_shares '{}'\ncall pattern_cycles '{\"pattern\": \"(add _ _)\"}'\n",
             false => "",
         };
         let areas = start_agent("sums", &["(add _ _)"]);
@@ -274,11 +274,16 @@ fn hears_of_the_shares_only_if_the_optimization_shows_them() {
         assert_eq!(work(&test, &OPTIONS), Ok(Ok(())));
         for agent in [ORCHESTRATOR, SUMS] {
             let heard = heard(&test, agent);
-            assert_eq!(heard.contains("time_shares"), shows_shares, "{agent}");
-            let answer = "It is not known yet which share";
-            assert_eq!(heard.contains(answer), shows_shares, "{agent}");
+            for tool in ["time_shares", "pattern_cycles"] {
+                assert_eq!(heard.contains(tool), shows_shares, "{agent}: {tool}");
+            }
+            // Of both tools.
+            let answers = heard.matches("It is not known yet which share").count();
+            assert_eq!(answers, 2 * usize::from(shows_shares), "{agent}");
         }
-        assert!(!heard(&test, report).contains("time_shares"));
+        for tool in ["time_shares", "pattern_cycles"] {
+            assert!(!heard(&test, report).contains(tool), "{tool}");
+        }
     }
 }
 

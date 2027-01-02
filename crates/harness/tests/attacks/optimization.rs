@@ -1214,6 +1214,7 @@ fn a_hidden_program_is_a_name_like_any_other() {
             json!({ "pattern": "(add _ _)", "others": true, "after": "add" }),
         ),
         ("a", "time_shares", json!({ "after": "add" })),
+        ("a", "pattern_cycles", json!({ "pattern": "(add _ _)" })),
         (
             "a",
             "find_instructions",
@@ -1261,6 +1262,7 @@ fn a_hidden_program_is_a_name_like_any_other() {
             json!({ "pattern": "(add _ _)", "after": "add" }),
         ),
         ("o", "time_shares", json!({ "after": "add" })),
+        ("o", "pattern_cycles", json!({ "pattern": "(add _ _)" })),
         ("o", "read_notes", json!({ "agent": "a", "name": "idea" })),
         (
             "o",

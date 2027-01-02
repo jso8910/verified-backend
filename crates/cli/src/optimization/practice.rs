@@ -457,7 +457,9 @@ hang
         {
             let hears = shows_shares && agent != reports;
             for text in [system, tools] {
-                assert_eq!(text.contains("time_shares"), hears, "{agent}");
+                for tool in ["time_shares", "pattern_cycles"] {
+                    assert_eq!(text.contains(tool), hears, "{agent}: {tool}");
+                }
             }
         }
     }

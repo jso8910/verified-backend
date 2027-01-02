@@ -184,7 +184,7 @@ These run before registers are allocated, or insert nothing. The values are then
 | Choosing rules | `InstructionSelector.cpp: becomes`, `InstructionSelector.cpp: select`, `InstructionSelector.cpp: selectAccess`, `InstructionSelector.cpp: selectBranch`, `InstructionSelector.cpp: selectCopy`, `Rules.cpp: tryBranch`, `Rules.cpp: write`, `Rules.cpp: writeByBranch`, `TargetLowering.cpp: expandSelect` |
 | The return of a function that has [an error](instruction-selection.md#errors), which is never written to a file | `Unsupported.cpp: runOnMachineFunction` |
 | Only asking whether a rule fits, or what the best ones cost | `FrameLowering.cpp: mayNeedScavenger`, `FrameLowering.cpp: outerSize`, `StepCosts.cpp: priceNow`, `StepCosts.cpp: update`, `TargetLowering.cpp: shouldLocalize` |
-| Only reading an expression for an error | `Combines.cpp: describeExpression` |
+| Only reading an expression, for an error or for [the marks](harnesses.md#where-the-time-goes) | `Combines.cpp: describeExpression`, `Roots.cpp: start` |
 
 Large constants are no place of their own. They are part of a rule, and words near the code are data.
 

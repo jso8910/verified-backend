@@ -269,6 +269,11 @@ impl RuleSet {
 }
 
 impl Node {
+    /// A left side without a rule around it. Nothing checks whether a rule can have it.
+    pub fn parse(model: &TargetModel, text: &str) -> Result<Self, String> {
+        parse::left_side(model, text)
+    }
+
     pub fn visit(&self, found: &mut impl FnMut(&Node)) {
         found(self);
         if let Self::Operation(_, operands) = self {

@@ -6,10 +6,11 @@
 //!
 //! With the same option, a local symbol `$uses:RULE:COUNT` at the start of a function says in how
 //! many places the compiler used this rule for the function. So each function that is linked
-//! has its own.
+//! has its own. More symbols say which operations the instructions calculate: operations.rs reads
+//! them.
 use std::{
     collections::BTreeMap,
-    sync::{Mutex, PoisonError},
+    sync::{Arc, Mutex, PoisonError},
 };
 
 use object::{
@@ -22,7 +23,8 @@ use super::{
     Failure, Measure,
     compare::List,
     list::{self, LEVELS, Rules, built},
-    mark::{Mark, PREFIX},
+    mark::{Mark, PREFIX, with_root},
+    operations::{Ran, operations},
 };
 use crate::in_parallel;
 
@@ -40,6 +42,8 @@ pub struct Time {
     /// In how many places of the program the compiler used each rule, also where nothing ran. A
     /// rule without such a place is missing.
     pub uses: BTreeMap<String, u64>,
+    /// The functions of which anything with a root ran, by the addresses where they start.
+    pub functions: BTreeMap<u32, Arc<Ran>>,
 }
 
 /// One program of a [`List`]. It has no name, because these numbers must not get into a log
@@ -138,11 +142,18 @@ impl Time {
             let mark = marks.get(address);
             *mark.map_or(&mut unmarked, |name| marked.get_mut(name).unwrap()) += cycles;
         }
+        let functions = operations(file)?.into_iter();
+        let functions = functions.filter_map(|(start, function)| {
+            let ran = function.ran(|address| executed.get(&address).copied().unwrap_or_default());
+            Some((start, Arc::new(ran?)))
+        });
+        let functions = functions.collect();
         Ok(Self {
             cycles: exit.cycles,
             marked,
             unmarked,
             uses: uses(file)?,
+            functions,
         })
     }
 }
@@ -276,9 +287,15 @@ fn parsed(file: &[u8]) -> Result<ElfFile32<'_>, String> {
 
 /// The mark at each address of a linked program.
 pub fn marks(file: &[u8]) -> Result<BTreeMap<u32, Mark>, String> {
+    let marks = placed(file)?.into_iter();
+    Ok(marks.map(|(address, (mark, _))| (address, mark)).collect())
+}
+
+/// The same, each with the number of its root if it has one.
+pub(super) fn placed(file: &[u8]) -> Result<BTreeMap<u32, (Mark, Option<u32>)>, String> {
     let mut marks = BTreeMap::new();
     for (address, name) in in_code(file, PREFIX)? {
-        if let Some(other) = marks.insert(address, name.parse()?) {
+        if let Some((other, _)) = marks.insert(address, with_root(&name)?) {
             return Err(format!(
                 "the marks {other} and {name} are both at {address:#x}"
             ));
@@ -309,7 +326,7 @@ pub fn uses(file: &[u8]) -> Result<BTreeMap<String, u64>, String> {
 
 /// The symbols whose names start with this, each with its address and the rest of its name. They
 /// must be in code.
-fn in_code(file: &[u8], prefix: &str) -> Result<Vec<(u32, String)>, String> {
+pub(super) fn in_code(file: &[u8], prefix: &str) -> Result<Vec<(u32, String)>, String> {
     let elf = parsed(file)?;
     let mut found = vec![];
     for symbol in elf.symbols() {

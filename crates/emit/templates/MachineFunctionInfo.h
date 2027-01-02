@@ -7,6 +7,7 @@
 #include "llvm/CodeGen/Register.h"
 #include <map>
 #include <string>
+#include <vector>
 
 namespace llvm {
 
@@ -28,6 +29,9 @@ struct @ID@MachineFunctionInfo : MachineFunctionInfo {
   /// In how many places each rule was used, by its name. Only Marks.cpp reads and changes
   /// this, and it is empty without the option there.
   std::map<std::string, unsigned> Uses;
+  /// The symbols with the operations just before selection, and with those that each root
+  /// covers. The same holds for these.
+  std::vector<std::string> Operations;
 
   @ID@MachineFunctionInfo(const Function &F, const TargetSubtargetInfo *STI) {}
 

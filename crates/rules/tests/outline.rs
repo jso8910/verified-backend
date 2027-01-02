@@ -90,6 +90,48 @@ fn which_left_sides_fit() {
 }
 
 #[test]
+fn where_the_operations_are() {
+    let all = |ways: &[&[usize]]| ways.iter().map(|way| way.to_vec()).collect();
+    let cases: [(&str, &str, &[&[usize]]); _] = [
+        ("(add _ _)", "(add (shl $a 2) $b)", &[&[]]),
+        ("(add _ (shl _ #_))", "(add (shl $a 2) $b)", &[&[], &[0]]),
+        ("(add _ (shl _ #_))", "(add $b (shl $a 2))", &[&[], &[1]]),
+        // Either one can be the shift of the pattern.
+        (
+            "(add _ (shl _ #_))",
+            "(add (shl $a 2) (shl $b 3))",
+            &[&[], &[0], &[1]],
+        ),
+        (
+            "(add _ (shl _ #_))",
+            "(add (shl $a 2) (shl $b $c))",
+            &[&[], &[0]],
+        ),
+        (
+            "(ltu _ (add _ (mul _ _)))",
+            "(gtu (add (mul $a $b) $c) (add $a $b))",
+            &[&[], &[0], &[0, 0]],
+        ),
+        ("(add _ (shl _ #_))", "(add (shl $a $b) 2)", &[]),
+    ];
+    with_model(|model| {
+        for (pattern, text, ways) in cases {
+            let node = Node::parse(model, text).unwrap();
+            let found = outline(model, pattern).places(&node);
+            assert_eq!(found, all(ways), "{pattern} {text}");
+        }
+        for (text, error) in [
+            ("(add $a", "a `(` has no `)`"),
+            ("(add $a $b)\n(add $a $b)", "one line"),
+            ("", "one line"),
+        ] {
+            let found = Node::parse(model, text).unwrap_err();
+            assert!(found.contains(error), "{text}: {found}");
+        }
+    });
+}
+
+#[test]
 fn refused_texts() {
     let cases = [
         ("(add $a _)", "`$a` is not allowed"),

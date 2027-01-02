@@ -22,6 +22,7 @@ mod compare;
 mod list;
 mod mark;
 mod named;
+mod operations;
 mod shares;
 mod stored;
 mod time;
@@ -34,7 +35,8 @@ pub use list::{
 };
 pub use mark::{Mark, Purpose};
 pub use named::{Named, named};
-pub use shares::{NoShares, Share, Shares, Uses};
+pub use operations::{Function, Operation, Ran, operations};
+pub use shares::{NoShares, Share, Shares, Uses, in_groups, share};
 pub use time::{Finished, Time, Timed, loads_the_same, marks, uses};
 
 /// What most of the time of a group of programs goes to.

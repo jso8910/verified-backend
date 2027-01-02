@@ -1,6 +1,8 @@
 //! What a mark says about an instruction.
 use std::{collections::BTreeSet, fmt, str::FromStr};
 
+use super::operations::number;
+
 /// What the names of marks start with. The simulator does not show symbols with a `$`.
 pub(super) const PREFIX: &str = "$rule:";
 
@@ -41,6 +43,9 @@ impl Purpose {
 /// The mark of an instruction. As text, it is the name of the rule, then each purpose after a
 /// `:`, and each rewrite after a `$`, in any order: `add_imm:copy$mul_by_5`. Names of rules
 /// have neither character, but they can have a `.` (`tokens` in crates/rules/src/parse.rs).
+///
+/// In the file, an `@` and the number of an operation can follow: see [`with_root`]. This is no
+/// part of the mark, so that equal marks of several operations stay equal.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Mark {
     /// The rule that wrote the instruction.
@@ -48,6 +53,16 @@ pub struct Mark {
     pub purposes: BTreeSet<Purpose>,
     /// The rewrites that it came from. One that applied several times is here once.
     pub rewrites: BTreeSet<String>,
+}
+
+/// A mark as it is in the file, and the number of its root if it has one, as in `add_imm@12`.
+/// [`operations`](super::operations) says what a root is.
+pub(super) fn with_root(text: &str) -> Result<(Mark, Option<u32>), String> {
+    let Some((mark, root)) = text.rsplit_once('@') else {
+        return Ok((text.parse()?, None));
+    };
+    let root = number(root).ok_or_else(|| format!("the mark {text:?} has a wrong number"))?;
+    Ok((mark.parse()?, Some(root)))
 }
 
 impl FromStr for Mark {
@@ -61,6 +76,11 @@ impl FromStr for Mark {
             purposes: BTreeSet::new(),
             rewrites: BTreeSet::new(),
         };
+        if text.contains('@') {
+            return Err(format!(
+                "the mark {text:?} has more than a rule, purposes and rewrites"
+            ));
+        }
         let mut has_empty = rule.is_empty();
         while let Some(kind) = rest.chars().next() {
             let (name, others) = rest[1..].split_at(next(&rest[1..]));

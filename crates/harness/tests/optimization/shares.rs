@@ -12,6 +12,8 @@ use super::{
     *,
 };
 
+const PATTERN: &str = "pattern_cycles";
+
 /// What no agent may read. The rules and our texts have none of these words.
 const NAMES: [&str; 6] = ["first", "second", "third", "fourth", "program.c", "group/"];
 
@@ -38,7 +40,18 @@ pub fn ask(run: &Optimization, agent: &str, tool: &str, arguments: Value) -> Res
 fn shares(run: &Optimization) -> Value {
     let answer = ask(run, "a", "time_shares", json!({})).unwrap();
     assert_eq!(ask(run, "o", "time_shares", json!({})).unwrap(), answer);
+    // Both tools use the same measurement.
+    let pattern = pattern(run, "(add _ _)").unwrap();
+    assert_eq!(pattern["measured"], answer["measured"]);
     answer
+}
+
+/// The agent and the orchestrator get the same answer.
+fn pattern(run: &Optimization, pattern: &str) -> Result<Value, String> {
+    let [of_agent, other] =
+        ["a", "o"].map(|agent| ask(run, agent, PATTERN, json!({ "pattern": pattern })));
+    assert_eq!(of_agent, other);
+    of_agent
 }
 
 /// None if nothing is known.
@@ -82,6 +95,8 @@ fn has_no_numbers(run: &Optimization, why: &str) {
     let measured = answer["measured"].as_str().unwrap();
     assert!(measured.starts_with(why), "{answer}");
     assert_eq!(answer, json!({ "measured": measured, "left_out": 0 }));
+    let of_a_pattern = pattern(run, "(add _ _)").unwrap();
+    assert_eq!(of_a_pattern, json!({ "measured": measured }));
     let listed = ask(run, "a", "list_rules", json!({ "others": true })).unwrap();
     for field in ["\"share\"", "\"uses\""] {
         assert!(!listed.to_string().contains(field), "{listed}");
@@ -203,6 +218,108 @@ fn a_rule_has_the_places_where_it_is_used() {
     let note = listed["note"].as_str().unwrap();
     assert!(note.contains("`uses` counts the places"), "{note}");
     assert_eq!(test.failures(), [""; 0]);
+}
+
+/// 10 cycles in each program, and the last one has no group.
+#[test]
+fn a_pattern_has_the_cycles_of_its_places() {
+    let test = test("patterns");
+    let marks: [&[(usize, &str)]; 3] = [
+        &[
+            (0, "$operation:0:one:(add $_ $_)"),
+            (0, "$operation:1:many:(shl $_ 2)"),
+            (0, "$operation:2:one:(add $1 $0)"),
+            (0, "$covers:0:0"),
+            (0, "$covers:1:1"),
+            (0, "$covers:2:2"),
+            (0, "add@0"),
+            (1, "shl@1"),
+            (2, "add@2"),
+            (3, "add@2"),
+            (4, "sub"),
+        ],
+        &[
+            (0, "$operation:0:one:(add $_ $_)"),
+            (0, "$covers:0:0"),
+            (0, "add@0"),
+        ],
+        &[
+            (0, "$operation:0:one:(mul $_ $_)"),
+            (0, "$covers:0:0"),
+            (0, "sub@0"),
+        ],
+    ];
+    for (index, marks) in marks.into_iter().enumerate() {
+        let file = format!("with/add-{index}-O2");
+        test.stand_in.write(&file, program(RUNS, OTHERS, 0));
+        let file = format!("marked/{file}");
+        test.stand_in.write(&file, marked(RUNS, OTHERS, 0, marks));
+    }
+    let run = start(&test);
+    has_no_numbers(&run, UNKNOWN);
+    work_until_nothing_is_left(&run);
+    assert_eq!(test.failures(), [""; 0]);
+
+    let now = "Measured with the rules that are accepted now";
+    let most = "This is the most that a rule for this pattern could save, not what it will save";
+    assert_eq!(
+        pattern(&run, "(add _ _)").unwrap(),
+        json!({
+            "measured": now,
+            "share": "20.0% of the cycles, in 2 of 2 groups",
+            "note": most,
+        })
+    );
+    assert_eq!(
+        pattern(&run, "(add _ (shl _ #_))").unwrap(),
+        json!({
+            "measured": now,
+            "share": "15.0% of the cycles, in 1 of 2 groups",
+            "needed_elsewhere": "5.0% of the cycles, in 1 of 2 groups",
+            "note": most,
+        })
+    );
+    // One is only in the program without a group, and one is nowhere.
+    for text in ["(mul _ _)", "(add (sub (shl (xor _ _) _) _) _)"] {
+        let answer = pattern(&run, text).unwrap();
+        assert_eq!(answer["share"], "0%", "{answer}");
+        let note = answer["note"].as_str().unwrap();
+        assert!(note.contains("replaces the pattern before"), "{note}");
+        assert_eq!(answer.as_object().unwrap().len(), 3, "{answer}");
+    }
+    for (text, error) in [
+        (
+            "(add (sub (shl (xor (mul _ _) _) _) _) _)",
+            "The pattern has 5 operations inside each other, and at most 4 are possible",
+        ),
+        ("(add $a _)", "`$a` is not allowed"),
+        ("(add _ 3)", "`3` is not allowed"),
+        ("(plus _ _)", "unknown operation `plus`"),
+        ("_", "must be an operation"),
+    ] {
+        let found = pattern(&run, text).unwrap_err();
+        assert!(found.contains(error), "{text}: {found}");
+    }
+}
+
+/// Then the compiler or the tool is wrong, so no number can be trusted.
+#[test]
+fn a_wrong_operation_leaves_no_numbers() {
+    let test = test("wrong-operation");
+    let marks = [
+        (0, "$operation:0:one:(plus $_ $_)"),
+        (0, "$covers:0:0"),
+        (0, "add@0"),
+    ];
+    let wrong = marked(RUNS, OTHERS, 0, &marks);
+    test.stand_in.write("marked/program", wrong);
+    let run = start(&test);
+    work_until_nothing_is_left(&run);
+    has_no_numbers(&run, FAILED);
+    let [failure] = &test.failures()[..] else {
+        panic!("one failure");
+    };
+    assert!(failure.contains("unknown operation `plus`"), "{failure}");
 }
 
 /// A rule with the name of an old one, and one that is gone.
@@ -920,6 +1037,10 @@ fn each_kind_of_rule_and_each_role_has_its_answer() {
     let error = ask(&run, "r", "time_shares", json!({})).unwrap_err();
     let (_, offered) = error.split_once("expected one of").unwrap();
     assert!(!offered.contains("time_shares"), "{error}");
+    let arguments = json!({ "pattern": "(add _ _)" });
+    let error = ask(&run, "r", PATTERN, arguments).unwrap_err();
+    let (_, offered) = error.split_once("expected one of").unwrap();
+    assert!(!offered.contains(PATTERN), "{error}");
 }
 
 /// The agent of the final report does not have `time_shares`, so its list must not name it.
@@ -1047,10 +1168,12 @@ fn nobody_hears_of_it_if_it_is_switched_off() {
     let run = start(&test);
     assert!(!run.work().unwrap());
     for agent in ["a", "o"] {
-        let unknown = ask(&run, agent, "time_shares", json!({})).unwrap_err();
         let other = ask(&run, agent, "nonsense", json!({})).unwrap_err();
-        assert_eq!(unknown, other.replace("nonsense", "time_shares"));
-        assert!(!other.contains("time_shares"), "{other}");
+        for tool in ["time_shares", PATTERN] {
+            let unknown = ask(&run, agent, tool, json!({})).unwrap_err();
+            assert_eq!(unknown, other.replace("nonsense", tool));
+            assert!(!other.contains(tool), "{other}");
+        }
         let listed = ask(&run, agent, "list_rules", json!({})).unwrap();
         for word in ["share", "\"uses\"", "`uses`"] {
             assert!(!listed.to_string().contains(word), "{listed}");

@@ -1015,7 +1015,7 @@ Once by hand, on 31 December 2026, with a real compiler for trials on RV32IM: `c
 
 ##### Where the time goes
 
-**State: built, and off unless an optimization starts with `--with-shares`.** Then the optimization harness [shows the share of each rule](#the-shares-of-the-rules). Without the option, nothing is measured in the background, and no LLM hears of these shares. Only [the answer to a slower submission](#the-shares-of-the-rules) still shows which shares changed (Q665). The compiler writes no names of rewrites yet. Which ones it will write, and what a rule-writing LLM will see, is [decided](decisions.md#harnesses-for-the-llm) (Q428 to Q432 and Q582 to Q587).
+**State: built, and off unless an optimization starts with `--with-shares`.** Then the optimization harness [shows the share of each rule](#the-shares-of-the-rules), and [of a pattern](#the-cycles-of-a-pattern). Without the option, nothing is measured in the background, and no LLM hears of these shares. Only [the answer to a slower submission](#the-shares-of-the-rules) still shows which shares changed (Q665). The compiler writes no names of rewrites yet. Which ones it will write, and what a rule-writing LLM will see, is [decided](decisions.md#harnesses-for-the-llm) (Q428 to Q432 and Q582 to Q587).
 
 **What it does.** `Measure::times` in `crates/programs/src/measure/time.rs` runs the programs of a list at `-O2`, the level that decides about speed. For each one, it gives the cycles of each mark, the cycles without a mark, and all cycles. These are raw numbers without shares or means. A mark is a local symbol `$rule:NAME` at an instruction, and counts for this one instruction. If none of its instructions ran, it has 0 cycles.
 
@@ -1035,28 +1035,34 @@ These are separate facts, and an instruction can have several. Which of them bel
 
 **How it works:**
 
-- **The compiler writes marks only with its hidden option `-TRIPLE-test-rule-marks`** (`Marks.cpp` in `crates/emit/templates`). `RuleSelector` marks each instruction when it makes it. LLVM's later steps carry the mark with the instruction, and do not look at it when they compare instructions. Where our own code replaces an instruction, such as a pseudo-instruction or a copy, it takes over the purposes, and the rule is the new one. If LLVM builds a branch again, for example to turn it around, the new one gets its mark when it is replaced by its instructions.
+- **The compiler writes marks only with its hidden option `-TRIPLE-test-rule-marks`** (`Marks.cpp` in `crates/emit/templates`). `RuleSelector` marks each instruction when it makes it. LLVM's later steps carry the mark with the instruction, and do not look at it when they compare instructions. Where our own code replaces an instruction, such as a pseudo-instruction or a copy, it takes over the purposes, and the rule is the new one. If LLVM builds a branch again, for example to turn it around, `insertBranch` gives it the old mark. The rule in it can be wrong then, and is replaced when the branch is replaced by its instructions.
 - **Before printing, each instruction that only rules can write must have a mark.** Otherwise, the compiler stops with an internal error.
 - The caller gives the programs, as for every measurement, and two sets of rules: the normal one, and the same one with marks. The library functions need marks too, otherwise their cycles have none.
 - **Marks must not change a program.** Both linked files are compared: the address, size, access rights and content of everything that is loaded, and the entry point. Only the file with marks runs, and its output is checked as always.
 - **A wrong mark, or a changed program, is an error for the whole list,** because it is a mistake of the compiler. Wrong are two marks at one address, and a mark where no instruction starts. One case is not found: a mark at data between instructions, or inside an instruction that never ran, if the bytes there look like an instruction. It has 0 cycles, and changes no other number.
 - **With the same option, the compiler counts in how many places it uses each rule.** `noteUse` in `Rules.cpp` increments a number for each rule in `MachineFunctionInfo`: for each `select` or `rewrite` rule that it writes, and for each `combine` rule that it applies. At the start of each function is a local symbol for each rule with at least one place, such as `$uses:add_imm:3`. It is in the section of the function, so the linker removes it together with an unused function. `Time::uses` adds up the numbers of a program. A symbol with another form is an error for the whole list, like a wrong mark.
 - **What counts as a place:** the rule was applied in the compiled program, and it does not matter how often this place runs. It also counts if LLVM removes or copies the result later. LLVM can turn a branch around after the count, so that another rule gets its cycles.
+- **With the same option, the compiler says which operations each instruction calculates** (`Roots.cpp` in `crates/emit/templates`). Instruction selection replaces one operation of the program at a time, its *root*. All instructions that take its place belong to it, also if a rewrite made them, and their marks end with its number, such as `$rule:add_imm@12`. `marks` leaves the number out, so the shares do not change.
+  - Just before selection, each operation is recorded as `OperationReader` reads it, such as `$operation:12:one:(add $3 (shl $_ 2))`. `$3` is the result of operation 3, and `$_` any other value, such as an argument, a loaded value or an address of a symbol. `many` instead of `one` means that the result is needed at more than one place. The result of a load is `$_` because the compiler never compares a load inside an expression with a rule.
+  - After each root, `$covers:12:3,12` names the operations that its instructions calculate: the root itself, and each one below it whose register they do not read. If they read it, that operation gets instructions of its own later. So an operation can have several roots.
+  - These symbols are at the start of each function, like the numbers of uses, and each function has numbers of its own. `operations` in `crates/programs/src/measure/operations.rs` reads them, and describes the form. A number that is missing or there twice is an error.
+  - **Without a root** are constants and addresses of symbols that get a register of their own, copies, spills, saved registers, changes of the stack pointer and long jumps.
 - A program that fails, for example because of a limit, does not stop the others.
 - The results stay in memory, and never get into the file with results. They have no names of programs, only the order of the list and the index of the group. Only an error names its program.
 
-**What is trusted.** No proof depends on it. A mark at the wrong instruction gives a wrong number. The tests notice it only if the rule in the mark has no such instruction.
+**What is trusted.** No proof depends on it. A mark at the wrong instruction gives a wrong number. The tests notice it only if the rule in the mark has no such instruction. A wrong root or a wrong list of covered operations is noticed only in the small functions of `operations_of_roots`.
 
 LLVM can merge two equal instructions from different paths, and keeps the mark of only one. Then the cycles of both paths belong to the rule and the purposes of this one, and no test notices it. The sums stay right, and no cycle counts twice.
 
-**How to test.** `cargo test -p programs --test measure time::`, without LLVM. The marks are written into invented files, and the cycles are calculated by hand.
+**How to test.** `cargo test -p programs --test measure`, without LLVM (`time::` and `operations::`). The marks are written into invented files, and the cycles are calculated by hand.
 
-With a generated compiler, `scripts/e2e.sh ISA mc` has four tests:
+With a generated compiler, `scripts/e2e.sh ISA mc` has five tests:
 
 - **`rule_marks`** compiles `tests/c` and the library at `-O2` and `-Os`, with and without marks. Both must be the same program. Only the one with marks has numbers of uses, and only of rules that the compiler has. Each mark must be at an instruction that its rule has, also in delay slots, and all purposes that every ISA needs must occur.
 - **`marks_of_kinds`** compiles one small function each for copies, a `select`, a branch, a branch that LLVM turns around, and a jump that is too far. On `toyshort`, one more has a rule whose name ends like a purpose. Each instruction must have a mark, except jumps, calls, returns and `nop`s. For the long jump, only the compiler checks this, because there can be words between the instructions.
 - **`marks_of_own_accesses`** compiles a function that stores to its own stack variable, spills values and saves registers. Only its own store may have no purpose.
 - **`uses_of_rules`**, only on `toyshort`, compiles four small functions whose places are counted by hand: a `select` rule that is used four times, a rewrite, a `combine` rule whose result disappears in one of two places, and a function that the linker removes.
+- **`operations_of_roots`**, only on `toyshort`, compiles small functions whose operations, roots and instructions are known: a chain of three additions, a result with two uses, an address that two stores calculate, sign extensions, an access to the program's own stack variable, a branch that LLVM turns around, swapped operands, an unsigned comparison, and two functions with the same name in two files. It also counts the instructions at the places of [patterns](#the-cycles-of-a-pattern), so what fits there is compared with the rules that the compiler used.
 
 ##### The shares of the rules
 
@@ -1087,7 +1093,7 @@ With a generated compiler, `scripts/e2e.sh ISA mc` has four tests:
 - It starts only if no submission waits for a thread and none is being measured. As soon as one does, it stops, also while it compiles the library functions. Only what is being compiled or run at that moment still ends, and a program can run until its own time limit. Until then, no build of LLVM starts.
 - **After a stop, it goes on with the programs that are missing** (Q657), as long as the accepted rules and the build of LLVM are the same. The times of the others are kept in memory, also after a failure of the tool. The library functions are compiled again. If other rules are accepted, the measurement stops and starts again from the beginning. It also starts again after every new build of LLVM, for example for a submission (Q662). Such a build [can have more register classes](trust.md#rules-of-a-trial), which could change a program, so the shares would come from two compilers.
 - After a failure, there are no numbers at all, also no old ones, and the answer says so until a later measurement works. If the tool fails, it is tried once more, and otherwise only after the next accepted change.
-- The agent of the final report does not have `time_shares`, only the two fields in `list_rules` (Q617, Q671).
+- The agent of the final report has neither `time_shares` nor `pattern_cycles`, only the two fields in `list_rules` (Q617, Q671).
 - The shares are only in memory, and are measured again when an optimization continues.
 
 **If a submission makes the programs slower,** its result shows the ten rules whose share changed most ([Q646](decisions.md#harnesses-for-the-llm)), in the field `changed_shares`:
@@ -1108,6 +1114,35 @@ With a generated compiler, `scripts/e2e.sh ISA mc` has four tests:
 
 - A measurement took 22 and 27 seconds, of which the library functions with marks took 1. Compiling and linking explain about half of the time, and running the programs less than a tenth. Nobody looked for the rest.
 - The 20 slowest proofs took 50 and 57 seconds together without a measurement beside them, and 56 and 64 with one, three proofs at once. Each had an answer within its 60 seconds. So a measurement keeps its 4 threads (Q657). The longest proof took 22 seconds, so this says nothing about proofs that need nearly the whole limit.
+
+##### The cycles of a pattern
+
+**State: built, and there only with `--with-shares`, like `time_shares`.**
+
+**What it does.** `pattern_cycles` shows agents and the orchestrator which share of the benchmark's cycles at `-O2` is spent now at the places where a pattern such as `(add _ (shl _ #_))` fits, and in how many groups. It needs no rule with this pattern. So it says how much a rule could save at most, before anybody works on it ([decided](decisions.md#harnesses-for-the-llm), Q428 to Q430 and Q585). It does not say what a rule will save.
+
+**How it works:**
+
+- **The compiler [says which operations each instruction calculates](#where-the-time-goes).** `Patterns` in `crates/harness/src/patterns.rs` keeps this from the last measurement of the shares, only for functions that ran. So an answer comes at once and has the same age, and there is none while the shares are unknown or failed.
+- **Where a pattern fits** is decided by `Outline::places`, which uses the same comparison as `Outline::fits` for areas. An expression is put together from the recorded operations, at most as deep as the pattern. A pattern can have at most 4 operations inside each other, because the compiler does not look deeper to compare an expression with rules.
+- **All operations of the pattern at all places** are collected for each function, and then the cycles of all instructions that calculate at least one of them. So each instruction counts once, also if places overlap. If one rule calculates the pattern and more, all its instructions count. If a pattern fits a place in several ways, the operations of all ways count.
+- **`needed_elsewhere`** has the instructions that only calculate operations inside the pattern whose result something else needs too, or what is below such an operation (Q428). A new rule will usually not save them.
+- **An offset of 0** counts only in the address of a load or store: `(load32 (add _ #_))` also fits a load whose address is not an addition. The compiler also lets a constant of 0 stand for a missing addition elsewhere. This is not counted, and `with_offset` is the only place that decides it.
+- **Shares and groups** are calculated as for rules (Q430), with the same functions.
+
+**What is not in the share:** everything [without a root](#where-the-time-goes), such as constants in a register of their own and copies, and jumps, calls and returns. If LLVM merges equal instructions of several places, they count for only one of them.
+
+**0% does not always mean that a pattern is rare:**
+
+- It is compared with the program just before instructions are chosen. LLVM or a `combine` rule can have replaced it before (Q585).
+- LLVM often turns the condition of a branch around, so `(branch (lts _ _) _)` can find nothing where `(branch (ges _ _) _)` does.
+- A load inside another operation never fits, because the compiler never uses one rule for both.
+
+The description of the tool says all this. No answer and no error names a program or a group.
+
+**What is trusted.** Nothing is decided with these numbers, and no proof depends on them. A wrong record of the compiler gives a wrong share, as said [above](#where-the-time-goes).
+
+**How to test.** `cargo test -p harness --lib patterns` compares places and cycles with numbers calculated by hand, and `cargo test -p rules --test outline` the places of a pattern in one expression. `cargo test -p harness --test optimization shares::` uses the stand-in for LLVM and checks answers, errors, old and failed measurements. `operations_of_roots` uses a real compiler.
 
 #### What needs care
 

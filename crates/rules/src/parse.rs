@@ -55,6 +55,14 @@ pub fn lines(text: &str) -> Result<Vec<Line>, String> {
     Ok(lines)
 }
 
+/// A left side without a rule around it.
+pub fn left_side(model: &TargetModel, text: &str) -> Result<Node, String> {
+    match &lines(text)?[..] {
+        [line] => read(model, "left side", line, |parser| parser.node(true)),
+        _ => Err("a left side has one line".into()),
+    }
+}
+
 /// Instructions without a rule around them, written as in a rule.
 pub fn steps(model: &TargetModel, text: &str) -> Result<Vec<Step>, String> {
     let lines = lines(text)?;

@@ -96,11 +96,7 @@ leave the idea and write down what you tried
 
 ### with time
 
-`time_shares` shows which share of the benchmark's cycles each accepted rule takes. `list_rules` also shows in how many places of the compiled programs the compiler uses it.
-
-### with time, missing
-
-- `time shares`: a tool that shows which share of the cycles of the benchmark a pattern takes. For accepted rules, `time_shares` shows it.
+`time_shares` shows which share of the benchmark's cycles each accepted rule takes. `list_rules` also shows in how many places of the compiled programs the compiler uses it. `pattern_cycles` shows which share of the cycles is spent now at places where a pattern fits, also if no rule has this pattern. So it says how much a new rule could save at most, before anybody works on it.
 
 ### without time, orchestrator
 
