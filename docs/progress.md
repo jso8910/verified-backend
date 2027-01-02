@@ -177,7 +177,7 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 
 No question is open. [The one measurement of these runs on the hidden half](decisions.md#test-programs) waits for the designer's own message after the sixth run.
 
-Q402 to Q532, Q534 to Q577 and Q579 to Q650 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q651.
+Q402 to Q532, Q534 to Q577 and Q579 to Q658 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q659.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
@@ -1448,6 +1448,11 @@ In the order in which the designer made them, since this work began:
   - Q644 b, Q645 b, Q647 c and Q648 b: [what follows from the comparison of three models](decisions.md#runs-of-the-optimization-harness). Q645 and Q648 are only plans, and start no run.
 - 1 January 2027, 20:48, passed on by vb-advisor: [Q650 a](decisions.md#harnesses-for-the-llm) (a rule can only be removed if it is unnecessary in both comparisons). The designer's words were "I agree, but can you explain the issue. what is \"both ways\"?", and vb-advisor explains it to them.
 - 1 January 2027, 20:52, passed on by vb-advisor: Q337 changes from a to b: [a last resort is compared with the rules by its cost](decisions.md#choosing-by-the-cost-of-whole-expressions). The designer's words: "why does the compiler prefer something worse to something better? the fallback uses fewer registers and fewer cycles", and then "yes. / and compare how much faster it makes some of the generated compilers".
+- 1 January 2027, 21:27, passed on by vb-advisor ("all Qs sound good" to "Should I tell vb-build to go with the recommendations for Q651 to Q658, and to plan an experiment where the compiler picks the cheapest of these branch patterns, including inverted ones?"):
+  - Q651 a, Q652 a, Q653 a: [a last resort that wins by its cost](decisions.md#choosing-by-the-cost-of-whole-expressions).
+  - Q654 c, Q655 a, Q656 1a and 2a: [removing bad rules before a run](decisions.md#runs-of-the-optimization-harness).
+  - Q657 b, Q658 1a and 2a: ["where the time goes"](decisions.md#harnesses-for-the-llm).
+  - The plan for more patterns of a branch is the designer's own idea. Only the plan is approved.
 
 ## 5. Merged pull requests
 
