@@ -3,7 +3,7 @@
 //! comes out goes into the log, and [`shown`] makes the answer for the author of it.
 use std::{
     collections::BTreeMap,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
     thread,
     time::Duration,
@@ -19,7 +19,7 @@ use rules::RuleSet;
 use crate::{
     accepting::{bytes, cycles},
     compiler::{
-        Compiler, Failed, SharesOf, Side, Trials, Which, limit_of_library, not_linked, step_limit,
+        Compiler, Failed, SharesOf, Side, Trials, limit_of_library, not_linked, step_limit,
         unsupported,
     },
     log::{
@@ -109,13 +109,13 @@ pub enum SharesFailed {
     Rules(String),
 }
 
-/// The last value of its kind, and the rules and the build of LLVM that it belongs to.
-type Last<T> = Mutex<Option<((Which, u64), T)>>;
+/// The last value of its kind, and the [`Side::folder`] that it belongs to.
+type Last<T> = Mutex<Option<(PathBuf, T)>>;
 
-/// The last value, if it belongs to the same rules and the same build of LLVM.
-fn same<T: Clone>(last: &Option<((Which, u64), T)>, side: &Side) -> Option<T> {
-    let (key, value) = last.as_ref()?;
-    (*key == side.key()).then(|| value.clone())
+/// The last value, if it belongs to the same rules, build of LLVM and library functions.
+fn same<T: Clone>(last: &Option<(PathBuf, T)>, side: &Side) -> Option<T> {
+    let (folder, value) = last.as_ref()?;
+    (folder == side.folder()).then(|| value.clone())
 }
 
 /// Measures for one optimization, in this program.
@@ -212,7 +212,7 @@ impl<'m> Measurer<'m> {
         }
         *accepted = None;
         let measured = self.measure(side, false)?;
-        *accepted = Some((side.key(), measured.clone()));
+        *accepted = Some((side.folder().into(), measured.clone()));
         let time = measured.time;
         Ok((measured, time))
     }
@@ -297,8 +297,7 @@ impl<'m> Measurer<'m> {
     /// more register classes, which could change which registers LLVM chooses (see
     /// docs/trust.md), so the times would come from two compilers (Q662).
     fn finished(&self, side: &Side) -> Arc<Finished> {
-        let (which, _) = side.key();
-        if !which.is_accepted() {
+        if !side.is_accepted() {
             // Nobody asks for those of a submission again, and the accepted rules keep theirs.
             return Arc::default();
         }
@@ -306,7 +305,7 @@ impl<'m> Measurer<'m> {
         let mut last = last.unwrap_or_else(PoisonError::into_inner);
         same(&last, side).unwrap_or_else(|| {
             let finished = Arc::default();
-            *last = Some((side.key(), Arc::clone(&finished)));
+            *last = Some((side.folder().into(), Arc::clone(&finished)));
             finished
         })
     }
@@ -364,7 +363,7 @@ fn is_limited(side: &Side) -> bool {
 }
 
 /// A function that does not compile. A program that needs it cannot be linked.
-fn missing_function((name, error): &(String, String)) -> String {
+pub fn missing_function((name, error): &(String, String)) -> String {
     format!("the library function {name} does not compile: {error}")
 }
 

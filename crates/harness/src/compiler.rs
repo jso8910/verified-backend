@@ -268,7 +268,7 @@ pub enum Which {
 }
 
 impl Which {
-    pub fn is_accepted(self) -> bool {
+    fn is_accepted(self) -> bool {
         matches!(self, Self::Accepted(_))
     }
 }
@@ -312,6 +312,8 @@ struct Made {
     failed: Vec<(String, String)>,
     /// See [`Target::warning`].
     warning: Option<String>,
+    /// See [`Trials::forget`].
+    is_forgotten: AtomicBool,
 }
 
 /// What [`measure::Measure::times`] needs.
@@ -338,10 +340,15 @@ impl Side {
         }
     }
 
-    /// With the same one, everything that comes from this program is the same: the rules, the
-    /// compiler and the library functions.
-    pub fn key(&self) -> (Which, u64) {
-        (self.made.which, self.made.build)
+    /// Nothing else ever gets this folder. So with the same one, everything that comes from this
+    /// program is the same: the rules, the compiler and the library functions.
+    pub fn folder(&self) -> &Path {
+        &self.made.folder
+    }
+
+    /// Whether these are the rules of the run, without a change.
+    pub fn is_accepted(&self) -> bool {
+        self.made.which.is_accepted()
     }
 
     pub fn warning(&self) -> Option<&str> {
@@ -375,7 +382,10 @@ impl Work {
     /// Forgets what was made for other rules, unless a measurement uses it. For a change of the
     /// accepted rules, that of these stays, because both are needed.
     fn make_room(&mut self, which: Which) {
-        let is_other_side = |made: &Made| !which.is_accepted() && made.which.is_accepted();
+        let is_other_side = |made: &Made| {
+            let is_known = !made.is_forgotten.load(Ordering::Relaxed);
+            is_known && !which.is_accepted() && made.which.is_accepted()
+        };
         self.made
             .retain(|made| is_other_side(made) || Arc::strong_count(made) > 1);
     }
@@ -552,9 +562,13 @@ impl<'m> Trials<'m> {
     }
 
     /// The next question for these rules makes everything again, unless another build is needed.
-    /// This is for a library function that failed although the rules are not the reason.
+    /// This is for a failure that the rules are not the reason for: a library function that
+    /// failed would stay as it is. Another measurement can go on with what it uses.
     pub(crate) fn forget(&self, which: Which) {
-        self.work().made.retain(|made| made.which != which);
+        let work = self.work();
+        for made in work.made.iter().filter(|made| made.which == which) {
+            made.is_forgotten.store(true, Ordering::Relaxed);
+        }
     }
 
     /// The rules of this side without and with marks, for the shares of the rules. Both have
@@ -715,7 +729,9 @@ impl<'m> Trials<'m> {
         if !self.end_build(work)? {
             return Ok(None);
         }
-        if let Some(made) = work.made.iter().find(|made| made.which == which) {
+        let is_wanted =
+            |made: &&Arc<Made>| made.which == which && !made.is_forgotten.load(Ordering::Relaxed);
+        if let Some(made) = work.made.iter().find(is_wanted) {
             return Ok(Some(Arc::clone(made)));
         }
         // Everything below changes files that a build uses, also one of an earlier start.
@@ -849,6 +865,7 @@ impl<'m> Trials<'m> {
             objects: library.objects,
             failed: library.failed,
             warning,
+            is_forgotten: AtomicBool::new(false),
         })
     }
 
@@ -1554,7 +1571,13 @@ mod tests {
             assert!(sides().is_none());
             assert_eq!(builds(), 1, "a build began although the last one is in use");
         }
-        assert!(side.made.folder.exists());
+        // Another measurement gets a new side, and this one keeps its own files.
+        trials.forget(Which::Accepted(0));
+        let new = wait(|| trials.accepted((&none, 0), &mut vec![]).unwrap());
+        assert_ne!(new.folder(), side.folder());
+        assert_eq!(builds(), 1);
+        drop(new);
+        assert!(side.folder().exists());
         drop(side);
         let sides = wait(sides);
         assert_eq!(builds(), 2);

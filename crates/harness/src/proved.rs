@@ -138,6 +138,14 @@ impl<'m> Marked<'m> {
         matches!(self.stack_pointer, Some((Answer::Unknown(_), _)))
     }
 
+    /// Asks again about the stack pointer, with more time if it is not enough. The rules of a run
+    /// do not get this answer: they ask again when the run continues.
+    pub fn ask_again(&self, limit: Duration) -> Result<Self, NotProved> {
+        mark_longer(limit, |limit| {
+            Self::in_steps(self.model, &self.text, self.steps.clone(), limit)
+        })
+    }
+
     /// What only the log says about the question, if there was one.
     pub fn question(&self) -> Option<StackPointer> {
         let (answer, times) = self.stack_pointer.as_ref()?;
@@ -2004,7 +2012,7 @@ pub(crate) mod tests {
     }
 
     /// A rule whose question about the stack pointer has no answer.
-    fn late<'m>(model: &'m TargetModel<'m>, text: &str) -> Marked<'m> {
+    pub(crate) fn late<'m>(model: &'m TargetModel<'m>, text: &str) -> Marked<'m> {
         let answer = (Answer::Unknown("time".into()), Times::default());
         Marked::with(model, text, None, |_| Ok(Some(answer)))
             .ok()
