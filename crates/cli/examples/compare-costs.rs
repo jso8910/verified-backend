@@ -5,11 +5,11 @@
 //!     compare-costs target CASES TARGETS      writes a target for trials for each ISA of
 //!                                             CASES, which knows the pseudo-instructions of
 //!                                             all its rules
-//!     compare-costs run CASES TARGETS BUILD OUT
+//!     compare-costs run CASES TARGETS BUILD OUT [STEPS]
 //!
 //! TARGETS has a folder for each target, and BUILD is the one of LLVM's build. Each line of
 //! CASES has the ISA, the costs of the instructions, the rules, a function and the expected
-//! answer.
+//! answer. With STEPS, it fails if an expression needs more steps.
 use std::{
     collections::BTreeMap,
     fs,
@@ -40,10 +40,6 @@ const THREADS: usize = 6;
 
 /// So many steps are allowed to compare the searches at a limit.
 const FEW_STEPS: [usize; 3] = [5, 20, 80];
-
-/// So many steps are enough for every expression of the tests. If the search did not remember
-/// answers inside circles, those of `circles.rs` would need more.
-const ENOUGH_STEPS: usize = 20_000;
 
 /// The only rules whose result may be the stack pointer, see [`SPECIAL`].
 const FOR_SP: [&str; 2] = ["copy_select", "copy_sp"];
@@ -388,7 +384,7 @@ fn main() -> Result<()> {
                 emit::write(&built.directory, &built.target.files)?;
             }
         }
-        ["run", cases, targets, llvm, out] => {
+        ["run", cases, targets, llvm, out, ref most @ ..] => {
             let sets = read(cases)?;
             let places = [targets, llvm, out].map(Path::new);
             check_special(places)?;
@@ -434,10 +430,10 @@ fn main() -> Result<()> {
                 wrong.len()
             );
             ensure!(wrong.is_empty(), "the searches differ");
-            ensure!(
-                steps <= ENOUGH_STEPS,
-                "a search needs more than {ENOUGH_STEPS} steps"
-            );
+            for most in most {
+                let is_enough = steps <= most.parse()?;
+                ensure!(is_enough, "a search needs more than {most} steps");
+            }
         }
         _ => bail!("expected `target` or `run`, and files"),
     }

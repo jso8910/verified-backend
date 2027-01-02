@@ -18,7 +18,10 @@ mkdir -p "$1"
 out=$(realpath "$1")
 build=${VB_BUILD:-$(basename "$PWD")}-costs
 asked=${VB_ASKED:-$out/asked}
+enough=()
 if [[ ! ${VB_ASKED-} ]]; then
+    # If the search did not remember answers inside circles, those of `circles.rs` would need more.
+    enough=(20000)
     : >"$asked"
     VB_ASKED=$asked cargo test --quiet --package rules --test cheapest
 fi
@@ -26,4 +29,4 @@ compare() { cargo run --quiet --package cli --example compare-costs "$@"; }
 compare target "$asked" "$out/targets"
 scripts/build-llvm.sh --targets "$out/targets" "$build" llc
 compare run "$asked" "$out/targets" \
-    "${VB_ROOT:-$HOME/Research/compiler/llvm-verified-backend}/build/$build" "$out/libraries"
+    "${VB_ROOT:-$HOME/Research/compiler/llvm-verified-backend}/build/$build" "$out/libraries" "${enough[@]}"
