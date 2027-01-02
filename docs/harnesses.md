@@ -694,7 +694,12 @@ The client, its version and the usage of the account are checked first. Once age
 
 ##### Removing rules of the start
 
-**State: built, and tested only with a stand-in for the compiler.** Nobody knows how long it takes with a real compiler.
+**State: built.** The first real pass ran on RV32IM on 2 January 2027 (0:38 to 1:40), without an LLM, with version `a1d71b8` and the 650 rules of stage 4:
+
+- **It removed 23 rules of 9 operations or groups.** The steps together give 4.7% fewer cycles at `-O2` and 3.9% fewer bytes at `-Os` on the visible half. This is the product of the gains of all steps, not one comparison of the start with the end.
+- **Most of it comes from few rules:** the `select` with `eq`, together with a division, gives 2.6% of the cycles, and the one with `ltu` another 1.0%. The last two removals give 0.03% together.
+- **It took 60 minutes,** with two measurements at once: 465 tries in 10 passes. 435 were measured, and 30 were left out, because other operations need these rules. No program was wrong, and the tool never failed.
+- **These numbers change soon:** in this version, a branch around a copy could not win against a rule yet ([decided](decisions.md#choosing-by-the-cost-of-whole-expressions), Q337 and Q651). It is measured again when that is built.
 
 **What it does.** LLVM can replace some operations by others, and then the programs are sometimes better without our rules for them. So before the first agent begins, the tool measures the rules without those of one such operation at a time ([decided](decisions.md#runs-of-the-optimization-harness), Q644 and Q654 to Q656). It knows no names of rules or operations. `crates/harness/src/optimization/start_rules.rs` does this:
 
