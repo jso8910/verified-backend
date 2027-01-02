@@ -6,9 +6,9 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-The next question is Q668.
+The next question is Q669.
 
-**Q665 must be answered before the six runs of Q645 start.** Nothing waits for it before that. Q667 must be answered before the next run with Sonnet or Opus. Q666 blocks nothing, but no run of the comparison may start after 3 January, 12:00.
+**Q665 must be answered before the six runs of Q645 start.** Nothing waits for it before that. Q668 must be answered before #184 is merged, which these runs need too, probably from about 2:00 on 2 January. Q667 must be answered before the next run with Sonnet or Opus. Q666 blocks nothing, but no run of the comparison may start after 3 January, 12:00.
 
 ## Q665: Two details of the six runs of Q645
 
@@ -46,3 +46,10 @@ With Sonnet and Opus, Claude Code replaces a long conversation by a summary. It 
 a) **(recommended)** The runner estimates these tokens as soon as the summary is there, and replaces the estimate by the exact number when the agent ends. Claude Code's message names the length before and after. The estimate takes the full price for reading, so it is rather too high. Runs then stop a little earlier, and nearly never above the limit. An agent's own limit counts them in time too.
 b) As now, and each order for a run says that it can cost about 2% more.
 c) The reserve for the report gets larger by the same amount. The total then holds more often, but agents still go above their own limits.
+
+## Q668: How does the refusal of an early end name the ideas?
+
+[Q647](decisions.md#runs-of-the-optimization-harness) says that the refusal names the areas that ended at their token limit, and the ideas in their notes. But the tool cannot tell which part of a note is an idea.
+
+a) **(recommended)** It names the notes of each area, and says that a note can have ideas that nobody has tried yet, and how to read it. This is built. Agents give their notes names such as `const-rotate-funnel-3cyc` or `select-zero-arms`, so most names already say what the idea is. But some are only called `running-log` (names from Haiku 1 and 2).
+b) It also shows the beginning of each note. The orchestrator then sees more without a further call, but the text gets longer, and the beginning is not always the idea that is left.
