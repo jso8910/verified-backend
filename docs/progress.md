@@ -1446,7 +1446,8 @@ In the order in which the designer made them, since this work began:
   - Q643 c: [no warning for a `rewrite` if the tool finds no other way](decisions.md#harnesses-for-the-llm)
   - Q646 b: [which rules are used more or less, if a submission makes programs slower](decisions.md#harnesses-for-the-llm)
   - Q644 b, Q645 b, Q647 c and Q648 b: [what follows from the comparison of three models](decisions.md#runs-of-the-optimization-harness). Q645 and Q648 are only plans, and start no run.
-- 1 January 2027, 20:50, passed on by vb-advisor: [Q650 a](decisions.md#harnesses-for-the-llm) (a rule can only be removed if it is unnecessary in both comparisons). The designer's words were "I agree, but can you explain the issue. what is \"both ways\"?", and vb-advisor explains it to them.
+- 1 January 2027, 20:48, passed on by vb-advisor: [Q650 a](decisions.md#harnesses-for-the-llm) (a rule can only be removed if it is unnecessary in both comparisons). The designer's words were "I agree, but can you explain the issue. what is \"both ways\"?", and vb-advisor explains it to them.
+- 1 January 2027, 20:52, passed on by vb-advisor: Q337 changes from a to b: [a last resort is compared with the rules by its cost](decisions.md#choosing-by-the-cost-of-whole-expressions). The designer's words: "why does the compiler prefer something worse to something better? the fallback uses fewer registers and fewer cycles", and then "yes. / and compare how much faster it makes some of the generated compilers".
 
 ## 5. Merged pull requests
 
