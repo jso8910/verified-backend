@@ -153,7 +153,9 @@ impl Measure<'_> {
                 .checked(&file, options, Some(&program.expected))
                 .map_err(named)?;
             let name = program.name.replace([' ', '/', '(', ')'], "_");
-            let base = format!("{folder}/{}@{index}-{name}", rules.tools.triple());
+            let tag = rules.options.iter().find_map(|o| o.strip_prefix("-DVB_TAG="));
+            let tag = tag.unwrap_or(rules.tools.triple());
+            let base = format!("{folder}/{tag}@{index}-{name}");
             let mut counts: Vec<_> = exit.executed.expect("recorded").into_iter().collect();
             counts.sort();
             let counts: String = counts.iter().map(|(a, c)| format!("{a:x} {c}\n")).collect();

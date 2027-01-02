@@ -118,6 +118,7 @@ impl Options {
         // `false`: at the limit of combining steps, it goes on, as the compiler of a user does.
         let trials = Trials::new(model, folder.join("compiler"), compiler, false);
         let mut measured = vec![];
+        let mut extra = vec![];
         for (version, (name, set)) in (0..).zip(&sets) {
             eprintln!("{name}: builds the compiler");
             let side = built_with(&trials, (set, version), &mut vec![]).map_err(Error::msg)?;
@@ -126,6 +127,16 @@ impl Options {
             }
             check_library(name, side.failed())?;
             let results = folder.join("ours.txt");
+            let text = side.rules().options.join("\n");
+            fs::write(folder.join("options.txt"), text)?;
+            fs::write(folder.join("bin.txt"), ours.display().to_string())?;
+            let variant = |tag: &str, options: &[&str]| {
+                let mut rules = with_marks(side.rules());
+                rules.options.push(format!("-DVB_TAG={tag}"));
+                rules.options.extend(options.iter().map(|o| o.to_string()));
+                measure(tag, &common, (model.machine, &abi), rules, &results)
+            };
+            extra.push(variant("ours-sched", &["-mllvm", "-enable-misched=true"]));
             measured.push(measure(
                 name,
                 &common,
@@ -140,8 +151,33 @@ impl Options {
         let results = folder.join("mature.txt");
         let simulated = (&mature.machine, &mature.abi);
         measured.push(measure(MATURE, &common, simulated, rules, &results)?);
-
-        let names: Vec<_> = self.versions.iter().map(|(name, _)| &**name).collect();
+        let mut names: Vec<_> = self.versions.iter().map(|(name, _)| &**name).collect();
+        let sched: Vec<_> = extra.into_iter().collect::<Result<_>>()?;
+        for (index, one) in sched.into_iter().enumerate() {
+            names.insert(1 + index, "ours-sched");
+            measured.insert(1 + index, one);
+        }
+        for (tag, options) in [
+            ("clang-gisel", &["-fglobal-isel"][..]),
+            ("clang-nosched", &["-mllvm", "-enable-misched=false"]),
+            ("clang-gisel-nosched", &["-fglobal-isel", "-mllvm", "-enable-misched=false"]),
+            ("clang-notail", &["-fno-optimize-sibling-calls"]),
+            ("clang-noshrink", &["-mllvm", "-enable-shrink-wrap=false"]),
+        ] {
+            let mut rules = mature.rules(&ours, &files.join(tag)).map_err(Error::msg)?;
+            rules.options.push(format!("-DVB_TAG={tag}"));
+            rules.options.extend(options.iter().map(|o| o.to_string()));
+            let one = match measure(MATURE, &common, simulated, rules, &results) {
+                Ok(one) => one,
+                Err(error) => {
+                    println!("{tag} failed: {error}");
+                    continue;
+                }
+            };
+            names.push(tag);
+            let last = measured.len() - 1;
+            measured.insert(last, one);
+        }
         let table = report(&common.list, &names, &measured, &left_out).map_err(Error::msg)?;
         Ok(format!("{about}\n{table}"))
     }

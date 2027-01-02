@@ -10,6 +10,18 @@ cargo run -q -p cli --bin vb -- compare-compilers rv32im ours=spots/rules 2>&1 |
 code=${PIPESTATUS[0]}
 echo "COMPARE exit $code"
 ls "$VB_SPOTS" | wc -l
+# Our own small examples with both compilers.
+folder=target/compare-compilers/rv32im
+bin=$(cat $folder/bin.txt); mapfile -t options <$folder/options.txt
+triple=$(ls "$VB_SPOTS" | grep -v '^ours\|^clang\|^riscv32' | head -1); triple=${triple%%@*}
+for file in spots/examples/*.c; do
+    name=$(basename "$file" .c); always=(-O2 -fomit-frame-pointer -S "$file")
+    timeout 120 "$bin/clang" --target="$triple" "${options[@]}" -mllvm "-$triple-test-rule-marks" "${always[@]}" -o "$VB_SPOTS/$name.ours.s"
+    timeout 120 "$bin/clang" --target="$triple" "${options[@]}" "${always[@]}" -emit-llvm -o "$VB_SPOTS/$name.ours.ll"
+    other=("$VB_INSTALLED/clang" --target=riscv32-unknown-elf -march=rv32im -mabi=ilp32)
+    timeout 120 "${other[@]}" "${always[@]}" -o "$VB_SPOTS/$name.clang.s"
+    timeout 120 "${other[@]}" "${always[@]}" -fglobal-isel -o "$VB_SPOTS/$name.gisel.s"
+done
 echo "=====BASE64"
 tar -C "$VB_SPOTS" -cJf - . | base64 -w 200
 echo "=====END"

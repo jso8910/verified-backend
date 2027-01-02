@@ -10,7 +10,7 @@ def files():
     d = collections.defaultdict(dict)
     for f in sorted(os.listdir(D)):
         if f.endswith('.elf'):
-            t, n = f[:-4].split('@'); d[n]['clang' if t == OTHER else 'ours'] = os.path.join(D, f[:-4])
+            t, n = f[:-4].split('@'); d[n]['clang' if t == OTHER else t if '-' in t and not t.startswith('rv') else 'ours'] = os.path.join(D, f[:-4])
     return {k: d[k] for k in sorted(d, key=lambda k: int(k.split('-')[0]))}
 def counts(base): return {int(a, 16): int(c) for a, c in (l.split() for l in open(base + '.counts'))}
 def symbols(base):
