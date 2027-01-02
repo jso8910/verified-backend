@@ -1373,8 +1373,13 @@ RuleSelector::Search::recall(const Description &Parts) {
 /// The answer depends on nothing else. leadsBack asks only whether an operation is open, and not
 /// in which order they were opened. The rest of the description has what the selector may do and
 /// which registers are free. SavesRegisters and MostRewrites stay the same as long as answers
-/// are remembered, and random choices are never remembered. That leaves the limits of steps and
-/// depth, and an answer that was found after one of them is not remembered.
+/// are remembered. That leaves the limits of steps and depth: an answer that led back to an open
+/// operation is not remembered after one of them. Any other answer still is, because any way
+/// will do from then on, until restart forgets all answers.
+///
+/// Only the hidden option for random choices is an exception. The answer to a random choice is
+/// not remembered. But if no register is left for an operation inside, its choice can be random
+/// where this one is not, and that depends on RandomDepth, which is not in the description.
 Description RuleSelector::Search::descriptionHere(const Question &Q) {
   SmallVector<unsigned, 16> Numbers;
   for (OpenOperation &Operation : Open)
