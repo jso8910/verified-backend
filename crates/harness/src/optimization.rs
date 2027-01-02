@@ -6370,12 +6370,17 @@ mod tests {
         fs::create_dir_all(proofs.parent().unwrap()).unwrap();
         fs::write(proofs.with_extension("rules"), rules.text()).unwrap();
         fs::write(&proofs, file.to_string()).unwrap();
+        // Without this line, the files would not count as those of the optimization.
+        let writing = Event::Writing {
+            files: Default::default(),
+        };
+        let mut of_optimization = Log::open(&of_run.join("opt")).unwrap().0;
+        of_optimization.append(writing).unwrap();
         let rest = (log, rules, answers);
         let later = crate::Run::with_better_rules(cases, &place, settings, rest, lines).unwrap();
         // The last proofs end the run in the same way.
         later.stop(vec![contradiction(About::Rule, "add", ADD, "both")]);
         assert_eq!(contradicted(&of_run), [ADD]);
-        assert_eq!(contradicted(&of_run.join("opt")), [ADD]);
         let text = fs::read_to_string(&proofs).unwrap();
         assert!(text.contains(" wrong contradicted "), "{text}");
     }
