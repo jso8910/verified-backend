@@ -1073,9 +1073,19 @@ With a generated compiler, `scripts/e2e.sh ISA mc` has three tests:
 - The agent of the final report does not have `time_shares`, only the field in `list_rules`.
 - The shares are only in memory, and are measured again when an optimization continues.
 
+**If a submission makes the programs slower,** its result shows the ten rules whose share changed most ([Q646](decisions.md#harnesses-for-the-llm)), in the field `changed_shares`:
+
+- **Slower** means what [`accept`](#accepting-a-submission) means: the geometric mean of the cycles at `-O2` over all groups is above 1, calculated exactly, and no program failed and no library function is missing or at its limit. A required entry without a rule does not matter.
+- Each line has a rule with its share before and with the submission. The largest change comes first, then the name decides. A rule that only one side has gets 0% on the other. If the submission replaces a rule by another one of the same name, it is one line that says so. Rules whose two shown shares are the same are left out, and without any other rule, there is no table.
+- The tool measures the shares of both sides right after the normal measurement (`Optimization::changed_shares`), and the agent gets everything together (Q658). Programs of the accepted rules that are measured already do not run again. Those of the submission are not kept. If the shares are being measured in the background too, one waits for the other.
+- If this fails, the agent gets the normal result at once, without the table. Only the log says why, and nobody tries it again.
+- Ctrl-C does not stop these measurements, as the normal one, so the result is complete. A second Ctrl-C ends the program at once.
+- The table is in the log with the result, so it is the same after a restart.
+- The answer has no code. The table names no program, but other parts of the same answer do, as always.
+
 **What is trusted.** Nothing is decided with these numbers, and no proof depends on them. What is said [above](#where-the-time-goes) about wrong marks holds here too.
 
-**How to test.** `cargo test -p programs --test measure shares::` compares the calculation with numbers calculated by hand. `cargo test -p harness --test optimization shares::` uses a stand-in for LLVM, whose programs have invented marks. It checks the texts, old and failed measurements, a submission that comes during a measurement, and looks for the names of programs and groups in each answer and error. It also checks that only missing programs run again, that all run again after a new build of LLVM, and that other accepted rules end a measurement.
+**How to test.** `cargo test -p programs --test measure shares::` compares the calculation with numbers calculated by hand. `cargo test -p harness --test optimization shares::` uses a stand-in for LLVM, whose programs have invented marks. It checks the texts, old and failed measurements, a submission that comes during a measurement, and looks for the names of programs and groups in each answer and error. It also checks that only missing programs run again, that all run again after a new build of LLVM, and that other accepted rules end a measurement. For a slower submission, it checks the table and its order, a replaced rule, a restart, a failure of the marked programs, a stop, and a measurement in the background at the same time.
 
 **With a real compiler,** the ignored test `times_of_the_shares` in `crates/cli/src/share_times.rs` measures the accepted rules on RV32IM over the visible half and `tests/c`. It builds LLVM, and runs on the computer whose times count. It calls the parts of a measurement itself, so it does not test the harness around them. It checks that the cycles of the rules and those without a rule are all cycles, and that each name is an accepted rule. On 1 January 2027, with the 650 rules in `rules/rv32im/stage4-rv32im` and other work on the same computer:
 

@@ -293,6 +293,18 @@ not known. It changes the program before instructions are chosen, and the tool c
 
 {{share}} of the cycles are for copies, spills, saved registers, the stack pointer and long jumps. They are already part of the shares of rules, so do not add them
 
+### changed shares
+
+The submission makes the programs slower. These are the rules whose share of the benchmark's cycles at -O2 changed most. Each share is a part of all cycles with the same set of rules, so it also changes if other rules take more or fewer cycles. Rules of the kinds `rewrite` and `combine` write no instruction, so this list does not show what they do
+
+### changed share
+
+{{rule}}: {{accepted}} with the accepted rules, {{submission}} with the submission
+
+### changed share, replaced
+
+{{rule}}: {{accepted}} with the accepted rules, {{submission}} with the submission, which replaces this rule
+
 ### more shares
 
 Call this again with `{{name}}` as `after` for the next rules

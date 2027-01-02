@@ -268,7 +268,7 @@ pub enum Which {
 }
 
 impl Which {
-    fn is_accepted(self) -> bool {
+    pub fn is_accepted(self) -> bool {
         matches!(self, Self::Accepted(_))
     }
 }
@@ -561,7 +561,8 @@ impl<'m> Trials<'m> {
     /// folders of their own, because a measurement can use the same side at the same time.
     /// Compiles the library functions without a lock. But while `side` exists, no build of LLVM
     /// starts, so this returns None as soon as `is_stopped`, after the functions that are being
-    /// compiled then. Only one call at a time may use the same side.
+    /// compiled then. Only one call at a time may use the same side, see
+    /// [`crate::measuring::Measurer::shares`].
     pub fn for_shares(
         &self,
         side: &Side,

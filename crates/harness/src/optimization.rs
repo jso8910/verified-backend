@@ -36,7 +36,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
-    accepting::{Case, No, decide, is_unnoticed, slower},
+    accepting::{Case, No, decide, is_slower, is_unnoticed, slower},
     answers::Answers,
     areas::{self, Area, Areas, Decision, Edit, Heard, Owner, Part, Refused},
     calculations::Calculations,
@@ -3992,10 +3992,22 @@ impl<'m> Optimization<'m> {
             Err(failed) => return Ok(Tried::Failed(failed, vec![])),
         };
         self.reach(Step::Prepared);
-        let compared = match measurer.compare(&sides, version, prepare) {
+        let mut compared = match measurer.compare(&sides, version, prepare) {
             Ok(compared) => compared,
             Err(none) => return Ok(Tried::Failed(Failed::Tool(none.why), none.failures)),
         };
+        // Only an agent reads them.
+        let wants_shares = call.is_some() && self.harness.options().shows_shares;
+        if wants_shares && is_slower(&compared) {
+            let [old, new] = &sides;
+            match self.changed_shares((trials, measurer), [(rules, old), (changed.0, new)]) {
+                Ok(changes) => compared.changed_shares = changes,
+                Err(why) => {
+                    let why = format!("the changed shares of the rules are not known: {why}");
+                    self.compiler_failed(call, why, None)?;
+                }
+            }
+        }
         drop(sides);
         self.reach(Step::Measured);
         Ok(Tried::Compared(Box::new(compared)))
@@ -6778,6 +6790,7 @@ mod tests {
             has_unneeded_classes: false,
             broken_functions: vec![],
             limited_functions: vec![],
+            changed_shares: vec![],
             notes: vec![],
             ran: 1,
             stored: 0,
