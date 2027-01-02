@@ -545,13 +545,15 @@ pub fn check_operations(isa: &str, model: &TargetModel, tools: &Tools) {
         found.collect::<Vec<_>>()
     };
     let strings = |texts: &[&str]| -> Vec<String> { texts.iter().map(|s| s.to_string()).collect() };
+    let [(near, near_ir), (turned, turned_ir)] = branches();
+    let mut wrong = vec![];
     for (name, ir, expected) in [
         (
             "chain",
-            "define i32 @f(i32 %a, i32 %b, i32 %c, i32 %d) {
+            "define i32 @f(i32 %a, i32 %b, i32 %c) {
                %x = add i32 %a, %b
                %y = add i32 %x, %c
-               %z = add i32 %y, %d
+               %z = add i32 %y, %b
                ret i32 %z
              }",
             &[
@@ -630,6 +632,61 @@ pub fn check_operations(isa: &str, model: &TargetModel, tools: &Tools) {
                 &["store32_sp_offset"],
             )],
         ),
+        // LLVM inverts the first of the two before the selection.
+        (
+            near,
+            &near_ir,
+            &[
+                (
+                    &["(ges $_ $_)", "(branch (ges $_ $_) @_)"],
+                    &["branch_ges", "branch_ges"],
+                ),
+                (&["(store32 $_ $_)"], &["store32"]),
+                (&["(store32 $_ $_)"], &["store32"]),
+            ],
+        ),
+        (
+            turned,
+            &turned_ir,
+            &[
+                (
+                    &["(lts $_ $_)", "(branch (lts $_ $_) @_)"],
+                    &["branch_lts", "branch_lts"],
+                ),
+                (&["(store32 $_ $_)"], &["store32"]),
+                (&["(store32 $_ $_)"], &["store32"]),
+            ],
+        ),
+        // The selector adds a branch, which LLVM turns around after the selection.
+        (
+            "comparison",
+            "define i32 @f(i32 %a, i32 %b) {
+               %c = icmp slt i32 %a, %b
+               %r = zext i1 %c to i32
+               ret i32 %r
+             }",
+            &[(
+                &["(lts $_ $_)"],
+                &[
+                    "branch_ges",
+                    "branch_ges",
+                    "constant_small",
+                    "constant_small",
+                ],
+            )],
+        ),
+        (
+            "select",
+            "define i32 @f(i32 %a, i32 %b, i32 %x) {
+               %c = icmp slt i32 %a, %b
+               %z = select i1 %c, i32 %x, i32 %b
+               ret i32 %z
+             }",
+            &[(
+                &["(lts $_ $_)", "(select (lts $_ $_) $_ $_)"],
+                &["branch_lts", "branch_lts"],
+            )],
+        ),
     ] {
         let found = functions(&format!("operations-{name}"), &[ir], &[]);
         let [(found, _)] = &found[..] else {
@@ -639,35 +696,11 @@ pub fn check_operations(isa: &str, model: &TargetModel, tools: &Tools) {
         let expected: Vec<(Vec<String>, Vec<String>)> = expected
             .map(|(covered, rules)| (strings(covered), strings(rules)))
             .collect();
-        assert_eq!(found, &expected, "{name}");
+        if found != &expected {
+            wrong.push(format!("{name}:\n  {found:?}\ninstead of\n  {expected:?}"));
+        }
     }
-
-    for (name, ir) in branches() {
-        let found = functions(&format!("operations-{name}"), &[&ir], &[]);
-        println!("{name}: {found:?}");
-    }
-
-    for (name, ir) in [
-        (
-            "mask",
-            "define i32 @f(i32 %a, i32 %b) {
-               %c = icmp slt i32 %a, %b
-               %r = zext i1 %c to i32
-               ret i32 %r
-             }",
-        ),
-        (
-            "select",
-            "define i32 @f(i32 %a, i32 %b, i32 %x, i32 %y) {
-               %c = icmp slt i32 %a, %b
-               %z = select i1 %c, i32 %x, i32 %y
-               ret i32 %z
-             }",
-        ),
-    ] {
-        let found = functions(&format!("operations-{name}"), &[ir], &[]);
-        println!("{name}: {found:?}");
-    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 
     // Two functions with the same name, and the same numbers of their operations.
     let files = [("f", "g", "add"), ("g", "same", "xor")].map(|(name, other, operation)| {
