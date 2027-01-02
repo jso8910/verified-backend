@@ -3992,8 +3992,9 @@ impl<'m> Optimization<'m> {
         self.reach(Step::Prepared);
         let compared = measurer.compare(&sides, version, prepare);
         let stopped = stopped(&sides);
-        if compared.is_err() || stopped.is_some() {
-            // What the next try uses must not come from this one.
+        if stopped.is_some() {
+            // Otherwise, the function would still be missing in the next try. After any other
+            // failure, both sides are complete.
             sides.iter().for_each(Side::forget);
         }
         drop(sides);
