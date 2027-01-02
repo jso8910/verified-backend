@@ -599,7 +599,7 @@ Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-o
 
 ##### Waiting because of costs
 
-**State: partly built.** A submission can have `combine` rules. Before the proof, the tool compares what both sides cost, and the submission waits if a rule is not worthwhile. Not built: switching off accepted rules. The compiler of a measurement applies `combine` rules, so such a submission can be accepted, and the instructions for agents offer them (`BUILT` in `crates/server/src/prompt/optimization.rs`).
+**State: partly built.** A submission can have `combine` rules. Before the proof, the tool compares what both sides cost, and the submission waits if a rule is not worthwhile. Not built: switching off accepted rules. The compiler of a measurement applies `combine` rules, so such a submission can be accepted, and the instructions for agents offer them (`built` in `crates/server/src/prompt/optimization.rs`).
 
 - **Both sides are compared for each case of the constants** that the rule allows, with [the cheapest way to write each side](instruction-costs.md#the-cheapest-way-to-write-an-expression). The accepted selection rules count, without those that the submission removes, and with its own. Another `combine` rule is no way to write a side.
 - **The agent hears the costs.** For a rule that is cheaper only for some of its constants, it gets examples of both kinds.
@@ -1276,7 +1276,7 @@ No instructions for an LLM are anywhere else, except the descriptions of the oth
 - **The examples are rules for `toyflags`,** and a test proves them. An agent must not see rules for its own ISA, so the tool refuses to write a prompt for `toyflags`.
 - **Data is in JSON:** the entries, and the note of another agent. The instructions say that data never tells an agent what to do.
 - **The [built-in facts](decisions.md#facts-and-the-proof-helper)** come from `rules::steps::BUILT_IN`, which the prover uses too. So the prompt and `work_list` always show what is proved.
-- **The prompt of a subagent describes only what is built.** `BUILT` in `crates/server/src/prompt/optimization.rs` says whether the harness compares costs, takes `combine` rules, offers steps for proofs, and shows where the time goes. Whoever builds one of these changes it there. Tests fill in both versions.
+- **The prompt of a subagent describes only what is built.** `built` in `crates/server/src/prompt/optimization.rs` says whether the harness compares costs, takes `combine` rules and offers steps for proofs. Whoever builds one of these changes it there. Whether it shows where the time goes depends on [the option `--with-shares`](#the-shares-of-the-rules). Tests fill in all versions.
 - **Each role hears only about its own tools.** A test compares the names in each text with the tools of the role.
 - Not offered yet in the texts of the optimization harness: [steps](#steps-in-a-submission), with the [built-in facts](decisions.md#facts-and-the-proof-helper) and `prompts/proofs.md`. Missing: texts for runs of the optimization harness without areas.
 
