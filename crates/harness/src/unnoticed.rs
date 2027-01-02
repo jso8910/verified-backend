@@ -280,7 +280,8 @@ mod tests {
         let set = set_of(&marked);
         let compiler = Compiler::new(riscv(), &set).unwrap();
         let sp = riscv().abi.registers.stack_pointer;
-        for (is_used, has_way) in [([false, true], true), ([true, false], false)] {
+        for (name, has_way) in [("move_sp", true), ("far", false)] {
+            let is_used: Vec<_> = compiler.rules().map(|rule| rule.name == name).collect();
             let operands = [
                 Tree::Value(Register::Physical(sp)),
                 Tree::Constant(Number::Literal(-4000)),
@@ -288,7 +289,7 @@ mod tests {
             let sum = Tree::operation(Operation::Binary(Binary::Add), operands);
             let free = Free::Only(vec![], Stage::BeforeExpansion);
             let found = compiler.select(&is_used, sum, 0, None, Some(sp), &free);
-            assert_eq!(found.unwrap().failed.is_empty(), has_way, "{is_used:?}");
+            assert_eq!(found.unwrap().failed.is_empty(), has_way, "{name}");
         }
 
         let removed = asked_on(riscv(), &[far, own], &["move_sp"], &[]);
