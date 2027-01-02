@@ -636,6 +636,51 @@ mod tests {
         compared.remove(0)
     }
 
+    /// For a trial: what each comparison of each `select` rule says.
+    #[test]
+    fn trial_pairs() {
+        let Ok(files) = std::env::var("VB_TRIAL_RULES") else {
+            return;
+        };
+        for file in files.split_whitespace() {
+            let isa = std::path::Path::new(file).file_stem().unwrap();
+            let model = model(isa.to_str().unwrap());
+            let path = format!("{}/../../{file}", env!("CARGO_MANIFEST_DIR"));
+            let rules = RuleSet::parse(model, &std::fs::read_to_string(path).unwrap()).unwrap();
+            let (selecting, _) = rules.split_combines();
+            let asked = selecting.rules.iter().filter(|rule| !is_rewrite(rule));
+            let asked = asked.map(|rule| (&selecting, rule));
+            let all = compare_all(&KnownCases::new(model), asked, |rule, comparisons| {
+                let one = |known: Known| match known {
+                    Err(_) => "unknown".to_owned(),
+                    Ok(sides) => {
+                        let is_gain = |side: &Sides| {
+                            side.before.is_none_or(|before| side.after < Some(before))
+                        };
+                        let what = match sides.iter().any(is_gain) {
+                            true => "needed",
+                            false => "useless",
+                        };
+                        let cycles = |cost: Option<Cost>| cost.map_or(-1, |c| i64::from(c.cycles));
+                        let first = sides.iter().find(|side| is_gain(side)).or(sides.first());
+                        let first = first.map(|s| (cycles(s.before), cycles(s.after)));
+                        let (before, after) = first.unwrap_or((-2, -2));
+                        format!("{what}:{before}:{after}")
+                    }
+                };
+                let texts: Vec<_> = comparisons.into_iter().map(one).collect();
+                let root = match &rule.pattern {
+                    rules::Node::Operation(operation, _) => operation.name(),
+                    _ => "?",
+                };
+                format!("{root} {} {}", rule.name, texts.join(" "))
+            });
+            for text in all.unwrap() {
+                println!("PAIR {file} {text}");
+            }
+        }
+    }
+
     /// For a trial: the state of each rule in the files that the variable names.
     #[test]
     fn trial_states() {
