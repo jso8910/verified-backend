@@ -37,6 +37,20 @@ A [profile](docs/decisions.md#test-programs) will choose the kind of work, and [
 
 So an efficient backend may need less work than it seems, except for the last 5 to 10% of performance. That is an interpretation, not a result: this is one ISA with about 30 mostly small programs, and the ten rules were chosen with the same programs. Clang's usual way for RISC-V, which doesn't use GlobalISel, needs 30% more cycles without its combines. [All numbers and limits](docs/llvm-combine-rules.md).
 
+## Which LLM writes the best rules
+
+**Sonnet 5.6 was about as good as Opus 5.6, for about a quarter of the price.** Three models improved the same 650 proved rules for RV32IM, in two runs each. Every new rule was proved before it was used, and GCC's torture tests found no wrong program.
+
+| Mean of two runs | Cycles at `-O2` | Bytes at `-Os` | Cycles, hidden programs | Bytes, hidden programs | Cost of one run |
+|---|---|---|---|---|---|
+| Haiku 5.5 | -1.9% | -1.7% | -0.9% | -1.0% | $0.31 |
+| Sonnet 5.6 | -5.8% | -4.7% | -3.3% | -4.6% | $13.44 |
+| Opus 5.6 | -5.4% | -5.3% | -3.0% | -4.5% | $47.79 |
+
+- The LLMs got measurements of one half of the benchmark. The hidden programs are the other half, which was measured once, after all runs. The rules help there too, but save fewer cycles.
+- Much of the gain of Sonnet and Opus comes from removing three bad rules, not from writing new ones.
+- **The limits:** two runs are few, and those of Opus differ by 3.5 percentage points. It is one ISA, and the benchmark has mostly small programs with short loops. [All numbers](docs/harnesses.md#three-models-compared-on-rv32im).
+
 ## An ISA that the tool has not seen
 
 A tool that only works for the ISAs that it was built with has not reached the goal. So MicroBlaze is kept back as a test.

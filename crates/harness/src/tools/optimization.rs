@@ -570,7 +570,19 @@ pub struct MeasuredChange {
     pub changed_files_at_o2: ChangedCount,
     #[serde(rename = "changed_files_at_Os")]
     pub changed_files_at_os: ChangedCount,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub changed_shares: Option<ChangedShares>,
     pub notes: Vec<&'static str>,
+}
+
+/// The rules whose share of the cycles changed most, if the programs get slower. No code, and
+/// no name of a program.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ChangedShares {
+    pub note: &'static str,
+    /// The note says so if there is none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<String>,
 }
 
 /// New divided by old, or `null` if a program failed. The first two numbers count most.

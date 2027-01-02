@@ -509,7 +509,7 @@ fn a_submission_that_waits_goes_on_after_its_round() {
     drop(run);
     let run = test.resume();
     run.lead_with(ROUNDS);
-    run.process_stopped("d").unwrap();
+    run.process_stopped("d", false).unwrap();
     work(&run);
     let handed = |news: Vec<String>| {
         let is_it = |text: &&String| text.contains("submission 2 is an idea that is left");

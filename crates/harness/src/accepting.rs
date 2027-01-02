@@ -3,7 +3,7 @@
 //! rounded, and never decide.
 use std::{cmp::Ordering, ops::Rem};
 
-use crate::log::{BrokenFunction, ComparedProgram, ProgramProblem, ProgramResult};
+use crate::log::{BrokenFunction, ComparedProgram, ComparedRules, ProgramProblem, ProgramResult};
 
 /// The index of `-O2` in [`ComparedProgram::levels`]. The cycles count there.
 const SPEED: usize = 0;
@@ -104,6 +104,21 @@ pub fn decide(case: &Case) -> Result<(), No> {
         };
     }
     Ok(())
+}
+
+/// Whether the cycles at `-O2` are the reason to refuse this (Q646). A required entry without a
+/// rule does not matter here.
+pub fn is_slower(compared: &ComparedRules) -> bool {
+    let case = Case {
+        programs: &compared.programs,
+        has_new: true,
+        missing: &[],
+        lost_functions: &compared.broken_functions,
+        limited_functions: &compared.limited_functions,
+        seen: None,
+        is_right_by_costs: false,
+    };
+    decide(&case) == Err(No::Slower)
 }
 
 /// How much better both means get, if they do. This is for the rules that the tool removes by

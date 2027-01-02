@@ -123,14 +123,14 @@ MachineBasicBlock *expandSelect(NestedSelect Select,
   return End;
 }
 
-/// So many inside each other are an error, and no endless loop.
+/// So many inside each other are an error, and no endless loop (Q669 in docs/decisions.md).
 ///
 /// Each one costs less than the one that needs it, by at least a branch and a copy: the cost of
 /// the outer one contains its own branch and copy, and the cheapest way to calculate what it
 /// compares. The search for the inner one is a new one, and finds a way that costs no more than
 /// this part. So they end by themselves. So many levels need rules whose cheapest way for one
 /// branch costs at least as much as so many branches and copies. We know of no such rules, but
-/// nothing forbids them (Q669). The number of all P_SELECTs says less: a rewrite can need two
+/// nothing forbids them. The number of all P_SELECTs says less: a rewrite can need two
 /// others, each of those two more, and so on.
 ///
 /// An endless loop reaches this, because the newest one is always expanded first.

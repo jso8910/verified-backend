@@ -26,9 +26,9 @@ use rules::{
 use super::{ChangedBy, Happened, MEASURE_AGAIN, Optimization, Tried};
 use crate::{
     accepting::{Case, Gain, No, decide},
-    compiler::{Failed, Which, about_the_rules},
+    compiler::{Failed, Which},
     log::{Measurement, Optimizes, Reason, TriedWithout, WithoutRules},
-    measuring::{deciding, missing_function},
+    measuring::deciding,
     proved::{Marked, Rules, preview, set_of},
     review::{missing, pairs, review, selection, waiting},
     shared::fitting_beside,
@@ -321,15 +321,6 @@ pub fn why_rules_stay(tried: &TriedWithout) -> Option<String> {
     Some(why)
 }
 
-/// The first library function that failed although the rules are not the reason, for example
-/// because there was not enough memory. For a program, [`crate::measuring::Measurer`] finds
-/// this itself.
-fn stopped_function(failed: impl IntoIterator<Item = (String, String)>) -> Option<String> {
-    let mut failed = failed.into_iter();
-    let stopped = failed.find(|(_, why)| about_the_rules(why).is_none())?;
-    Some(missing_function(&stopped))
-}
-
 /// Asks once more if the solver had no answer or the tool failed.
 fn twice<T>(ask: impl Fn() -> Result<T, (Reason, String)>) -> Result<T, (Reason, String)> {
     ask().or_else(|(reason, why)| match reason {
@@ -552,20 +543,7 @@ impl<'m> Optimization<'m> {
                     thread::sleep(MEASURE_AGAIN);
                     continue;
                 }
-                Tried::Compared(compared, failed) => {
-                    let new = compared.broken_functions.iter();
-                    let new = new.map(|function| (function.name.clone(), function.why.clone()));
-                    // Otherwise, nobody would notice that the same function is lost without the
-                    // rules.
-                    let of_accepted = || {
-                        let why = stopped_function(failed)?;
-                        Some(format!("with the accepted rules, {why}"))
-                    };
-                    match stopped_function(new).or_else(of_accepted) {
-                        Some(why) if compared.wrong_results().is_empty() => (why, vec![]),
-                        _ => return Ok(Measurement::Compared(compared)),
-                    }
-                }
+                Tried::Compared(compared) => return Ok(Measurement::Compared(compared)),
                 Tried::Failed(failed, failures) => (Failed::why(failed), failures),
             };
             let name = operation.name();
@@ -573,12 +551,6 @@ impl<'m> Optimization<'m> {
             let result = Measurement::ToolFailed { failures };
             if !result.wrong_results().is_empty() {
                 return Ok(result);
-            }
-            // What the next try uses must not come from this one.
-            for side in [which, Which::Accepted(round.version)] {
-                if let Some(trials) = &self.trials {
-                    trials.forget(side);
-                }
             }
             if has_failed {
                 return Err(not_tried(operation.name(), &why).into());

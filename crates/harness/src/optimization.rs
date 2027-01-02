@@ -36,11 +36,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
-    accepting::{Case, No, decide, is_unnoticed, slower},
+    accepting::{Case, No, decide, is_slower, is_unnoticed, slower},
     answers::Answers,
     areas::{self, Area, Areas, Decision, Edit, Heard, Owner, Part, Refused},
     calculations::Calculations,
-    compiler::{self, Failed, Trials, WAIT, Which},
+    compiler::{self, Failed, Side, Trials, WAIT, Which},
     costs::{NOT_YET, UNKNOWN},
     in_steps::{
         AllSteps, HIDDEN_STEPS, blocks, fact_list, hide_steps, proved_facts, with_settings,
@@ -51,7 +51,7 @@ use crate::{
         ProgramFailure, ProgramProblem, Progress, Questions, Reason, RoundEndedBy, SearchedAgain,
         StartRule, Version,
     },
-    measuring::{self, Measurer, Measuring},
+    measuring::{self, Measurer, Measuring, stopped},
     origins::{LogOf, ReadLog, Source, full_name, source_of, start_origins},
     proved::{
         Logged, Marked, NotAgain, NotChanged, NotProved, ProvedRule, Rules, View, preview, prove,
@@ -80,7 +80,7 @@ use crate::{
     },
 };
 
-pub use leading::{Job, Leading, Wanted, Worker};
+pub use leading::{Job, LIMIT_USED, Leading, Wanted, Worker};
 use search_again::search_again;
 pub use start_rules::why_rules_stay;
 
@@ -124,8 +124,9 @@ pub struct Options {
     /// [`Optimization::try_start_rules`] before its agents. To continue, it is not needed.
     pub keeps_start_rules: bool,
     /// Whether agents and the orchestrator see which share of the cycles each rule takes. If
-    /// not, nobody hears of it, and it is not measured. It can change when an optimization
-    /// continues.
+    /// not, nobody hears of it, and nothing is measured in the background. Only the answer to a
+    /// slower submission still shows which shares changed. To continue, it is not needed,
+    /// because the first line of the log says it, see [`Optimization::shows_shares`].
     pub shows_shares: bool,
 }
 
@@ -1507,6 +1508,7 @@ fn start_from<'m>(
         tries_start_rules: options.measuring.is_some()
             && from.is_none()
             && !options.keeps_start_rules,
+        shows_shares: options.shows_shares,
         questions: Questions::default(),
     };
     let is_replaced = replacement.is_some();
@@ -1639,6 +1641,11 @@ fn may_continue<'e>(
     if options.keeps_start_rules && start.tries_start_rules {
         return Err(format!(
             "{name} started without --keep-start-rules, and this cannot change"
+        ));
+    }
+    if options.shows_shares && !start.shows_shares {
+        return Err(format!(
+            "{name} started without --with-shares, and this cannot change"
         ));
     }
     let programs = options.measuring.as_ref().map(Measuring::names);
@@ -1909,12 +1916,16 @@ impl<'m> Optimization<'m> {
         (run, name): (&str, &str),
         finished: &Path,
         settings: Settings,
-        options: Options,
+        mut options: Options,
     ) -> Result<Self, String> {
+        let mut shows_shares = false;
         let may_continue = |lines: &[Line]| {
-            may_continue(lines, &model.machine.name, (run, name), &options).map(|_| ())
+            let start = may_continue(lines, &model.machine.name, (run, name), &options)?;
+            shows_shares = start.shows_shares;
+            Ok(())
         };
         let opened = Self::open_if(model, runs, (run, name), finished, settings, may_continue)?;
+        options.shows_shares = shows_shares;
         opened.let_go_on(options)
     }
 
@@ -1993,15 +2004,23 @@ impl<'m> Optimization<'m> {
         let unsure: Vec<_> = {
             let state = self.state()?;
             let agents = state.own.agents.iter();
-            let unsure = agents.filter(|(_, agent)| !agent.answered.is_empty());
+            let unsure = agents.filter(|(name, agent)| {
+                !agent.answered.is_empty() || state.own.lead.is_refusal_unheard(name)
+            });
             unsure.map(|(name, _)| name.clone()).collect()
         };
         unsure
             .iter()
-            .try_for_each(|agent| self.process_stopped(agent))?;
+            .try_for_each(|agent| self.process_stopped(agent, false))?;
         // It may have read a question without an answer to it.
         self.state()?.own.ask_again();
         Ok(self)
+    }
+
+    /// What the first line of its log says about [`Options::shows_shares`]. Whoever writes the
+    /// instructions or lists the tools must ask this, so that they fit what the tools do.
+    pub fn shows_shares(&self) -> bool {
+        self.harness.options().shows_shares
     }
 
     /// What calculates for its checks, so that they have a limit. The same one for the whole
@@ -2118,11 +2137,12 @@ impl<'m> Optimization<'m> {
 
     /// The process of this agent has stopped, and perhaps another one continues. That one gets
     /// all news again whose arrival is not sure, and no call of the old one takes them.
-    pub fn process_stopped(&self, agent: &str) -> Result<(), String> {
+    /// `by_itself`: the agent had nothing more to do, and nobody stopped it.
+    pub fn process_stopped(&self, agent: &str, by_itself: bool) -> Result<(), String> {
         let mut state = self.state()?;
         if state.own.agents.contains_key(agent) {
             let agent = agent.into();
-            self.log(&mut state, Happened::ProcessStopped { agent })?;
+            self.log(&mut state, Happened::ProcessStopped { agent, by_itself })?;
             state.bell.ring();
         }
         Ok(())
@@ -2350,9 +2370,7 @@ impl<'m> Optimization<'m> {
             (true, Call::ListAllRules(ListAllRulesArguments { pattern, after })) => {
                 self.list_rules(None, pattern.as_deref(), after.as_deref(), is_reporter)?
             }
-            (_, Call::TimeShares(arguments))
-                if !is_reporter && self.harness.options().shows_shares =>
-            {
+            (_, Call::TimeShares(arguments)) if !is_reporter && self.shows_shares() => {
                 self.time_shares(&arguments)?
             }
             (true, Call::ReadAllNotes(arguments)) => self.read_all_notes(&arguments)?,
@@ -2368,7 +2386,9 @@ impl<'m> Optimization<'m> {
             }
             (true, Call::Decide(arguments)) if !is_reporter => self.answer_question(&arguments)?,
             (true, Call::EndRound(_)) if !is_reporter => self.leave_round(agent)?,
-            (true, Call::EndRun(arguments)) if !is_reporter => self.end_run(agent, arguments)?,
+            (true, Call::EndRun(arguments)) if !is_reporter => {
+                self.end_run(number, agent, arguments)?
+            }
             (false, Call::Submissions(arguments)) => self.show(number, agent, &arguments)?,
             (false, Call::ListAreas(arguments)) => self.list_areas(agent, &arguments)?,
             (false, Call::ListRules(arguments)) => {
@@ -2628,7 +2648,7 @@ impl<'m> Optimization<'m> {
         let sides = self.costs_of_combining()?;
         let state = self.state()?;
         let shares = self.harness.shares.look();
-        let shows_shares = self.harness.options().shows_shares;
+        let shows_shares = self.shows_shares();
         let own = &state.own;
         // A new version of a rule takes the place of the old one, so that the numbers do not
         // follow the order, but the name of a rule stays a good place to go on.
@@ -3959,7 +3979,7 @@ impl<'m> Optimization<'m> {
         match self.measure_change((&rules, version), (&after, which), Some(call))? {
             Tried::Later => self.measure_later(),
             Tried::Failed(failed, failures) => self.not_measured(call, failed, failures),
-            Tried::Compared(compared, _) => self.measured(call, Measurement::Compared(compared)),
+            Tried::Compared(compared) => self.measured(call, Measurement::Compared(compared)),
         }
     }
 
@@ -3990,14 +4010,36 @@ impl<'m> Optimization<'m> {
             Err(failed) => return Ok(Tried::Failed(failed, vec![])),
         };
         self.reach(Step::Prepared);
-        let compared = match measurer.compare(&sides, version, prepare) {
-            Ok(compared) => compared,
-            Err(none) => return Ok(Tried::Failed(Failed::Tool(none.why), none.failures)),
+        let compared = measurer.compare(&sides, version, prepare);
+        let stopped = stopped(&sides);
+        if stopped.is_some() {
+            // Otherwise, the function would still be missing in the next try. After any other
+            // failure, both sides are complete.
+            sides.iter().for_each(Side::forget);
+        }
+        let mut compared = match (compared, stopped) {
+            (Err(none), _) => return Ok(Tried::Failed(Failed::Tool(none.why), none.failures)),
+            // After a wrong result, nothing is measured again, so this must stay.
+            (Ok(compared), Some(why)) if compared.wrong_results().is_empty() => {
+                return Ok(Tried::Failed(Failed::Tool(why), compared.failures()));
+            }
+            (Ok(compared), _) => compared,
         };
-        let failed = sides[0].failed().to_vec();
+        // Only an agent reads them.
+        let wants_shares = call.is_some();
+        if wants_shares && is_slower(&compared) {
+            let [old, new] = &sides;
+            match self.changed_shares((trials, measurer), [(rules, old), (changed.0, new)]) {
+                Ok(changes) => compared.changed_shares = Some(changes),
+                Err(why) => {
+                    let why = format!("the changed shares of the rules are not known: {why}");
+                    self.compiler_failed(call, why, None)?;
+                }
+            }
+        }
         drop(sides);
         self.reach(Step::Measured);
-        Ok(Tried::Compared(Box::new(compared), failed))
+        Ok(Tried::Compared(Box::new(compared)))
     }
 
     /// LLVM is being built.
@@ -4053,8 +4095,7 @@ enum Tried {
     Later,
     /// With all programs that failed, whatever the reason.
     Failed(Failed, Vec<ProgramFailure>),
-    /// With the library functions that do not compile with the accepted rules, and the errors.
-    Compared(Box<ComparedRules>, Vec<(String, String)>),
+    Compared(Box<ComparedRules>),
 }
 
 /// What `accept` does next with the submission of this call.
@@ -4872,7 +4913,7 @@ impl<'m> Work<'m> {
             }
             Event::Optimization(happened) => {
                 self.start_rules.follow(line, happened);
-                self.follow_lead(happened);
+                self.follow_lead(line, happened);
                 self.follow(model, line, happened);
             }
             Event::Runner(event) => self.follow_runner(line, event),
@@ -4927,7 +4968,7 @@ impl<'m> Work<'m> {
                 }
             }
             Happened::TookOver { old, new } => self.take_over(model, line, old, new),
-            Happened::ProcessStopped { agent } => {
+            Happened::ProcessStopped { agent, .. } => {
                 if let Some(agent) = self.agents.get_mut(agent) {
                     agent.given = (0, 0);
                     agent.answered.clear();
@@ -4974,7 +5015,9 @@ impl<'m> Work<'m> {
             // See `start_rules`.
             Happened::TriedWithout(_) | Happened::StartRulesTried => {}
             // See `follow_lead`.
-            Happened::RunEnded { .. } | Happened::ReportWritten { .. } => {}
+            Happened::EndRefused { .. }
+            | Happened::RunEnded { .. }
+            | Happened::ReportWritten { .. } => {}
             Happened::NoteWritten { call, agent, name } => {
                 if let Some(Call::WriteNotes(arguments)) = self.calls.get(call) {
                     let key = (agent.clone(), name.clone());
@@ -5164,6 +5207,7 @@ impl<'m> Work<'m> {
 
     /// The agent makes another call, so it has the answers before it.
     fn arrived(&mut self, agent: &str) {
+        self.lead.arrived(agent);
         let answered = self.agents.get_mut(agent);
         let answered = answered.map(|agent| mem::take(&mut agent.answered));
         for telling in answered.unwrap_or_default() {
@@ -5749,7 +5793,7 @@ mod tests {
     };
 
     /// For an area that has `add`, without a selection run: most of these tests need no rules.
-    fn start(name: &str) -> (Optimization<'static>, PathBuf) {
+    pub(super) fn start(name: &str) -> (Optimization<'static>, PathBuf) {
         let folder = folder(name);
         (start_in(&folder, name, vec![]), folder)
     }
@@ -5773,6 +5817,7 @@ mod tests {
             not_checked: vec![],
             searched_again: None,
             tries_start_rules: false,
+            shows_shares: false,
             questions: Questions::default(),
         }
     }
@@ -6775,6 +6820,7 @@ mod tests {
             has_unneeded_classes: false,
             broken_functions: vec![],
             limited_functions: vec![],
+            changed_shares: None,
             notes: vec![],
             ran: 1,
             stored: 0,
@@ -7087,7 +7133,7 @@ mod tests {
         let refused = "select bad\n  (add $a $b)\n  SUB rd=$dst ra=$a rb=$b";
         for (rules, start) in [(refused, "submission 3 is"), (LONG, "submission 4 waits")] {
             submit_as_first(&run, rules, json!([]));
-            run.process_stopped("a").unwrap();
+            run.process_stopped("a", false).unwrap();
             let news = run.news("a", Duration::ZERO).unwrap();
             let [News::Text(news)] = &news[..] else {
                 panic!("{news:?}");

@@ -377,6 +377,41 @@ fn says_whose_mistake_a_failure_is() {
     add(&run, "a", &[SUB]);
 }
 
+/// Only if the program needs it, and only if the rules are not the reason.
+#[test]
+fn a_library_function_without_memory_is_made_again() {
+    let (run, stand_in, folder) = with_stand_in("compile-library");
+    stand_in.write("library-once", "LLVM ERROR: out of memory");
+    let is_tool = |count: usize, part: &str| {
+        let error = call(&run, json!({})).unwrap_err();
+        assert!(error.contains("Your rules are not the reason"), "{error}");
+        let failures = failures(&folder);
+        assert_eq!(failures.len(), count, "{failures:?}");
+        assert!(failures[count - 1].0.contains(part), "{failures:?}");
+    };
+    compiled(&run);
+    assert!(stand_in.place.join("library-first").exists());
+    // The linker fails for another reason, so the function is still missing afterwards.
+    stand_in.write("no-link", "ld.lld: error: no space");
+    is_tool(1, "no space");
+    stand_in.remove("no-link");
+    stand_in.write("needs-first", "");
+    is_tool(2, "out of memory");
+    compiled(&run);
+    assert_eq!(failures(&folder).len(), 2);
+    assert_eq!(stand_in.builds().len(), 1);
+
+    // With other rules, it does not compile because of them. This would not change.
+    stand_in.write("library-errors", "x.c:1:1: error: this is not supported");
+    add(&run, "a", &[ADD]);
+    for _ in 0..2 {
+        let error = call(&run, json!({})).unwrap_err();
+        assert!(error.contains("C library"), "{error}");
+        stand_in.write("library-errors", "LLVM ERROR: this would be another error");
+    }
+    assert_eq!(failures(&folder).len(), 2);
+}
+
 /// All rules are proved, so the tool has a mistake.
 #[test]
 fn a_wrong_result_stops_the_run_until_somebody_continues_it() {

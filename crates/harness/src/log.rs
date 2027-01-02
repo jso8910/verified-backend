@@ -230,8 +230,28 @@ pub struct Optimizes {
     /// agents begin. Logs from before it could do this do not say it, so these never do.
     #[serde(default)]
     pub tries_start_rules: bool,
+    /// Whether agents and the orchestrator see which share of the cycles each rule takes, see
+    /// [`crate::Options::shows_shares`]. Logs from before this line said it never show them.
+    #[serde(default)]
+    pub shows_shares: bool,
     #[serde(flatten)]
     pub questions: Questions,
+}
+
+impl Optimizes {
+    /// One sentence about [`Self::shows_shares`] for people, without its end.
+    pub fn about_shares(&self) -> &'static str {
+        match self.shows_shares {
+            true => {
+                "Agents and the orchestrator had `time_shares` and the shares in `list_rules` \
+                 (`--with-shares`)"
+            }
+            false => {
+                "Nobody had `time_shares` or the shares in `list_rules`, because it started \
+                 without `--with-shares`"
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -363,6 +383,9 @@ pub enum OptimizationEvent {
     /// nowhere, so they tell the agent nothing.
     ProcessStopped {
         agent: String,
+        /// The agent had nothing more to do, so it has read the refusal to end the run.
+        #[serde(default)]
+        by_itself: bool,
     },
     RoundEnded {
         by: RoundEndedBy,
@@ -373,6 +396,11 @@ pub enum OptimizationEvent {
         area: Area,
         /// The weighted tokens of all agents of the area together.
         limit: u64,
+    },
+    /// The orchestrator wants to end the run early. The tool refuses this once, and names what is
+    /// left (Q647).
+    EndRefused {
+        agent: String,
     },
     /// The orchestrator says that no more agents come.
     RunEnded {
@@ -698,12 +726,28 @@ pub struct ComparedRules {
     /// the submission, also if it does with the accepted rules. `accept` refuses it.
     #[serde(default)]
     pub limited_functions: Vec<BrokenFunction>,
+    /// The rules whose share of the cycles changed most, if the submission makes the programs
+    /// slower and the shares are wanted (Q646). The largest change comes first. `None` if they
+    /// were not measured, and empty if no change is large enough to show.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_shares: Option<Vec<ChangedShare>>,
     /// Only for people.
     pub notes: Vec<String>,
     /// How often a program ran, and how often a stored result was enough.
     pub ran: usize,
     pub stored: usize,
     pub milliseconds: MeasuringTimes,
+}
+
+/// The part of all cycles at `-O2` that come from the instructions of this rule. It is 0 if the
+/// rule is not there.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ChangedShare {
+    pub rule: String,
+    /// The submission has another rule with the same name.
+    pub is_replaced: bool,
+    pub accepted: f64,
+    pub submission: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
