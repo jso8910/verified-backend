@@ -24,7 +24,7 @@ fn test(name: &str) -> Test {
 }
 
 /// Also checks that no answer and no error names a program or a group.
-fn ask(run: &Optimization, agent: &str, tool: &str, arguments: Value) -> Result<Value, String> {
+pub fn ask(run: &Optimization, agent: &str, tool: &str, arguments: Value) -> Result<Value, String> {
     let answer = call(run, agent, tool, arguments);
     let text = json!(answer).to_string();
     for name in NAMES {

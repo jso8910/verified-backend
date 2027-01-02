@@ -9,8 +9,9 @@
 use std::{collections::BTreeMap, num::NonZero, sync::Arc, thread};
 
 use ::search::try_in_parallel;
+use model::TargetModel;
 use rules::{
-    RuleSet,
+    Rule, RuleSet,
     work_list::{State, WorkList},
 };
 
@@ -18,9 +19,13 @@ use super::{ChangedBy, Happened, MEASURE_AGAIN, Optimization, Tried};
 use crate::{
     accepting::{Case, Gain, No, decide},
     compiler::{Failed, Which, about_the_rules},
-    log::{ComparedRules, Measurement, Reason, TriedWithout, WithoutRules},
+    log::{ComparedRules, Measurement, Optimizes, Reason, TriedWithout, WithoutRules},
+    measuring::deciding,
     proved::{Marked, Rules, preview, set_of},
     review::{missing, review, selection},
+    shared::fitting_beside,
+    texts::answer as text,
+    tools::{RemovedAtStart, RemovedRules},
 };
 
 /// What the log says about these tries.
@@ -31,6 +36,16 @@ pub struct Tries {
     have_ended: bool,
     /// Those with the accepted rules, by their line.
     done: BTreeMap<u64, TriedWithout>,
+    /// The rules of the start by their names, as long as the tool can remove one.
+    at_start: BTreeMap<String, Rule>,
+    removed: Vec<Removed>,
+}
+
+/// The removed rules of one operation.
+struct Removed {
+    /// For the left sides, which say in whose area they would be.
+    rules: Vec<Rule>,
+    shown: RemovedRules,
 }
 
 /// What comes next.
@@ -89,9 +104,15 @@ struct Round<'m> {
 }
 
 impl Tries {
-    pub fn new(are_wanted: bool) -> Self {
+    pub fn new(model: &TargetModel, start: &Optimizes) -> Self {
+        let are_wanted = start.tries_start_rules;
+        let rules = start.rules.iter().filter(|_| are_wanted);
+        // The optimization could not begin with a text that is no rule.
+        let rules = rules.filter_map(|rule| RuleSet::parse(model, &rule.text).ok());
+        let rules = rules.flat_map(|set| set.rules);
         Self {
             are_wanted,
+            at_start: rules.map(|rule| (rule.name.clone(), rule)).collect(),
             ..Self::default()
         }
     }
@@ -106,14 +127,59 @@ impl Tries {
             Happened::TriedWithout(tried) => {
                 self.done.insert(line, (**tried).clone());
             }
-            Happened::StartRulesTried => self.have_ended = true,
+            Happened::StartRulesTried => {
+                self.have_ended = true;
+                self.at_start.clear();
+            }
             _ => {}
         }
     }
 
-    /// The results so far were about other rules.
-    pub fn rules_changed(&mut self) {
+    /// The change names this line. The results so far were about other rules.
+    pub fn rules_changed(&mut self, line: u64) {
+        let tried = self.done.remove(&line);
         self.done.clear();
+        let Some(TriedWithout {
+            entries,
+            rules: names,
+            result: WithoutRules::Measured(Measurement::Compared(compared)),
+            ..
+        }) = tried
+        else {
+            return;
+        };
+        let [cycles_at_o2, bytes_at_os] = deciding(&compared);
+        let rules = names.iter().filter_map(|name| self.at_start.remove(name));
+        self.removed.push(Removed {
+            rules: rules.collect(),
+            shown: RemovedRules {
+                operation: entries.join(", "),
+                rules: names,
+                cycles_at_o2,
+                bytes_at_os,
+            },
+        });
+    }
+
+    /// What agents hear about the removed rules, if they want one of an operation: then all of
+    /// it, because the means are about all of its rules together. The answer has at most this
+    /// many characters, and `used` counts them.
+    pub fn removed(
+        &self,
+        is_wanted: impl Fn(&Rule) -> bool,
+        most: usize,
+        used: &mut usize,
+    ) -> Option<RemovedAtStart> {
+        let wanted = self.removed.iter();
+        let wanted = wanted.filter(|removed| removed.rules.iter().any(&is_wanted));
+        let wanted: Vec<_> = wanted.map(|removed| removed.shown.clone()).collect();
+        let count = wanted.len();
+        let operations = fitting_beside(wanted.into_iter(), most, used);
+        (count > 0).then(|| RemovedAtStart {
+            left_out: count - operations.len(),
+            operations,
+            note: text("removed before the agents"),
+        })
     }
 
     /// `list` belongs to these rules.
@@ -197,6 +263,55 @@ fn gain(result: &WithoutRules) -> Result<Gain, Stays> {
     };
     decide(&case).map_err(Stays::Refused)?;
     Gain::of(&compared.programs).ok_or(Stays::NotBetter)
+}
+
+/// Why the tool did not remove these rules, for people. None if both means get better without
+/// them, so that they go as soon as they have the largest gain.
+pub fn why_rules_stay(tried: &TriedWithout) -> Option<String> {
+    let compared = match &tried.result {
+        WithoutRules::Measured(Measurement::Compared(compared)) => Some(compared),
+        _ => None,
+    };
+    let why = match gain(&tried.result).err()? {
+        Stays::Needed => match &tried.result {
+            WithoutRules::Needed(why) => format!("the compiler needs them: {}", why.join("; ")),
+            WithoutRules::Measured(_) => unreachable!("only what was not measured is needed"),
+        },
+        Stays::WrongResult => format!("wrong result: {}", tried.wrong_results().join(", ")),
+        Stays::Refused(No::StepLimit) => {
+            "without them, the compiler reaches its limit of combining steps".into()
+        }
+        Stays::Refused(No::Failed) => {
+            let failures = compared.map(|compared| compared.failures());
+            let failures = failures.unwrap_or_default().into_iter();
+            let failures = failures.map(|one| {
+                let rules = match one.is_new {
+                    true => "without them",
+                    false => "with them",
+                };
+                format!("{} at {} {rules}", one.program, one.level)
+            });
+            let failures: Vec<_> = failures.collect();
+            format!("a program failed: {}", failures.join(", "))
+        }
+        Stays::Refused(No::LostFunction) => {
+            let functions = compared.iter().flat_map(|one| &one.broken_functions);
+            let functions: Vec<_> = functions.map(|function| &*function.name).collect();
+            let functions = functions.join(", ");
+            format!("without them, library functions do not compile: {functions}")
+        }
+        Stays::Refused(No::NoMean) => "there are no means that can be compared exactly".into(),
+        Stays::Refused(No::Slower | No::Larger) | Stays::NotBetter => {
+            "not both means get better without them".into()
+        }
+        // For new rules, for a result that an agent saw, or decided before the measurement.
+        Stays::Refused(
+            why @ (No::Missing | No::WorseThanSeen | No::NotNoticed | No::NotBetter),
+        ) => {
+            format!("the comparison says no: {why:?}")
+        }
+    };
+    Some(why)
 }
 
 /// The first library function that failed although the rules are not the reason, for example
@@ -428,6 +543,35 @@ mod tests {
                           (or (shl $a (and $b 31)) (shru $a (and (sub 0 $b) 31)))";
     const ROTATE_BY_0: &str = "rewrite rotl_by_0\n  (rotl $a 0)\n  (or $a 0)";
     const COMBINE: &str = "combine same\n  (lts (add $a $b) (add $a $b))\n  (lts $a $a)";
+
+    #[test]
+    fn says_how_many_removed_rules_do_not_fit() {
+        let model = model("toymin");
+        let removed = [("add", ADD), ("lts", LTS)].map(|(name, text)| Removed {
+            rules: RuleSet::parse(model, text).unwrap().rules,
+            shown: RemovedRules {
+                operation: name.into(),
+                rules: vec![name.into()],
+                cycles_at_o2: Some(0.5),
+                bytes_at_os: Some(0.5),
+            },
+        });
+        let tries = Tries {
+            removed: removed.into(),
+            ..Tries::default()
+        };
+        let one = crate::shared::shown_length(&tries.removed[0].shown);
+        let mut used = 0;
+        let shown = tries.removed(|_| true, one, &mut used).unwrap();
+        assert_eq!((shown.operations.len(), shown.left_out, used), (1, 1, one));
+        let shown = tries.removed(|rule| rule.name == "lts", one, &mut 0);
+        let shown = shown.unwrap();
+        assert_eq!(
+            (&*shown.operations[0].operation, shown.left_out),
+            ("lts", 0)
+        );
+        assert!(tries.removed(|_| false, one, &mut 0).is_none());
+    }
 
     #[test]
     fn only_operations_that_llvm_can_replace_are_tried() {

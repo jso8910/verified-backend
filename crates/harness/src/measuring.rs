@@ -442,16 +442,6 @@ pub fn shown(compared: &ComparedRules) -> MeasuredChange {
     let failures = compared.failures();
     let limited = compared.limited_functions.iter().map(limited_function);
     let failed = failures.iter().map(shown_failure).chain(limited).collect();
-    let row = |of: String, levels: [Option<LevelRatios>; 2]| {
-        let [speed, size] = levels;
-        Means {
-            of,
-            cycles_at_o2: speed.map(|ratios| rounded(ratios.cycles)),
-            bytes_at_os: size.map(|ratios| rounded(ratios.bytes)),
-            cycles_at_os: size.map(|ratios| rounded(ratios.cycles)),
-            bytes_at_o2: speed.map(|ratios| rounded(ratios.bytes)),
-        }
-    };
     let kinds: [(&str, fn(&MeanRatios) -> Option<LevelRatios>); 3] = [
         ("integer groups", |means| means.integer),
         ("floating-point groups", |means| means.floating_point),
@@ -564,6 +554,23 @@ pub fn shown_failure(failure: &ProgramFailure) -> String {
         shown += &format!(": {errors}");
     }
     shown
+}
+
+/// The two means that decide, of all groups: cycles at `-O2`, and bytes at `-Os`.
+pub fn deciding(compared: &ComparedRules) -> [Option<f64>; 2] {
+    let levels = compared.totals.map(|totals| totals?.all);
+    let all = row(String::new(), levels);
+    [all.cycles_at_o2, all.bytes_at_os]
+}
+
+fn row(of: String, [speed, size]: [Option<LevelRatios>; 2]) -> Means {
+    Means {
+        of,
+        cycles_at_o2: speed.map(|ratios| rounded(ratios.cycles)),
+        bytes_at_os: size.map(|ratios| rounded(ratios.bytes)),
+        cycles_at_os: size.map(|ratios| rounded(ratios.cycles)),
+        bytes_at_o2: speed.map(|ratios| rounded(ratios.bytes)),
+    }
 }
 
 /// Enough digits for an LLM. Nothing decides with this.

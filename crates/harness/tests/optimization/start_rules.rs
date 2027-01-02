@@ -5,9 +5,11 @@ use std::{num::NonZero, sync::atomic::AtomicUsize};
 use harness::log::{Measurement, ProgramResult, TriedWithout, WithoutRules};
 
 use super::{
+    leading::{LEADING, place, wanted},
     measuring::{
         OTHERS, RUNS, Test, both, during_a_measurement, expected, finish, program, wait_for,
     },
+    shares::ask,
     *,
 };
 
@@ -156,6 +158,8 @@ fn nothing_gets_better() {
     let same = ["eq_zero, eq", "lts", "ltu"].map(|rules| format!("{rules}: 10/56 -> 10/56"));
     assert_eq!(said, same);
     run.begin("a", Some("all")).unwrap();
+    let listed = call(&run, "a", "list_rules", json!({ "others": true })).unwrap();
+    assert!(listed.get(REMOVED).is_none(), "{listed}");
     note(&run, "a", "idea", "text");
     submit(&run, "a", ADD_SUB, json!([])).unwrap();
     finish(&run, "a", 1);
@@ -165,6 +169,84 @@ fn nothing_gets_better() {
         [expected(RUNS, OTHERS), new],
         "the first submission gets a compiler of its own"
     );
+}
+
+/// Where agents find the removed rules.
+const REMOVED: &str = "removed_before_the_agents";
+
+/// Without `lts`, both means get better. Without one of the others, each program fails. Agents
+/// hear nothing of that, and no name of a program.
+#[test]
+fn agents_hear_only_what_was_removed() {
+    let cases = [
+        ("WrongResult", program(1, 0, 3)),
+        ("TooLong", program(1010, 0, 0)),
+    ];
+    for (problem, failing) in cases {
+        let files = [("eq+lts", 5, 0), ("eq+ltu", 0, 0)];
+        let mut test = test(&format!("heard-{problem}"), &files);
+        test.stand_in.write("program", failing);
+        test.options.has_areas = true;
+        let run = test.try_start().unwrap();
+        try_all(&run, ONE);
+        let last = [
+            "without lts".to_owned(),
+            format!("eq_zero, eq: 10/56 -> {problem}"),
+            format!("ltu: 10/56 -> {problem}"),
+            "end".into(),
+        ];
+        assert!(said(&test.folder).ends_with(&last), "{problem}");
+        run.lead_with(LEADING);
+        run.begin("o", None).unwrap();
+        let areas = [("orders", "(lts _ _)", "a"), ("sums", "(add _ _)", "b")];
+        for (group, (area, entry, agent)) in areas.into_iter().enumerate() {
+            call(&run, "o", "start_agent", wanted(area, &[entry])).unwrap();
+            place(&run, group, area, agent);
+        }
+        let check = |run: &Optimization| {
+            let lts = json!({ "pattern": "(lts _ _)" });
+            let add = json!({ "pattern": "(add _ _)" });
+            let asked = [
+                ("o", "overview", json!({}), true),
+                ("o", "overview", json!({ "agent": "a" }), false),
+                ("o", "list_rules", json!({}), true),
+                ("o", "list_rules", lts.clone(), true),
+                ("o", "list_rules", add.clone(), false),
+                ("o", "list_rules", json!({ "after": "eq" }), false),
+                ("a", "list_rules", json!({}), true),
+                ("a", "list_rules", add, false),
+                // It is outside of this area.
+                ("b", "list_rules", json!({}), false),
+                ("b", "list_rules", json!({ "others": true }), true),
+                ("b", "list_rules", lts, true),
+            ];
+            for (agent, tool, arguments, is_shown) in asked {
+                // This also looks for names of programs.
+                let answer = ask(run, agent, tool, arguments.clone()).unwrap();
+                let removed = answer.get(REMOVED);
+                assert_eq!(removed.is_some(), is_shown, "{agent} {tool} {arguments}");
+                let Some(removed) = removed else {
+                    continue;
+                };
+                let lts = json!([{
+                    "operation": "`lts`", "rules": ["lts"],
+                    "cycles_at_O2": 0.666667, "bytes_at_Os": 0.736842,
+                }]);
+                assert_eq!(removed["operations"], lts);
+                let fields: BTreeSet<_> = removed.as_object().unwrap().keys().collect();
+                assert!(fields.into_iter().eq(["note", "operations"]), "{removed}");
+                for word in ["eq", "ltu", "wrong", "fail"] {
+                    let text = removed.to_string();
+                    assert!(!text.contains(word), "{word}: {text}");
+                }
+            }
+        };
+        check(&run);
+        drop(run);
+        let run = test.resume();
+        run.lead_with(LEADING);
+        check(&run);
+    }
 }
 
 /// The gain would be the largest one each time.

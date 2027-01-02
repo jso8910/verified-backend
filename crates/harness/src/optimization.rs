@@ -82,6 +82,7 @@ use crate::{
 
 pub use leading::{Job, Leading, Wanted, Worker};
 use search_again::search_again;
+pub use start_rules::why_rules_stay;
 
 /// How long to wait before the next look whether LLVM is built.
 const MEASURE_AGAIN: Duration = Duration::from_millis(500);
@@ -2634,24 +2635,32 @@ impl<'m> Optimization<'m> {
         let names = state.rules.views().map(|view| &*view.rule.name);
         let seen =
             seen(after, names).map_err(|name| fill("no rule to go on", &[("name", &name)]))?;
-        let wanted = state.rules.views().skip(seen).filter_map(|view| {
-            let left_side = &view.rule.pattern;
-            if pattern
-                .as_ref()
-                .is_some_and(|wanted| !wanted.fits(left_side))
-            {
+        let fits = |rule: &Rule| {
+            let mut wanted = pattern.iter();
+            wanted.all(|wanted| wanted.fits(&rule.pattern))
+        };
+        // None if nobody asked for a rule like this one, or else in whose area it is.
+        let place = |rule: &Rule| -> Option<Option<PatternIsIn>> {
+            let left_side = &rule.pattern;
+            if !fits(rule) {
                 return None;
             }
-            let is_in = match agent {
-                None => None,
-                Some((agent, others)) => {
-                    let owner = own.areas.owner(own.area_of(agent), left_side);
-                    if owner != Owner::Yours && !others {
-                        return None;
-                    }
-                    Some(owner.into())
-                }
+            let Some((agent, others)) = agent else {
+                return Some(None);
             };
+            let owner = own.areas.owner(own.area_of(agent), left_side);
+            (owner == Owner::Yours || others).then(|| Some(owner.into()))
+        };
+        // Once is enough for those who read the whole list. Whoever asks for a pattern sees what
+        // fits in all areas, so that nobody thinks that there never was such a rule.
+        let (most, mut used) = (self.settings.listed_characters, 0);
+        let removed = after.is_none().then(|| {
+            let is_wanted =
+                |rule: &Rule| fits(rule) && (pattern.is_some() || place(rule).is_some());
+            own.start_rules.removed(is_wanted, most, &mut used)
+        });
+        let wanted = state.rules.views().skip(seen).filter_map(|view| {
+            let is_in = place(view.rule)?;
             let is_author = agent.is_some_and(|(agent, _)| own.has_written(agent, view.text));
             let plain = without_comments(self.model, view.rule);
             let cost = self.catalog.costs.of_rule(view.rule);
@@ -2675,7 +2684,7 @@ impl<'m> Optimization<'m> {
         });
         let wanted: Vec<_> = wanted.collect();
         let count = wanted.len();
-        let rules = first_part(wanted.into_iter(), self.settings.listed_characters);
+        let rules = first_part(wanted.into_iter(), most.saturating_sub(used));
         let left_out = count - rules.len();
         let uses = match shows_shares {
             true => shares::in_a_list(&shares, state.rules.version(), is_reporter),
@@ -2692,6 +2701,7 @@ impl<'m> Optimization<'m> {
             left_out,
             rules,
             note,
+            removed_before_the_agents: removed.flatten(),
         }))
     }
 
@@ -4783,7 +4793,7 @@ impl<'m> Work<'m> {
                 self.measures = start.programs.is_some();
                 let areas = Areas::new(model, start.has_areas, vec![]);
                 self.areas = areas.expect("there is no area to refuse");
-                self.start_rules = start_rules::Tries::new(start.tries_start_rules);
+                self.start_rules = start_rules::Tries::new(model, start);
             }
             Event::Called { agent, call } => {
                 self.arrived(agent);
@@ -4807,7 +4817,7 @@ impl<'m> Work<'m> {
             Event::Changed(change) => {
                 let source = self.accept_calls.get(&change.call()).cloned();
                 self.added_by.push(source);
-                self.start_rules.rules_changed();
+                self.start_rules.rules_changed(change.call());
                 self.accepted(model, line, change.call());
             }
             Event::Answered {
