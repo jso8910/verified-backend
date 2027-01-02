@@ -1682,7 +1682,7 @@ So this one choice is worth about 4% of the cycles, and the whole run brought 0.
 
 ### Three models compared on RV32IM
 
-Since 1 January 2027, 15:04, as [the designer ordered](progress.md#the-nine-runs-that-compare-three-models): three runs each with Haiku 5.5, Sonnet 5.6 and Opus 5.6, one after the other, each once. All start from the 650 rules of [stage 4](#three-real-isas), with the same version of the tool (`6b259f6`) and the same settings. **Not finished yet,** so nothing is compared here so far.
+Since 1 January 2027, 15:04, as [the designer ordered](progress.md#the-nine-runs-that-compare-three-models): two runs each with Haiku 5.5, Sonnet 5.6 and Opus 5.6, one after the other, each once. All start from the 650 rules of [stage 4](#three-real-isas), with the same version of the tool (`6b259f6`) and the same settings. **Not finished yet,** so nothing is compared here so far.
 
 Changes against the start, as means over the groups of the visible half:
 
