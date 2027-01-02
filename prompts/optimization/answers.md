@@ -623,6 +623,26 @@ The agent {{agent}} of the area {{area}} has reported a problem. `overview` show
 
 the run has ended already
 
+### end refused
+
+The run has not ended, because more than half of the budget is left, and at least one more round is possible. {{areas}}If you still want to end the run, call `end_run` again
+
+### end refused, areas
+
+These areas ended because their token limit was used up: {{areas}}. A note can have ideas that nobody has tried yet. `read_notes` shows the text of a note if you give its `name` and its `agent`.
+
+### end refused, notes
+
+{{area}}, where the agent `{{agent}}` has the notes {{notes}}
+
+### end refused, no notes
+
+{{area}}, where nobody wrote a note
+
+### end refused, more notes
+
+and {{count}} more
+
 ### area name
 
 an area needs a name of at most 60 letters, digits, `-` and `_`

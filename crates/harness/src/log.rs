@@ -374,6 +374,11 @@ pub enum OptimizationEvent {
         /// The weighted tokens of all agents of the area together.
         limit: u64,
     },
+    /// The orchestrator wants to end the run early. The tool refuses this once, and names what is
+    /// left (Q647).
+    EndRefused {
+        agent: String,
+    },
     /// The orchestrator says that no more agents come.
     RunEnded {
         /// For the agent that writes the final report.

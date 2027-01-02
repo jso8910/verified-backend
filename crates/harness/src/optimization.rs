@@ -80,7 +80,7 @@ use crate::{
     },
 };
 
-pub use leading::{Job, Leading, Wanted, Worker};
+pub use leading::{Job, LIMIT_USED, Leading, Wanted, Worker};
 use search_again::search_again;
 pub use start_rules::why_rules_stay;
 
@@ -2368,7 +2368,9 @@ impl<'m> Optimization<'m> {
             }
             (true, Call::Decide(arguments)) if !is_reporter => self.answer_question(&arguments)?,
             (true, Call::EndRound(_)) if !is_reporter => self.leave_round(agent)?,
-            (true, Call::EndRun(arguments)) if !is_reporter => self.end_run(agent, arguments)?,
+            (true, Call::EndRun(arguments)) if !is_reporter => {
+                self.end_run(number, agent, arguments)?
+            }
             (false, Call::Submissions(arguments)) => self.show(number, agent, &arguments)?,
             (false, Call::ListAreas(arguments)) => self.list_areas(agent, &arguments)?,
             (false, Call::ListRules(arguments)) => {
@@ -4870,7 +4872,7 @@ impl<'m> Work<'m> {
             }
             Event::Optimization(happened) => {
                 self.start_rules.follow(line, happened);
-                self.follow_lead(happened);
+                self.follow_lead(line, happened);
                 self.follow(model, line, happened);
             }
             Event::Runner(event) => self.follow_runner(line, event),
@@ -4972,7 +4974,9 @@ impl<'m> Work<'m> {
             // See `start_rules`.
             Happened::TriedWithout(_) | Happened::StartRulesTried => {}
             // See `follow_lead`.
-            Happened::RunEnded { .. } | Happened::ReportWritten { .. } => {}
+            Happened::EndRefused { .. }
+            | Happened::RunEnded { .. }
+            | Happened::ReportWritten { .. } => {}
             Happened::NoteWritten { call, agent, name } => {
                 if let Some(Call::WriteNotes(arguments)) = self.calls.get(call) {
                     let key = (agent.clone(), name.clone());
@@ -5162,6 +5166,7 @@ impl<'m> Work<'m> {
 
     /// The agent makes another call, so it has the answers before it.
     fn arrived(&mut self, agent: &str) {
+        self.lead.arrived(agent);
         let answered = self.agents.get_mut(agent);
         let answered = answered.map(|agent| mem::take(&mut agent.answered));
         for telling in answered.unwrap_or_default() {

@@ -939,6 +939,9 @@ The orchestrator has:
 - `wait_for_news` waits for a question, the end of an agent, an accepted change or a report of an agent. It returns at once if no agent works.
 - `change_areas` changes lists, and `decide` answers a question with one of two choices. No agent gets the reason.
 - `end_round` and `end_run` are only possible when no agent works. `end_run` takes the last note for the final report.
+  - **The tool refuses an early `end_run` once** ([Q647](decisions.md#harnesses-for-the-llm)), if another round is possible and more than half of the budget without the reserve is left. The answer names the areas of all rounds that ended at their token limit, the newest first, each with its agent and the names of its notes, but not their texts. It says how to read a note, because it can have ideas that nobody has tried yet. If the orchestrator calls `end_run` again, the run ends, also in a later round or by another orchestrator. The log has each refusal (`end_refused`).
+  - If the process of the orchestrator stops before its next call, perhaps nobody has read the refusal, so it comes again. Each restart with `--continue` stops this process.
+  - An end because of time, budget, Ctrl-C or an error does not use `end_run`, so nothing refuses it.
 
 It also has `find_instructions` and `report_problem`, as the agents (Q405). It has no tool that submits or accepts a rule. The agent of the final report has `overview`, `list_rules`, `read_notes` and `write_report`.
 

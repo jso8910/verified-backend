@@ -458,7 +458,7 @@ impl Work for Team<'_, '_, '_> {
     /// The text of the place.
     type Left = String;
 
-    const LIMIT_USED: &'static str = "the token limit is used up";
+    const LIMIT_USED: &'static str = harness::LIMIT_USED;
 
     fn left(&self, place: Place) -> Result<Left<String>, Stop> {
         let is_done = match self.swarm.kind(place) {

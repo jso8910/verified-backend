@@ -8,7 +8,7 @@ use crate::{
     areas::{Area, Areas},
     log::{OptimizationEvent as Happened, RoundEndedBy, RunnerEvent},
     measuring,
-    shared::fitting_beside,
+    shared::{first_part, fitting_beside},
     texts::{answer as text, fill},
     tools::{
         Answer, AreaState, ChangeAreasArguments, Choice, DecideArguments, Done, EndRunArguments,
@@ -20,6 +20,10 @@ use crate::{
 /// How long `wait_for_news` waits without news. It also returns when nobody works any more, and
 /// when the run stops (Q461).
 const NEWS_WAIT: Duration = Duration::from_secs(365 * 24 * 60 * 60);
+
+/// Why an area has ended, if its agents have used up its limit. The runner writes this into
+/// [`RunnerEvent::GroupEnded`].
+pub const LIMIT_USED: &str = "the token limit is used up";
 
 /// What the orchestrator may do. These are settings of the run, and none has a default.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +52,11 @@ impl Outside {
             true => all.saturating_sub(begun),
             false => 0,
         }
+    }
+
+    /// Whether the run would end early (Q647). Exactly half of the budget is not more than half.
+    fn is_early(&self, begun: usize) -> bool {
+        self.rounds_left(begun) > 0 && self.used_percent < 50
     }
 }
 
@@ -90,11 +99,20 @@ pub(super) struct Lead {
     is_abandoned: bool,
     /// The rounds that have ended.
     rounds: usize,
+    /// The last time that the tool did not want to end the run yet.
+    end_refused: Option<EndRefused>,
     /// The note, if the run has ended.
     ended: Option<String>,
     reports: Vec<ReportOf>,
     /// The final report.
     report: Option<String>,
+}
+
+struct EndRefused {
+    line: u64,
+    agent: String,
+    /// The agent has made another call since then.
+    has_arrived: bool,
 }
 
 impl Lead {
@@ -112,6 +130,26 @@ impl Lead {
     fn started(&self) -> usize {
         let in_round = |wanted: &&Wanted| wanted.round == self.rounds;
         self.wanted.iter().filter(in_round).count()
+    }
+
+    /// The rounds that have ended, and the one of now if an agent has started in it.
+    fn begun(&self) -> usize {
+        self.rounds + usize::from(self.started() > 0)
+    }
+
+    /// The agent makes another call, so it has the answers before it.
+    pub(super) fn arrived(&mut self, agent: &str) {
+        if let Some(refused) = self.end_refused.as_mut()
+            && refused.agent == agent
+        {
+            refused.has_arrived = true;
+        }
+    }
+
+    /// No answer arrives at this agent any more. If nobody has read the refusal, it comes again.
+    fn stopped(&mut self, agent: &str) {
+        self.end_refused
+            .take_if(|refused| refused.agent == agent && !refused.has_arrived);
     }
 
     /// Whether the orchestrator can end something now.
@@ -201,6 +239,44 @@ impl Work<'_> {
         if let Some(name) = self.orchestrator().cloned() {
             self.tell(&name, line, item);
         }
+    }
+
+    /// What the orchestrator hears if it wants to end the run early: the areas of all rounds
+    /// that ended at their limit, the newest first, with the names of their notes. The names have
+    /// about `most` characters together.
+    fn why_not_ended(&self, most: usize) -> String {
+        let wanted = self.lead.wanted.iter().rev();
+        let areas = wanted.filter(|wanted| wanted.has_ended.as_deref() == Some(LIMIT_USED));
+        let areas: Vec<_> = areas.map(|wanted| &*wanted.area.name).collect();
+        let most = most / areas.len().max(1);
+        let areas = areas.into_iter().map(|area| {
+            // Whoever takes over from an agent also gets its notes.
+            let is_there = |agent: &String| self.agents[agent].area.as_deref() == Some(area);
+            let notes = self.notes.keys().filter(|(agent, _)| is_there(agent));
+            let notes: Vec<_> = notes.collect();
+            let area = quoted(&[area.into()]);
+            let Some((agent, _)) = notes.first() else {
+                return fill("end refused, no notes", &[("area", &area)]);
+            };
+            let shown = first_part(notes.iter().map(|(_, name)| name.clone()), most);
+            let more = match notes.len() - shown.len() {
+                0 => String::new(),
+                count => format!(" {}", fill("end refused, more notes", &[("count", &count)])),
+            };
+            let notes = format!("{}{more}", quoted(&shown));
+            let values: [(&str, &dyn std::fmt::Display); 3] =
+                [("area", &area), ("agent", agent), ("notes", &notes)];
+            fill("end refused, notes", &values)
+        });
+        let areas: Vec<_> = areas.collect();
+        let areas = match areas.is_empty() {
+            true => String::new(),
+            false => format!(
+                "{} ",
+                fill("end refused, areas", &[("areas", &areas.join("; "))])
+            ),
+        };
+        fill("end refused", &[("areas", &areas)])
     }
 
     fn worker(&self, job: Job) -> Option<Worker> {
@@ -432,11 +508,20 @@ impl<'m> Optimization<'m> {
 
     pub(super) fn end_run(
         &self,
+        call: u64,
         agent: &str,
         EndRunArguments { note }: EndRunArguments,
     ) -> Result<Answer, String> {
         let mut state = self.working(agent)?;
-        state.own.lead.may_end()?;
+        let lead = &state.own.lead;
+        lead.may_end()?;
+        // A call from before the refusal does not know it.
+        let asks_again = (lead.end_refused.as_ref()).is_some_and(|refused| refused.line < call);
+        if !asks_again && self.harness.outside().is_early(lead.begun()) {
+            let agent = agent.into();
+            self.log(&mut state, Happened::EndRefused { agent })?;
+            return Err(state.own.why_not_ended(self.settings.listed_characters));
+        }
         self.log(&mut state, Happened::RunEnded { note })?;
         Ok(Answer::Done(Done { is_done: true }))
     }
@@ -579,7 +664,7 @@ pub(super) fn follow_areas(areas: &mut Vec<Area>, happened: &Happened) -> bool {
 
 impl Work<'_> {
     /// The events of this file, except for the areas themselves.
-    pub(super) fn follow_lead(&mut self, happened: &Happened) {
+    pub(super) fn follow_lead(&mut self, line: u64, happened: &Happened) {
         let lead = &mut self.lead;
         match happened {
             Happened::AgentWanted { area, limit } => lead.wanted.push(Wanted {
@@ -589,6 +674,16 @@ impl Work<'_> {
                 has_ended: None,
             }),
             Happened::RoundEnded { .. } => lead.rounds += 1,
+            Happened::EndRefused { agent } => {
+                lead.end_refused = Some(EndRefused {
+                    line,
+                    agent: agent.clone(),
+                    has_arrived: false,
+                });
+            }
+            Happened::ProcessStopped { agent } | Happened::TookOver { old: agent, .. } => {
+                lead.stopped(agent);
+            }
             Happened::RunEnded { note } => lead.ended = Some(note.clone()),
             Happened::ReportWritten { text, .. } => lead.report = Some(text.clone()),
             _ => {}
