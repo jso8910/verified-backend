@@ -54,6 +54,7 @@ Pages about the project as a whole:
 - [Deterministic or LLM](deterministic-or-llm.md): who does what
 - [Unsupported ISAs and features of C](unsupported.md) and [differences from other LLVM backends](llvm-differences.md)
 - [What LLVM's own combine rules are worth](llvm-combine-rules.md): a measurement
+- [Where our RV32IM code is slower than Clang's, and why](slowest-places.md): a measurement
 - [Attribution](attribution.md)
 
 ## How it works

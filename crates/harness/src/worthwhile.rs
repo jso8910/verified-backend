@@ -697,11 +697,12 @@ mod tests {
         assert!(matches!(answer.costs, Costs::Dearer { .. }), "{answer:?}");
     }
 
-    /// Q651: also if a last resort is cheaper, see [`WITHOUT_EQUAL`].
+    /// Q650 and Q651: also if a last resort is cheaper, see [`WITHOUT_EQUAL`].
     #[test]
-    fn a_select_rule_waits_if_a_last_resort_is_cheaper() {
-        // 3 cycles, and the last resort costs 2.
-        let longer = "ORI rd=$t ra=$a imm=0\nSFEQI ra=$t imm=c";
+    fn a_select_rule_waits_only_if_it_is_dearer_in_both_comparisons() {
+        // 3 cycles, and the last resort costs 2. It needs no register for a value in between.
+        // Otherwise `constant` would count in the first comparison already.
+        let longer = "SFEQI ra=$a imm=c\nSFEQI ra=$a imm=c";
         let longer = EQUAL.replace("SFEQI ra=$a imm=c", longer);
         let [opposite, general, constant] = WITHOUT_EQUAL;
         for (others, waits) in [

@@ -40,7 +40,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
   - **The first run on Lanai is done** (1 January 2027, 7:06 to 10:15), once, as [the designer ordered](#the-second-run-on-arm-and-the-first-on-lanai). 8 of 13 submissions were accepted, for 0.19% fewer cycles at `-O2`. No rule gave a wrong program, also not in GCC's tests. It was stopped once because of a check without an end, and continued. One choice between two instructions of equal cost is worth about 4%, see Q591. [The results](harnesses.md#the-fifth-real-run-lanai). It is called `first`, and must never be started from the beginning again. Both ordered runs are finished, and no other run is ordered.
   - **After the real runs,** marks of rules in the compiled code, more tests of the prover and a larger search are merged ([#167](https://github.com/jso8910/verified-backend/pull/167), 1 January 2027, 11:34). Measuring where the time of programs goes can continue now.
   - **Since then also merged:** a limit of 10 minutes for a check of a submission, and a warning that is checked before an agent gets it ([#168](https://github.com/jso8910/verified-backend/pull/168), 11:59), and faster tests of optimizations ([#165](https://github.com/jso8910/verified-backend/pull/165), 12:35). In work on 1 January, 12:40: rules that overwrite an operand count as worse (Q591), operators that read no flag (#163, reviewed) and faster checks of large sets of rules (#166, reviewed), which are merged together, final rules of optimization runs (#169, Q573 to Q577 and Q594, corrections after its review), a warning about rules for library calls and cycles in `compile` (Q592, Q581), and a second small trial with constants (Q588).
-  - **The version for [the nine runs](#the-nine-runs-that-compare-three-models) is merged** ([#175](https://github.com/jso8910/verified-backend/pull/175), 1 January 2027, 14:56). The designer has seen and approved all changed prompts. Starts with the fake client passed for all three models on `6b259f6`, which all these runs use. The first run (Haiku) started at 15:04. [The results so far](harnesses.md#three-models-compared-on-rv32im) have one line for each finished run. Five are finished (Haiku 1, Sonnet 1, Opus 1, Haiku 2 and Sonnet 2, which ended at 20:16), and GCC's tests passed for all five. Opus 2 starts after 21:00, when the 5-hour limit has reset, and then the comparison ends: [two runs for each model are enough](decisions.md#runs-of-the-optimization-harness).
+  - **The version for [the nine runs](#the-nine-runs-that-compare-three-models) is merged** ([#175](https://github.com/jso8910/verified-backend/pull/175), 1 January 2027, 14:56). The designer has seen and approved all changed prompts. Starts with the fake client passed for all three models on `6b259f6`, which all these runs use. The first run (Haiku) started at 15:04. [The results so far](harnesses.md#three-models-compared-on-rv32im) have one line for each finished run. All six have ended, Opus 2 as the last one on 1 January at 23:59. GCC's tests passed for all six. Then the comparison is over, unless the designer wants a third run of Sonnet and Opus (Q666): [two runs for each model are enough](decisions.md#runs-of-the-optimization-harness).
   - **Since 16:50 also merged:** the prover forgets flags that an instruction does not need, and the gaps for contradictions between a run and its optimizations are closed ([#178](https://github.com/jso8910/verified-backend/pull/178)). The runs of the comparison do not use this.
   - **Since 18:58 also merged:** LLVM calculates constants again ([#176](https://github.com/jso8910/verified-backend/pull/176)). The runs of the comparison do not use this either.
   - **Since 20:38 also merged:** the command that measures the hidden half and prints only means, contradicted rules and circles in later runs, and the share of the cycles of each rule, which is still switched off ([#182](https://github.com/jso8910/verified-backend/pull/182)). The hidden half is measured only after the designer's own message, once the sixth run has ended.
@@ -175,9 +175,9 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-No question is open. [The one measurement of these runs on the hidden half](decisions.md#test-programs) waits for the designer's own message after the sixth run.
+[Q665 to Q668](questions.md) are open: two details of the six runs of Q645, which must be answered before they start, whether Sonnet and Opus get a third run, when the budget counts shortened conversations, and how the refusal of Q647 names ideas, which #184 waits for. [The one measurement of these runs on the hidden half](decisions.md#test-programs) waits for the designer's own message after the sixth run.
 
-Q402 to Q532, Q534 to Q577 and Q579 to Q658 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q659.
+Q402 to Q532, Q534 to Q577 and Q579 to Q661 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q664.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
@@ -1061,6 +1061,21 @@ Given on 1 January 2027, about 13:35, in the coordinator's chat. [The plan](deci
 
 Shortened on the same day, at about 18:40: two runs for each model, so six in total. [The decision](decisions.md#runs-of-the-optimization-harness) has the details.
 
+### The six runs with and without "where the time goes"
+
+From the designer, in the chat of the coordinator, recorded on 1 January 2027, 23:56:
+
+> I give my OK in advance for the six Haiku 5.5 runs of Q645 on RV32IM: three with "where the time goes" and three without, at most $1.20 each, $7.20 in total.
+>
+> Start them without asking me again once all of this is true:
+> - #179, #183, the removal of bad start rules, the last resort by cost, and Q646/Q647 are merged, with their reviews and complete tests passed.
+> - The first tries of the new tools without an LLM and the start with the fake client worked.
+> - The prompts contain only texts that I approved, or that you were allowed to settle yourself. I don't need to read the final prompts before these six runs. Save them, so that I can read them later.
+>
+> Run them one after the other. If a result is wrong, a proof contradicts itself, or the tool fails, stop and tell me. If one of these conditions isn't met, or something needs a new decision, wait for me.
+>
+> This is only for these six runs, not for the Opus run of Q648 or for measuring the hidden half.
+
 ## 4. Decisions
 
 In the order in which the designer made them, since this work began:
@@ -1453,6 +1468,14 @@ In the order in which the designer made them, since this work began:
   - Q654 c, Q655 a, Q656 1a and 2a: [removing bad rules before a run](decisions.md#runs-of-the-optimization-harness).
   - Q657 b, Q658 1a and 2a: ["where the time goes"](decisions.md#harnesses-for-the-llm).
   - The plan for more patterns of a branch is the designer's own idea. Only the plan is approved.
+- 1 January 2027, 22:11, passed on by vb-advisor ("sure sounds good." to "Should I tell vb-build to go with a for Q659, Q660 and Q661?"):
+  - Q659 a: [first measure LLVM's scheduler before register allocation](decisions.md#runs-of-the-optimization-harness) on all four real ISAs. Then the designer decides.
+  - Q660 a, Q661 a: [a trial of cheaper branches](decisions.md#runs-of-the-optimization-harness), never merged, after the runs of Q645 and Q648.
+- 1 January 2027, 22:20, passed on by vb-advisor ("yes I agree. with Q and adding ideas to future work."):
+  - Q662 b: ["where the time goes"](decisions.md#harnesses-for-the-llm) is measured again from the start after every new build of LLVM.
+  - Three ideas go on the list of [future work](next-steps.md#future-experiments): runs on ARM, an experiment with signal processing, and compilers for restricted ISAs. Nothing of it is built or started.
+- 1 January 2027, 22:52, passed on by vb-advisor ("ok sounds good."): Q663 a, with [another wording](decisions.md#details-of-the-optimization-harness) of the sentence about comparisons in both prompts.
+- 1 January 2027, 23:52, passed on by vb-advisor ("sounds good."): Q664 a, [library functions that fail because of the tool](decisions.md#details-of-the-optimization-harness) are treated like programs. Not built yet.
 
 ## 5. Merged pull requests
 

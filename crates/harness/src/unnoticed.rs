@@ -22,8 +22,9 @@ pub struct Unnoticed<'m> {
     pub new: Vec<Marked<'m>>,
 }
 
-/// One text for each rule for which the costs do not show that the change is right. None if
-/// they allow all of it. An error says nothing about the rules.
+/// A text for each rule for which the costs do not show that the change is right. A new `select`
+/// rule can have a second one, which says that one comparison has no answer. None if they allow all
+/// of it. An error says nothing about the rules.
 pub fn cost_objections(
     cases: &Arc<KnownCases>,
     change: &Unnoticed,
@@ -68,17 +69,22 @@ pub fn cost_objections(
     };
     found.extend(ask(&removed, None)?.into_iter().flatten());
     let answers = ask(&added, Some("unnoticed twice"))?;
-    for ((_, rule), objection) in added.iter().zip(answers) {
-        let Some(objection) = objection else { continue };
+    for ((_, rule), objections) in added.iter().zip(answers) {
+        if objections.is_empty() {
+            continue;
+        }
         let own = change.new.iter().find(|new| new.rule().name == rule.name);
         // Perhaps the accepted rules alone are a reason. Then the agent hears that.
         let alone = match own.filter(|own| !is_combine(own.rule())) {
             Some(own) => {
                 ask(&[with(&change.before, own)], Some("unnoticed without gain"))?.remove(0)
             }
-            None => None,
+            None => vec![],
         };
-        found.push(alone.unwrap_or(objection));
+        found.extend(match alone.is_empty() {
+            true => objections,
+            false => alone,
+        });
     }
     Ok(found)
 }
@@ -105,16 +111,26 @@ fn about(rule: &Rule, what: &str, more: &[(&str, &dyn std::fmt::Display)]) -> St
 }
 
 /// `no_gain` is the text for a new `select` rule that saves nothing. A removed rule has none.
-fn objection(rule: &Rule, no_gain: Option<&str>, comparisons: Vec<Known>) -> Option<String> {
+fn objection(rule: &Rule, no_gain: Option<&str>, comparisons: Vec<Known>) -> Vec<String> {
     if no_gain.is_none() || is_combine(rule) {
-        return objection_to(rule, no_gain, &all_cases(comparisons));
+        let objection = objection_to(rule, no_gain, &all_cases(comparisons));
+        return objection.into_iter().collect();
     }
     // A new `select` rule only has to be better in one comparison (Q650).
     let each = comparisons.iter();
     let each: Option<Vec<_>> = each
         .map(|known| objection_to(rule, no_gain, known))
         .collect();
-    each?.into_iter().next()
+    // The first text is enough, but if another comparison has no answer, the agent hears that too.
+    let has_answer =
+        |known: &Known| matches!(known, Ok(sides) if !sides.iter().any(|side| side.is_estimate));
+    let texts = each.unwrap_or_default().into_iter().zip(&comparisons);
+    let shown = texts
+        .enumerate()
+        .filter(|(at, (_, known))| *at == 0 || !has_answer(known));
+    let mut shown: Vec<_> = shown.map(|(_, (text, _))| text).collect();
+    shown.dedup();
+    shown
 }
 
 /// The same with the cases that count together.
@@ -155,7 +171,7 @@ fn objection_to(rule: &Rule, no_gain: Option<&str>, known: &Known) -> Option<Str
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::time::Duration;
+    use std::{iter, time::Duration};
 
     use isa_abi::Abi;
     use isa_spec::machine::Machine;
@@ -169,7 +185,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::{
         common::{LIMIT, model, model_within},
-        worthwhile::ESTIMATED,
+        worthwhile::{ESTIMATED, Undecided},
     };
 
     const ADD: &str = "select add\n(add $a $b)\nADD rd=$dst ra=$a rb=$b";
@@ -358,6 +374,26 @@ pub(crate) mod tests {
             "Without `equal`",
         );
         assert_eq!(asked_on(or1k(), &rules[1..], &[], &[EQUAL]), [""; 0]);
+    }
+
+    /// The agent hears about the costs, and that one answer is missing.
+    #[test]
+    fn a_comparison_without_an_answer_is_named_too() {
+        let set = RuleSet::parse(model("toymin"), &[ADD, TURNED].join("\n\n")).unwrap();
+        let asked = |missing: Option<&str>| {
+            let cases = KnownCases::new(model("toymin"));
+            let rule = iter::once((&set, &set.rules[1]));
+            let texts = compare_all(&cases, rule, |rule, mut known| {
+                known.extend(missing.map(|why| Err((Undecided::Pattern, why.into()))));
+                objection(rule, Some("unnoticed without gain"), known)
+            });
+            texts.unwrap().remove(0)
+        };
+        refused(&asked(None), "for the same cost");
+        let both = asked(Some("it took too long"));
+        assert_eq!(both.len(), 2, "{both:?}");
+        assert!(both[0].contains("for the same cost"), "{both:?}");
+        assert!(both[1].ends_with("it took too long"), "{both:?}");
     }
 
     /// An optimization of RV32IM wanted to replace these two by one for more masks each, and could
