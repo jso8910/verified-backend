@@ -76,12 +76,15 @@ pub fn serve_optimization<T>(
     run: &Optimization,
     action: impl FnOnce(&Server) -> T,
 ) -> Result<T, String> {
+    let shows_shares = run.shows_shares();
     let roles = [Role::Agent, Role::Orchestrator, Role::Reporter];
     let call = |agent: &str, tool: &str, arguments: &Value| {
         written(run.call_json(agent, tool, arguments)?)
     };
     serve_roles(
-        roles.map(|role| (role, tools_of(role))).into(),
+        roles
+            .map(|role| (role, tools_of(role, shows_shares)))
+            .into(),
         call,
         action,
     )

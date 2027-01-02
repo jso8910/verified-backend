@@ -293,6 +293,22 @@ not known. It changes the program before instructions are chosen, and the tool c
 
 {{share}} of the cycles are for copies, spills, saved registers, the stack pointer and long jumps. They are already part of the shares of rules, so do not add them
 
+### changed shares
+
+The submission makes the programs slower. These are the rules whose share of the benchmark's cycles at -O2 changed most. Each share is a part of all cycles with the same set of rules, so it also changes if other rules take more or fewer cycles. Rules of the kinds `rewrite` and `combine` write no instruction, so this list does not show what they do
+
+### changed shares, none
+
+The submission makes the programs slower, but no rule's share of the benchmark's cycles at -O2 changed by 0.1 percentage points or more. Rules of the kinds `rewrite` and `combine` write no instruction, so this does not show what they do
+
+### changed share
+
+{{rule}}: {{accepted}} with the accepted rules, {{submission}} with the submission
+
+### changed share, replaced
+
+{{rule}}: {{accepted}} with the accepted rules, {{submission}} with the submission, which replaces this rule
+
 ### more shares
 
 Call this again with `{{name}}` as `after` for the next rules
@@ -622,6 +638,26 @@ The agent {{agent}} of the area {{area}} has reported a problem. `overview` show
 ### run ended
 
 the run has ended already
+
+### end refused
+
+The run has not ended, because more than half of the budget is left, and at least one more round is possible. {{areas}}If you still want to end the run, call `end_run` again
+
+### end refused, areas
+
+These areas ended because their token limit was used up: {{areas}}. A note can have ideas that nobody has tried yet. `read_notes` shows the text of a note if you give its `name` and its `agent`.
+
+### end refused, notes
+
+{{area}}, where the agent `{{agent}}` has the notes {{notes}}
+
+### end refused, no notes
+
+{{area}}, where nobody wrote a note
+
+### end refused, more notes
+
+and {{count}} more
 
 ### area name
 

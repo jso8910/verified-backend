@@ -1152,7 +1152,7 @@ fn an_answer_counts_from_the_next_call_on() {
     let refused = submit(&run, "b", WRONG, json!([])).unwrap();
     assert_eq!(refused["state"], "refused", "{refused}");
     assert_eq!(news(&run, "b"), [""; 0]);
-    run.process_stopped("b").unwrap();
+    run.process_stopped("b", false).unwrap();
     let again = news(&run, "b");
     assert!(
         again.len() == 1 && again[0].contains("submission 1"),
@@ -1170,7 +1170,7 @@ fn an_answer_counts_from_the_next_call_on() {
         let answer = accept_and_work(&run, "b", 2).unwrap();
         assert_eq!(answer["is_accepted"], false, "{answer}");
         assert_eq!(news(&run, "b"), [""; 0]);
-        run.process_stopped("b").unwrap();
+        run.process_stopped("b", false).unwrap();
         assert_eq!(news(&run, "b"), expected);
     }
     let answer = accept_and_work(&run, "b", 2).unwrap();
@@ -1202,7 +1202,7 @@ fn an_answer_to_a_stopped_process_shows_nothing() {
         thread::scope(|scope| {
             let accepts = scope.spawn(|| accept(&run, "b", 1).unwrap());
             wait_for("the renewal", || has("\"renewed\""));
-            run.process_stopped("b").unwrap();
+            run.process_stopped("b", false).unwrap();
             let look = || {
                 let arguments = json!({ "submission": 1, "wait": true });
                 call(&run, "b", "work_list", arguments).unwrap()
@@ -1210,7 +1210,7 @@ fn an_answer_to_a_stopped_process_shows_nothing() {
             let shows = looks.then(|| {
                 let shows = scope.spawn(look);
                 wait_for("the call", || has("\"wait\":true"));
-                run.process_stopped("b").unwrap();
+                run.process_stopped("b", false).unwrap();
                 shows
             });
             scope.spawn(|| run.keep_working(|| stop.load(Ordering::Relaxed)).unwrap());

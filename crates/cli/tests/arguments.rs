@@ -290,11 +290,23 @@ fn prints_what_the_agents_of_an_optimization_get() {
     }
     assert!(!with.contains("No search has looked"));
     assert!(without.contains("No search has looked"));
-    assert!(
-        !vb(&["prompt", "optimization", "rv32im", "--without"])
-            .status
-            .success()
-    );
+    let options = ["--with-shares", "--without-search"];
+    let both = print(&options);
+    assert_eq!(both, print(&[options[1], options[0]]));
+    for (text, before) in [(print(&options[..1]), &with), (both, &without)] {
+        assert!(text.contains("`time_shares`") && !before.contains("time_shares"));
+        let searched = "No search has looked";
+        assert_eq!(text.contains(searched), before.contains(searched));
+    }
+    for wrong in [
+        &["--without"][..],
+        &["--with-shares", "--with-shares"],
+        &["--with-shares", "1"],
+        &["--keep-start-rules", "1"],
+    ] {
+        let arguments = [&["prompt", "optimization", "rv32im"], wrong].concat();
+        assert!(!vb(&arguments).status.success(), "{wrong:?}");
+    }
     assert!(!vb(&["prompt", "optimization", "toyflags"]).status.success());
 }
 

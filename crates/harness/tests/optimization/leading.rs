@@ -1,6 +1,12 @@
 //! The tools of the orchestrator and of the agent of the final report. The test plays the
 //! runner.
-use std::{fs, path::PathBuf, sync::mpsc, thread, time::Duration};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::mpsc,
+    thread,
+    time::Duration,
+};
 
 use harness::{
     Idea, Job, Leading, Optimization, Settings,
@@ -65,12 +71,34 @@ pub fn place(run: &Optimization, group: usize, area: &str, agent: &str) {
 }
 
 pub fn end(run: &Optimization, group: usize) {
+    end_because(run, group, "nothing more to do");
+}
+
+fn end_because(run: &Optimization, group: usize, reason: &str) {
     let event = RunnerEvent::GroupEnded {
         round: 0,
         group,
-        reason: "nothing more to do".into(),
+        reason: reason.into(),
     };
     run.record_runner(event).unwrap();
+}
+
+fn try_end_run(run: &Optimization, agent: &str) -> Result<Value, String> {
+    call(run, agent, "end_run", json!({ "note": "n" }))
+}
+
+/// Why the tool does not end the run yet.
+fn refused(run: &Optimization, agent: &str) -> String {
+    let why = try_end_run(run, agent).unwrap_err();
+    assert!(why.starts_with("The run has not ended"), "{why}");
+    assert!(why.ends_with("call `end_run` again"), "{why}");
+    why
+}
+
+/// While a round and more than half of the budget are left.
+pub fn end_early(run: &Optimization) {
+    refused(run, "o");
+    try_end_run(run, "o").unwrap();
 }
 
 /// The areas `sums` with the agent `a`, and `shifts` with `b`.
@@ -165,6 +193,171 @@ fn starts_only_what_the_settings_and_the_areas_allow() {
     call(&run, "o", "end_run", json!({ "note": "" })).unwrap_err();
 }
 
+/// Q647: only if a round and more than half of the budget are left.
+#[test]
+fn only_an_early_end_is_refused() {
+    for (name, used, is_enough, is_last, is_refused) in [
+        ("end-early", 49, true, false, true),
+        ("end-at-half", 50, true, false, false),
+        ("end-without-a-round", 0, true, true, false),
+        ("end-without-the-budget-for-one", 0, false, false, false),
+    ] {
+        let (run, folder) = begin(model("toymin"), name);
+        if is_last {
+            let last = Leading {
+                rounds: 1,
+                ..LEADING
+            };
+            run.lead_with(last);
+        }
+        two_agents(&run);
+        run.budget_is(used, is_enough);
+        // The agents come first, and this is not the refusal that comes once.
+        let why = try_end_run(&run, "o").unwrap_err();
+        assert!(why.contains("`sums`, `shifts`"), "{name}: {why}");
+        end(&run, 0);
+        end(&run, 1);
+        if is_refused {
+            // No area ended at its limit, so the answer names none.
+            assert!(!refused(&run, "o").contains("read_notes"), "{name}");
+        }
+        try_end_run(&run, "o").unwrap_or_else(|why| panic!("{name}: {why}"));
+        assert_eq!(refused_count(&folder), usize::from(is_refused), "{name}");
+    }
+    // Nobody asks the orchestrator if the run must end.
+    let (run, folder) = begin(model("toymin"), "forced-end");
+    run.begin_report("r").unwrap();
+    assert_eq!(refused_count(&folder), 0);
+}
+
+fn refused_count(folder: &Path) -> usize {
+    let is_it = |event: &&OptimizationEvent| matches!(event, OptimizationEvent::EndRefused { .. });
+    happened(folder).iter().filter(is_it).count()
+}
+
+/// Of all rounds, the newest first. The orchestrator reads the notes itself.
+#[test]
+fn the_refusal_names_the_areas_at_their_limit() {
+    let limit = harness::LIMIT_USED;
+    let begin = |name| {
+        let mut settings = settings();
+        settings.listed_characters = 200;
+        begin_with(model("toymin"), name, settings).0
+    };
+    let run = begin("end-areas");
+    two_agents(&run);
+    note(&run, "a", "empty", "");
+    note(&run, "a", "long", &"word ".repeat(30));
+    // The notes stay with the area if another agent takes over.
+    run.take_over("a", "a2").unwrap();
+    end_because(&run, 0, limit);
+    note(&run, "b", "unused", "not at the limit");
+    end(&run, 1);
+    call(&run, "o", "end_round", json!({})).unwrap();
+    let why = refused(&run, "o");
+    let expected = "limit was used up: `sums`, where the agent `a2` has the notes `empty`, `long`.";
+    assert!(why.contains(expected), "{why}");
+    assert!(!why.contains("word") && !why.contains("shifts"), "{why}");
+    let read = json!({ "agent": "a2", "name": "long" });
+    let read = call(&run, "o", "read_notes", read).unwrap();
+    assert!(read.to_string().contains("word word"), "{read}");
+
+    let run = begin("end-rounds");
+    two_agents(&run);
+    for number in 0..30 {
+        note(&run, "b", &format!("idea-{number:02}"), "a note");
+    }
+    end_because(&run, 0, limit);
+    end_because(&run, 1, limit);
+    call(&run, "o", "end_round", json!({})).unwrap();
+    let more = Leading {
+        rounds: 3,
+        ..LEADING
+    };
+    run.lead_with(more);
+    call(&run, "o", "start_agent", wanted("more", &["(xor _ _)"])).unwrap();
+    place(&run, 2, "more", "c");
+    note(&run, "c", "newest", "a note");
+    end_because(&run, 2, limit);
+    let why = refused(&run, "o");
+    let expected = "used up: `more`, where the agent `c` has the notes `newest`; \
+                    `shifts`, where the agent `b` has the notes `idea-00`, `idea-01`";
+    assert!(why.contains(expected), "{why}");
+    let last = "; `sums`, where nobody wrote a note. A note can";
+    assert!(why.contains(last), "{why}");
+    let shown = why.matches("`idea-").count();
+    assert!((2..30).contains(&shown), "{why}");
+    let more = format!(" and {} more; `sums`", 30 - shown);
+    assert!(why.contains(&more), "{why}");
+}
+
+/// The refusal comes once for the whole run. But whoever did not hear it hears it again.
+#[test]
+fn the_refusal_comes_once_if_it_was_heard() {
+    let model = model("toymin");
+    let begin = |name| {
+        let (run, folder) = begin(model, name);
+        two_agents(&run);
+        end(&run, 0);
+        end(&run, 1);
+        (run, folder)
+    };
+    let again = |run, folder: &Path| {
+        drop::<Optimization>(run);
+        let run = resume(model, folder, options()).unwrap();
+        run.lead_with(LEADING);
+        run.budget_is(37, true);
+        run
+    };
+    // A restart exactly between the refusal and the next call. Perhaps the answer got lost.
+    let (run, folder) = begin("refused-restart");
+    refused(&run, "o");
+    let run = again(run, &folder);
+    refused(&run, "o");
+    call(&run, "o", "overview", json!({})).unwrap();
+    // Now it has gone on, so the next restart changes nothing.
+    let run = again(run, &folder);
+    try_end_run(&run, "o").unwrap();
+    assert_eq!(refused_count(&folder), 2);
+
+    // The same with another orchestrator.
+    let (run, folder) = begin("refused-replaced");
+    refused(&run, "o");
+    run.take_over("o", "p").unwrap();
+    refused(&run, "p");
+    call(&run, "p", "overview", json!({})).unwrap();
+    run.take_over("p", "q").unwrap();
+    try_end_run(&run, "q").unwrap();
+    assert_eq!(refused_count(&folder), 2);
+
+    // Killed before the next call.
+    let (run, folder) = begin("refused-killed");
+    refused(&run, "o");
+    run.process_stopped("o", false).unwrap();
+    refused(&run, "o");
+    // It reads the refusal and ends its turn without a call. This survives a restart.
+    run.process_stopped("o", true).unwrap();
+    let run = again(run, &folder);
+    try_end_run(&run, "o").unwrap();
+    assert_eq!(refused_count(&folder), 2);
+
+    // In the next round, after other work. A restart of an agent does not matter.
+    let (run, folder) = begin("refused-round");
+    let more = Leading {
+        rounds: 3,
+        ..LEADING
+    };
+    run.lead_with(more);
+    refused(&run, "o");
+    call(&run, "o", "end_round", json!({})).unwrap();
+    call(&run, "o", "start_agent", wanted("more", &["(xor _ _)"])).unwrap();
+    place(&run, 2, "more", "c");
+    run.process_stopped("c", false).unwrap();
+    end(&run, 2);
+    try_end_run(&run, "o").unwrap();
+    assert_eq!(refused_count(&folder), 1);
+}
+
 /// Everything that the orchestrator must react to, and nothing twice.
 #[test]
 fn the_orchestrator_hears_what_is_new() {
@@ -227,7 +420,7 @@ fn waiting_always_ends() {
         ("stopped", |run| run.stop_waiting(), "the run stops"),
         (
             "process",
-            |run| run.process_stopped("o").unwrap(),
+            |run| run.process_stopped("o", false).unwrap(),
             "the run stops",
         ),
         (
@@ -318,7 +511,7 @@ fn no_news_are_lost() {
     run.lead_with(LEADING);
     assert_eq!(wait(&run)["news"], first["news"]);
     // Its process stopped, and perhaps the answer has not arrived.
-    run.process_stopped("o").unwrap();
+    run.process_stopped("o", false).unwrap();
     assert_eq!(wait(&run)["news"], first["news"]);
     run.take_over("o", "p").unwrap();
     let again = call(&run, "p", "wait_for_news", json!({})).unwrap();
@@ -406,7 +599,7 @@ fn another_agent_writes_the_report() {
     assert!(found.to_string().contains("ADD"), "{found}");
     end(&run, 0);
     end(&run, 1);
-    call(&run, "o", "end_run", json!({ "note": "n" })).unwrap();
+    end_early(&run);
     call(&run, "o", "write_report", json!({ "text": "r" })).unwrap_err();
     run.begin_report("r").unwrap();
     let all = call(&run, "r", "overview", json!({})).unwrap();
@@ -520,7 +713,7 @@ fn leading_continues_wherever_it_was_killed() {
     end(&run, 0);
     end(&run, 1);
     call(&run, "o", "end_round", json!({})).unwrap();
-    call(&run, "o", "end_run", json!({ "note": "n" })).unwrap();
+    end_early(&run);
     drop(run);
     let text = fs::read_to_string(log(&folder)).unwrap();
     let all: Vec<_> = text.lines().collect();
@@ -541,6 +734,7 @@ fn leading_continues_wherever_it_was_killed() {
         fs::write(log(&folder), all[..count].join("\n") + "\n").unwrap();
         let run = resume(model, &folder, options()).unwrap_or_else(|e| panic!("{count}: {e}"));
         run.lead_with(LEADING);
+        run.budget_is(37, true);
         let wants = events[..count].iter().filter(|event| {
             let Event::Optimization(happened) = event else {
                 return false;
@@ -564,7 +758,20 @@ fn leading_continues_wherever_it_was_killed() {
         let is_over = run.last_note().unwrap().is_some();
         let wanted = run.wanted().unwrap();
         let is_working = wanted.iter().any(|one| one.has_ended.is_none());
-        let ended = call(&run, "o", "end_run", json!({ "note": "again" }));
+        // Only a call after the refusal shows that the orchestrator has heard it.
+        let refusal = |event: &Event| {
+            let Event::Optimization(happened) = event else {
+                return false;
+            };
+            matches!(happened, OptimizationEvent::EndRefused { .. })
+        };
+        let refusal = events[..count].iter().position(refusal);
+        let is_call = |event: &Event| matches!(event, Event::Called { .. });
+        let has_heard = refusal.is_some_and(|at| events[at..count].iter().any(is_call));
+        if !is_over && !is_working && !has_heard {
+            refused(&run, "o");
+        }
+        let ended = try_end_run(&run, "o");
         assert_eq!(ended.is_ok(), !is_over && !is_working, "{count}: {ended:?}");
     }
 }

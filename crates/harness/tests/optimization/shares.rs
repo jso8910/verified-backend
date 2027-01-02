@@ -1,5 +1,7 @@
 //! Which share of the cycles belongs to each rule, with the stand-in for LLVM of
 //! `common/measured.rs`. `marked/` has the same programs with marks.
+use std::time::Instant;
+
 use super::{
     accepting::accept,
     leading::LEADING,
@@ -296,7 +298,8 @@ fn a_failure_leaves_no_numbers() {
 
 /// How often each program was compiled for the shares, without and with marks.
 fn compiled(test: &Test) -> [usize; 3] {
-    let files = fs::read_to_string(test.stand_in.place.join("shared")).unwrap();
+    // Before the first one, there is no file.
+    let files = fs::read_to_string(test.stand_in.place.join("shared")).unwrap_or_default();
     let count = |index| {
         let name = format!("/{index}-O2");
         files.lines().filter(|file| file.contains(&name)).count()
@@ -584,6 +587,254 @@ fn the_end_of_the_work_ends_the_measurement() {
     assert_eq!(test.failures(), [""; 0]);
 }
 
+/// What an agent sees about this submission. The field is checked for names and code.
+fn changed_shares(run: &Optimization, number: u64) -> Option<Vec<String>> {
+    let shown = show(run, "a", number)["measured"].clone();
+    assert!(shown["totals"].is_array(), "{shown}");
+    let asked = json!({ "agent": "a", "submission": number });
+    let other = call(run, "o", "overview", asked).unwrap();
+    let changes = shown.get("changed_shares")?;
+    assert!(other.to_string().contains(&changes.to_string()), "{other}");
+    let text = changes.to_string();
+    for name in NAMES.iter().chain(&["$", "(", "rd="]) {
+        assert!(!text.contains(name), "{name}: {text}");
+    }
+    let note = changes["note"].as_str().unwrap();
+    assert!(note.starts_with("The submission makes the programs slower"));
+    Some(lines_of(changes))
+}
+
+fn submit_and_measure(run: &Optimization, number: u64, rules: &str, replaces: Value) {
+    submit(run, "a", rules, replaces).unwrap();
+    assert_eq!(finish(run, "a", number)["state"], "measured");
+}
+
+/// One rule for each of the 10 cycles of the accepted rules, and one of its own for each of the
+/// 12 cycles with the submission.
+#[test]
+fn a_slower_submission_shows_the_largest_changes() {
+    let test = test("slower");
+    let run = start(&test);
+    let listed = call(&run, "a", "list_rules", json!({ "others": true })).unwrap();
+    let rules = listed["rules"].as_array().unwrap().iter();
+    let names = rules.map(|rule| rule["id"]["name"].as_str().unwrap());
+    let mut names: Vec<_> = names.take(RUNS + 3).collect();
+    let marks: Vec<_> = names.iter().copied().enumerate().collect();
+    test.stand_in
+        .write("marked/program", marked(RUNS, OTHERS, 0, &marks));
+    let marks: Vec<_> = (0..RUNS + 5).map(|index| (index, "sub_add")).collect();
+    test.stand_in
+        .write("marked/with/sub_add", marked(RUNS + 2, OTHERS, 0, &marks));
+    submit_and_measure(&run, 1, SUB_ADD, json!([]));
+    let shown = changed_shares(&run, 1).unwrap();
+    // The new one changes most, and the others by the same, so their names decide. One of these
+    // 11 has no place.
+    names.sort_unstable();
+    let old = names[..9]
+        .iter()
+        .map(|name| format!("{name}: 10.0% with the accepted rules, 0% with the submission"));
+    let new = "sub_add: 0% with the accepted rules, 100.0% with the submission".to_owned();
+    assert_eq!(shown, Vec::from_iter([new].into_iter().chain(old)));
+    assert_eq!(accept(&run, "a", 1).unwrap()["is_accepted"], false);
+    // The table is no new answer, and is not measured again.
+    assert_eq!(changed_shares(&run, 1).as_ref(), Some(&shown));
+    assert_eq!(compiled(&test), [4; 3]);
+
+    // The programs with the accepted rules are still there for the shares in the background,
+    // and those of the submission never replace them.
+    work_until_nothing_is_left(&run);
+    assert!(share_of(&run, names[0]).unwrap().starts_with("10.0%"));
+    assert_eq!(share_of(&run, "sub_add"), None);
+    assert_eq!(compiled(&test), [4; 3]);
+
+    // The table is in the log, and not measured again after a restart.
+    drop(run);
+    let run = test.resume();
+    run.lead_with(LEADING);
+    // The result only counts after this program has proved the rules too.
+    assert_eq!(finish(&run, "a", 1)["state"], "measured");
+    assert_eq!(changed_shares(&run, 1), Some(shown));
+    assert_eq!(test.failures(), [""; 0]);
+    assert_eq!(test.results().len(), 1);
+}
+
+/// The line says that it is another rule. A rule with the same share is not in the list.
+#[test]
+fn a_replaced_rule_has_one_line() {
+    let test = test("same-name");
+    let marks = |name| {
+        [
+            (0, name),
+            (1, "add"),
+            (2, "add"),
+            (3, "add"),
+            (4, "add"),
+            (5, "add"),
+        ]
+    };
+    let old = marked(RUNS, OTHERS, 0, &marks("shl_constant")[..]);
+    test.stand_in.write("marked/program", old);
+    let mut with = marks("shl_constant").to_vec();
+    with.extend([(6, "add"), (7, "shl_constant")]);
+    test.stand_in
+        .write("marked/with/sub_add", marked(RUNS + 2, OTHERS, 0, &with));
+    let run = start(&test);
+    let old = id(&run, "a", "shl_constant");
+    let same_name = ADD_SUB.replace("add_sub", "shl_constant");
+    submit_and_measure(&run, 1, &format!("{same_name}\n\n{SUB_ADD}"), json!([old]));
+    let line = "shl_constant: 10.0% with the accepted rules, 16.7% with the submission, \
+                which replaces this rule";
+    assert_eq!(changed_shares(&run, 1).unwrap(), [line]);
+    assert_eq!(test.failures(), [""; 0]);
+}
+
+/// Otherwise a missing table would look like an error.
+#[test]
+fn the_answer_says_that_no_share_changed() {
+    let test = test("no-change");
+    let run = start(&test);
+    // No instruction has a mark, so the share of each rule is 0 on both sides.
+    submit_and_measure(&run, 1, SUB_ADD, json!([]));
+    assert_eq!(changed_shares(&run, 1).unwrap(), [""; 0]);
+    let note = &show(&run, "a", 1)["measured"]["changed_shares"];
+    let expected = "The submission makes the programs slower, but no rule's share of the \
+                    benchmark's cycles at -O2 changed by 0.1 percentage points or more. Rules of \
+                    the kinds `rewrite` and `combine` write no instruction, so this does not \
+                    show what they do";
+    assert_eq!(note, &json!({ "note": expected }));
+    assert_eq!(test.failures(), [""; 0]);
+}
+
+/// Then the answer is as it was without the table, and nobody measures marks.
+#[test]
+fn only_a_slower_submission_shows_changed_shares() {
+    let test = test("not-slower");
+    let run = start(&test);
+    // Those of the accepted rules, in the background.
+    work_until_nothing_is_left(&run);
+    assert_eq!(compiled(&test), [2; 3]);
+    submit_and_measure(&run, 1, ADD_SUB, json!([]));
+    assert_eq!(changed_shares(&run, 1), None);
+    // The cycles stay the same.
+    let larger = program(RUNS, OTHERS + 5, 0);
+    test.stand_in.write("with/double", larger);
+    submit_and_measure(&run, 2, DOUBLE, json!([]));
+    assert_eq!(changed_shares(&run, 2), None);
+    // Two programs are slower, and the third one never ends in time.
+    test.stand_in
+        .write("with/sub_add-2-O2", program(1010, 0, 0));
+    submit_and_measure(&run, 3, SUB_ADD, json!([]));
+    assert_eq!(changed_shares(&run, 3), None);
+    test.stand_in.remove("with/sub_add-2-O2");
+    assert_eq!(compiled(&test), [2; 3]);
+    assert_eq!(test.failures(), [""; 0]);
+}
+
+/// The agent gets its result at once, and only the log says why the table is missing.
+#[test]
+fn a_failure_of_the_marked_programs_leaves_the_result() {
+    for (name, expected) in [("tool", "second"), ("marks", "`nobody`")] {
+        let test = test(&format!("changed-{name}"));
+        let run = start(&test);
+        match name {
+            "tool" => test.stand_in.write("killed-shares-1-O2", ""),
+            _ => {
+                let wrong = marked(RUNS + 2, OTHERS, 0, &[(0, "nobody")]);
+                test.stand_in.write("marked/with/sub_add", wrong);
+            }
+        }
+        submit_and_measure(&run, 1, SUB_ADD, json!([]));
+        assert_eq!(changed_shares(&run, 1), None, "{name}");
+        // The background fails for a reason of its own, and says so with another text.
+        let start = "the changed shares of the rules are not known: ";
+        let failures = test.failures().into_iter();
+        let failures: Vec<_> = failures.filter(|why| why.starts_with(start)).collect();
+        let [failure] = &failures[..] else {
+            panic!("{name}: {failures:?}");
+        };
+        assert!(failure.contains(expected), "{failure}");
+        for agent in ["a", "o"] {
+            let arguments = match agent {
+                "a" => ("work_list", json!({ "submission": 1 })),
+                _ => ("overview", json!({ "agent": "a", "submission": 1 })),
+            };
+            let answer = call(&run, agent, arguments.0, arguments.1).unwrap();
+            assert!(!answer.to_string().contains("changed shares"), "{answer}");
+        }
+        assert_eq!(test.results().len(), 1, "{name}");
+    }
+}
+
+/// The shares in the background and the submission need the same accepted rules. One after the
+/// other measures them. If this fails, they overlapped. It could only miss that, on a computer
+/// where the submission needs more than 2 seconds to get to its shares.
+#[test]
+fn the_background_gives_way_to_a_slower_submission() {
+    let test = test("changed-both");
+    let marks = [(0, "sub_add"), (1, "add")];
+    test.stand_in
+        .write("marked/with/sub_add", marked(RUNS + 2, OTHERS, 0, &marks));
+    let run = start(&test);
+    let results = || fs::read_to_string(log(&test.folder).with_file_name("measured.txt")).ok();
+    let before = results();
+    test.stand_in.write("hold-shares", "");
+    let stop = AtomicBool::new(false);
+    thread::scope(|scope| {
+        let _stop = Stop(&stop);
+        for _ in 0..2 {
+            scope.spawn(|| run.keep_working(|| stop.load(Ordering::Relaxed)).unwrap());
+        }
+        wait_for("the shares", || compiled(&test) == [1; 3]);
+        during_a_measurement(&test, || submit(&run, "a", SUB_ADD, json!([])).unwrap());
+        // The results of the submission are new in the file.
+        wait_for("the normal measurement", || results() != before);
+        // Only its shares are missing now, and the other measurement still holds all three
+        // programs.
+        let end = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < end && compiled(&test) == [1; 3] {
+            thread::sleep(Duration::from_millis(20));
+        }
+        let now = (compiled(&test), show(&run, "a", 1)["state"].clone());
+        // First, because a failure would wait for the programs.
+        test.stand_in.remove("hold-shares");
+        assert_eq!(now, ([1; 3], json!("being_measured")));
+        wait_for("the result", || show(&run, "a", 1)["state"] == "measured");
+    });
+    let lines = [
+        "add: 0% with the accepted rules, 8.3% with the submission",
+        "sub_add: 0% with the accepted rules, 8.3% with the submission",
+    ];
+    assert_eq!(changed_shares(&run, 1).unwrap(), lines);
+    assert_eq!(test.failures(), [""; 0]);
+}
+
+/// As for the normal measurement: the run waits for it, and the result is complete.
+#[test]
+fn a_stop_does_not_cut_the_changed_shares() {
+    let test = test("changed-stop");
+    let marks = [(0, "sub_add")];
+    test.stand_in
+        .write("marked/with/sub_add", marked(RUNS + 2, OTHERS, 0, &marks));
+    let run = start(&test);
+    submit(&run, "a", SUB_ADD, json!([])).unwrap();
+    test.stand_in.write("hold-shares", "");
+    let stop = AtomicBool::new(false);
+    thread::scope(|scope| {
+        let _stop = Stop(&stop);
+        scope.spawn(|| run.keep_working(|| stop.load(Ordering::Relaxed)).unwrap());
+        // The submission comes first, so these are its shares.
+        wait_for("the shares", || {
+            test.stand_in.place.join("sharing").exists()
+        });
+        assert_eq!(test.results().len(), 0);
+        stop.store(true, Ordering::Relaxed);
+        test.stand_in.remove("hold-shares");
+    });
+    let line = "sub_add: 0% with the accepted rules, 8.3% with the submission";
+    assert_eq!(changed_shares(&run, 1).unwrap(), [line]);
+    assert_eq!(test.failures(), [""; 0]);
+}
+
 /// A `combine` rule writes no instruction. The agent of the final report sees the shares only
 /// in the list of rules.
 #[test]
@@ -677,6 +928,59 @@ fn a_long_list_has_several_parts() {
     assert!(error.contains("nobody"), "{error}");
 }
 
+/// The stand-in has compiled a program for the shares. `sharing` is only there while it is held.
+fn has_measured(test: &Test) -> bool {
+    test.stand_in.place.join("shared").exists()
+}
+
+/// Nobody can switch it on or off later, and another optimization of the run chooses for itself.
+#[test]
+fn the_start_decides_for_the_whole_optimization() {
+    let mut test = test("start");
+    drop(start(&test));
+    assert!(!has_measured(&test));
+    test.options.shows_shares = false;
+    let run = test.resume();
+    assert!(run.shows_shares());
+    work_until_nothing_is_left(&run);
+    assert!(are_known(&run) && has_measured(&test));
+    test.stand_in.remove("shared");
+
+    // While the first one is open, and from its rules after it has stopped.
+    let names = (RUN, "other");
+    let other = try_start(model("toymin"), &test.folder, names, test.options.clone()).unwrap();
+    assert!(run.shows_shares() && !other.shows_shares());
+    drop((run, other));
+    let after = super::from::try_after(&test, NAME, "after").unwrap();
+    assert!(!after.shows_shares());
+    drop(after);
+    test.options.shows_shares = true;
+    let after = super::from::try_after(&test, "after", "again").unwrap();
+    assert!(after.shows_shares());
+    drop(after);
+
+    let resume = |name: &str| {
+        let options = test.options.clone();
+        try_resume(model("toymin"), &test.folder, (RUN, name), options)
+    };
+    assert!(resume(NAME).unwrap().shows_shares());
+    let error = resume("other").map(drop).unwrap_err();
+    assert!(error.contains("other started without --with-shares"));
+    // A log from before the option.
+    let text = fs::read_to_string(log(&test.folder)).unwrap();
+    let field = "\"shows_shares\":true,";
+    assert!(text.contains(field));
+    fs::write(log(&test.folder), text.replace(field, "")).unwrap();
+    let error = resume(NAME).map(drop).unwrap_err();
+    assert!(error.contains("started without --with-shares"), "{error}");
+    test.options.shows_shares = false;
+    let run = test.resume();
+    assert!(!run.shows_shares());
+    work_until_nothing_is_left(&run);
+    assert!(!has_measured(&test));
+    ask(&run, "a", "time_shares", json!({})).unwrap_err();
+}
+
 /// Without the setting, nobody hears of it, and nothing is measured.
 #[test]
 fn nobody_hears_of_it_if_it_is_switched_off() {
@@ -692,5 +996,36 @@ fn nobody_hears_of_it_if_it_is_switched_off() {
         let listed = ask(&run, agent, "list_rules", json!({})).unwrap();
         assert!(!listed.to_string().contains("share"), "{listed}");
     }
-    assert!(!test.stand_in.place.join("sharing").exists());
+    assert!(!has_measured(&test));
+}
+
+/// Q665: the table comes without the option too, but nothing else of the shares.
+#[test]
+fn a_slower_submission_shows_its_table_without_the_option() {
+    let mut test = test("table-alone");
+    test.options.shows_shares = false;
+    let marks = [(0, "sub_add")];
+    test.stand_in
+        .write("marked/with/sub_add", marked(RUNS + 2, OTHERS, 0, &marks));
+    let run = start(&test);
+    work_until_nothing_is_left(&run);
+    assert!(!has_measured(&test));
+    submit_and_measure(&run, 1, SUB_ADD, json!([]));
+    let line = "sub_add: 0% with the accepted rules, 8.3% with the submission";
+    assert_eq!(changed_shares(&run, 1).unwrap(), [line]);
+    let once = compiled(&test);
+    work_until_nothing_is_left(&run);
+    assert_eq!(compiled(&test), once);
+    for agent in ["a", "o"] {
+        let error = ask(&run, agent, "time_shares", json!({})).unwrap_err();
+        assert!(!error.contains("share of"), "{error}");
+        let listed = ask(&run, agent, "list_rules", json!({})).unwrap();
+        assert!(!listed.to_string().contains("share"), "{listed}");
+    }
+    drop(run);
+    let run = test.resume();
+    run.lead_with(LEADING);
+    assert_eq!(finish(&run, "a", 1)["state"], "measured");
+    assert_eq!(changed_shares(&run, 1).unwrap(), [line]);
+    assert_eq!(test.failures(), [""; 0]);
 }

@@ -123,8 +123,12 @@ fn each_option_becomes_its_setting() {
     assert_eq!(options.open_questions, 5);
     assert_eq!(options.harness.proofs_at_once.get(), 16);
     assert_eq!(options.harness.check_limit.as_secs(), 600);
-    assert!(!options.keeps_start_rules);
+    assert!(!options.keeps_start_rules && !options.shows_shares);
     assert_eq!(options.removals_at_once.get(), 2);
+    for start in ["", "--from r/b", "--continue"] {
+        let options = parse("r/a", &format!("{start} {SHARES}")).unwrap();
+        assert!(options.shows_shares && !options.keeps_start_rules);
+    }
 
     let more = "--continue --raise-budget-to 2000 --unfinished 3 --note-characters 21 \
                 --question-characters 22 --proofs-at-once 23 \

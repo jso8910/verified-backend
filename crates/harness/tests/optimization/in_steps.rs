@@ -5,7 +5,7 @@ use harness::{Settings, log, rules_after};
 use super::{
     accepting::{accept, accept_and_work, measured_in_steps, together},
     base::one_start,
-    leading::{LEADING, begin_with, end, place, two_agents, wait, wanted},
+    leading::{LEADING, begin_with, end, end_early, place, two_agents, wait, wanted},
     measuring::{OTHERS, RUNS, SMALLER, Test},
     *,
 };
@@ -186,7 +186,7 @@ fn nobody_else_sees_the_steps() {
     assert_eq!(facts(&run, "c"), proved);
     end(&run, 0);
     end(&run, 1);
-    call(&run, "o", "end_run", json!({ "note": "n" })).unwrap();
+    end_early(&run);
     drop(run);
     let resume = || {
         let _starting = one_start();

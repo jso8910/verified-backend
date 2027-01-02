@@ -248,7 +248,7 @@ Built: the tool `compile`, in `crates/harness/src/compiler.rs`. [Decisions](deci
 2. **The compiler** is [one for trials](generator.md#a-compiler-for-trials). It loads all rules of the run, which are proved, from a small library. New rules need only another library, unless LLVM does not know one of their pseudo-instructions yet. Then LLVM is built again.
 3. **The build of LLVM** is `$VB_ROOT/build/run-RUN`. It runs in the background, through `scripts/heavy.sh`. The first one begins before the agents start. Until it has ended, `compile` answers that the result will be ready later. With `wait`, it waits for at most two minutes. A build has two hours, without the time that it waits for its place and for other builds (`VB_BUILD_LIMIT` of `scripts/build-llvm.sh`).
 4. **Everything is compiled with `-fomit-frame-pointer`,** as [in measurements](#measuring-a-change), so that agents see the same kind of code ([decided](decisions.md#compared-with-other-compilers) on 31 December 2026).
-5. **The C library** and the functions for division and floating-point numbers are compiled at `-O2`, once for each set of rules.
+5. **The C library** and the functions for division and floating-point numbers are compiled at `-O2`, once for each set of rules. If a program cannot be linked because a symbol is undefined, and a function failed for another reason than the rules, such as too little memory, the next call compiles all of them again.
 6. **The program** is compiled, linked and run in [the simulator](simulator.md), and what it prints is compared with the same program on this computer. Each compiler and linker gets 120 seconds and 4 GB, and the program 20 million instructions. A run does this for one program at a time. Another call without `wait` gets the answer at once that it must come again later.
 
 | What goes wrong | What the agent hears | The run |
@@ -599,7 +599,7 @@ Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-o
 
 ##### Waiting because of costs
 
-**State: partly built.** A submission can have `combine` rules. Before the proof, the tool compares what both sides cost, and the submission waits if a rule is not worthwhile. Not built: switching off accepted rules. The compiler of a measurement applies `combine` rules, so such a submission can be accepted, and the instructions for agents offer them (`BUILT` in `crates/server/src/prompt/optimization.rs`).
+**State: partly built.** A submission can have `combine` rules. Before the proof, the tool compares what both sides cost, and the submission waits if a rule is not worthwhile. Not built: switching off accepted rules. The compiler of a measurement applies `combine` rules, so such a submission can be accepted, and the instructions for agents offer them (`built` in `crates/server/src/prompt/optimization.rs`).
 
 - **Both sides are compared for each case of the constants** that the rule allows, with [the cheapest way to write each side](instruction-costs.md#the-cheapest-way-to-write-an-expression). The accepted selection rules count, without those that the submission removes, and with its own. Another `combine` rule is no way to write a side.
 - **The agent hears the costs.** For a rule that is cheaper only for some of its constants, it gets examples of both kinds.
@@ -705,7 +705,7 @@ The client, its version and the usage of the account are checked first. Once age
 
 **A wrong result is no reason to stop.** The rules stay, and the log, the report and `vb breakdown` name the program.
 
-**If the tool itself fails,** this says nothing about the rules: a program was killed or reached a limit of time or memory outside of the simulator, or the solver had no answer in time, also about the stack pointer. Or a library function did not compile for another reason than the rules, such as too little memory, without these rules or with the accepted ones. If only the accepted ones failed, nobody would notice that the function is lost. The tool makes the compiler and the library again for both sides and tries once more, and then the command stops with an error that names the operation. `--continue` goes on there.
+**If the tool itself fails,** this says nothing about the rules: a program was killed or reached a limit of time or memory outside of the simulator, or the solver had no answer in time, also about the stack pointer. Or a library function did not compile for another reason than the rules, such as too little memory, without these rules or with the accepted ones. If only the accepted ones failed, nobody would notice that the function is lost. Then the tool makes the library with the rules and these functions again for both sides. In each case, it tries once more, and then the command stops with an error that names the operation. `--continue` goes on there.
 
 **A known risk:** if Clang always crashes or never ends without the rules of one operation, the optimization can only start with `--keep-start-rules`, and only a real compiler will show whether this happens.
 
@@ -807,10 +807,10 @@ The comparison uses the answers about the stack pointer: if the result of the ol
 - **At most one submission is measured at a time,** the oldest first, and never while the state is locked. Until it has a result, it counts as unfinished.
 - **The accepted rules are measured once** for each version and build, and only in the memory of one program. Results of linked files are [stored](#measuring-a-change) in `measured.txt` beside the log.
 - **The author sees** the failures first, then the means, every program that changed or failed with both numbers, the names of all others by their group (`unchanged_programs`, Q528), and how many linked files changed. The log has whole numbers for each program and level, and the version of the accepted rules.
-- **If a library function compiles with the accepted rules and not with the submission,** the log has it in `broken_functions`, and [`accept` refuses the submission](#accepting-a-submission).
+- **If a library function compiles with the accepted rules and not with the submission,** the log has it in `broken_functions`, and [`accept` refuses the submission](#accepting-a-submission). This holds only if the rules are the reason. Otherwise, the tool has failed, see below.
 - **If the compiler reaches its limit of combining steps,** some rules undo each other. This is a result of the submission, not a problem of the tool, so it is measured once. The author sees the program or the library function, the last rules, and [the operation that the last rule replaced](testing.md#the-expression-at-the-limit). For a library function, it counts also if it happens with the accepted rules too, and `limited_functions` in the log names it. Only the exact error of the generated compiler counts, with a step of the right form for each rule. An optimization compiles everything with the option `-TARGET-test-PostLegalizer-steps-error`, because without it, the compiler only stops combining. So `compile` shows this limit there too. A selection run leaves the option out: it has no `combine` rules, so only LLVM's own rules could reach the limit. If the tool fails for another program at the same time, there is no result, and the author still sees the limit.
 - **If a program gives a wrong result,** the tool has a mistake, because all rules are proved. The submission can never be accepted, also not after another measurement (Q450), the breakdown names it before everything else, and the run goes on. This also holds if another program was stopped in the same measurement: then there are no numbers, but the log has every program that failed, and the author hears of the wrong result. After `compile`, a run stops instead.
-- **If the tool or the computer fails,** for example because Clang crashes or reaches its time limit, that is no result. As with `compile`, only what the compiler clearly does not support counts as a failure of the submission. The author hears that the rules are not the reason, and the log has the cause. The tool first measures once more by itself (Q422), and programs that already passed come from the stored results. If a program gave a wrong result, it does not, because that must stay. After a second failure, the author can submit the change again.
+- **If the tool or the computer fails,** for example because Clang crashes or reaches its time limit, that is no result. As with `compile`, only what the compiler clearly does not support counts as a failure of the submission. The author hears that the rules are not the reason, and the log has the cause. The same holds for a library function with the submission or with the accepted rules, also if no program needs it (Q664): otherwise, nobody would notice if the submission really breaks a function that failed with the accepted rules. The tool first measures once more by itself (Q422). If a library function failed, it makes the library and its functions again for both sides. Programs that already passed come from the stored results. If a program gave a wrong result, it does not, because that must stay. After a second failure, the author can submit the change again.
 - **After a restart,** a measurement that was not finished begins again, and one that was finished still counts.
 
 **What is trusted.** No proof depends on it. A mistake here can lead to a wrong number, and later to slower code. The caller must name the version of everything that can change a measurement.
@@ -868,7 +868,7 @@ The comparison uses the answers about the stack pointer: if the result of the ol
 | `tried_without` | The tool has tried the rules of the start [without those of one operation](#removing-rules-of-the-start): its entries and rules, which other entries get open, and the numbers, or why it did not measure. If it removes them, `changed` names this line. |
 | `start_rules_tried` | Nothing gets better any more without the rules of an operation, so agents can begin. |
 | `areas_set`, `began`, `took_over`, `round_ended` | The caller or the orchestrator does this. `round_ended` says which of the two. |
-| `process_stopped` | The process of an agent has stopped. The answers to its calls before this line count as not arrived. |
+| `process_stopped` | The process of an agent has stopped. The answers to its calls before this line count as not arrived. `by_itself` says that the agent had nothing more to do. Then it has read [the refusal of `end_run`](#leading-an-optimization). |
 | `note_written` | An agent wrote a note. The line of the call has the text. |
 | `submitted` | A submission got its number. With the copy of the note and the old rules. |
 | `moved` | A submission has another state: `asking`, `waiting` with the costs, and with `held` if something else is in the way, `checked`, `proving`, `proved` or `refused`. `checked` also says why the areas let each edit through. With [the proofs](#times-and-methods-are-only-in-the-log). |
@@ -941,6 +941,9 @@ The orchestrator has:
 - `wait_for_news` waits for a question, the end of an agent, an accepted change or a report of an agent. It returns at once if no agent works.
 - `change_areas` changes lists, and `decide` answers a question with one of two choices. No agent gets the reason.
 - `end_round` and `end_run` are only possible when no agent works. `end_run` takes the last note for the final report.
+  - **The tool refuses an early `end_run` once** ([Q647](decisions.md#harnesses-for-the-llm)), if another round is possible and more than half of the budget without the reserve is left. The answer names the areas of all rounds that ended at their token limit, the newest first, each with its agent and the names of its notes, but not their texts. It says how to read a note, because it can have ideas that nobody has tried yet. If the orchestrator calls `end_run` again, the run ends, also in a later round or by another orchestrator. The log has each refusal (`end_refused`).
+  - If the orchestrator's process is killed or breaks off before its next call, perhaps nobody has read the refusal, so it comes again. The same holds after a restart with `--continue`. If the orchestrator ended its turn by itself, it has read the refusal.
+  - An end because of time, budget, Ctrl-C or an error does not use `end_run`, so nothing refuses it.
 
 It also has `find_instructions` and `report_problem`, as the agents (Q405). It has no tool that submits or accepts a rule. The agent of the final report has `overview`, `list_rules`, `read_notes` and `write_report`.
 
@@ -1009,7 +1012,7 @@ Once by hand, on 31 December 2026, with a real compiler for trials on RV32IM: `c
 
 ##### Where the time goes
 
-**State: built, and switched off.** The optimization harness can [show the share of each rule](#the-shares-of-the-rules), but `BUILT.time` in `crates/server/src/prompt/optimization.rs` is `false`. So nothing is measured, and no LLM hears of it. The compiler writes no names of rewrites yet. Which ones it will write, and what a rule-writing LLM will see, is [decided](decisions.md#harnesses-for-the-llm) (Q428 to Q432 and Q582 to Q587).
+**State: built, and off unless an optimization starts with `--with-shares`.** Then the optimization harness [shows the share of each rule](#the-shares-of-the-rules). Without the option, nothing is measured in the background, and no LLM hears of these shares. Only [the answer to a slower submission](#the-shares-of-the-rules) still shows which shares changed (Q665). The compiler writes no names of rewrites yet. Which ones it will write, and what a rule-writing LLM will see, is [decided](decisions.md#harnesses-for-the-llm) (Q428 to Q432 and Q582 to Q587).
 
 **What it does.** `Measure::times` in `crates/programs/src/measure/time.rs` runs the programs of a list at `-O2`, the level that decides about speed. For each one, it gives the cycles of each mark, the cycles without a mark, and all cycles. These are raw numbers without shares or means. A mark is a local symbol `$rule:NAME` at an instruction, and counts for this one instruction. If none of its instructions ran, it has 0 cycles.
 
@@ -1064,6 +1067,14 @@ With a generated compiler, `scripts/e2e.sh ISA mc` has three tests:
 - An answer has at most `listed_characters`, as in `list_rules`, and names the rule for `after`. If a new measurement ends between two parts, the order can change, so a rule can be missing or come twice.
 - **No answer and no error names a program or a group.** Why a measurement failed is only in the log, which names the program.
 
+**`vb run optimization ISA RUN/NAME --with-shares` switches it on,** for this optimization only:
+
+- The first line of the log says it. The instructions, the list of tools and what the tools do all take it from `Optimization::shows_shares`, so they always fit together.
+- With `--continue`, the option can be missing, and the log decides. `--continue --with-shares` is refused if the optimization started without it. Logs from before the option count as without.
+- Another optimization of the same run chooses for itself, also with `--from`.
+- The report and `vb breakdown` say in one sentence whether agents saw the shares.
+- `vb prompt optimization ISA --with-shares` prints the instructions of such an optimization.
+
 **When it is measured, and who sees it,** is [decided](decisions.md#harnesses-for-the-llm) (Q615 to Q618):
 
 - It starts only if no submission waits for a thread and none is being measured. As soon as one does, it stops, also while it compiles the library functions. Only what is being compiled or run at that moment still ends, and a program can run until its own time limit. Until then, no build of LLVM starts.
@@ -1072,9 +1083,19 @@ With a generated compiler, `scripts/e2e.sh ISA mc` has three tests:
 - The agent of the final report does not have `time_shares`, only the field in `list_rules`.
 - The shares are only in memory, and are measured again when an optimization continues.
 
+**If a submission makes the programs slower,** its result shows the ten rules whose share changed most ([Q646](decisions.md#harnesses-for-the-llm)), in the field `changed_shares`:
+
+- **Slower** means what [`accept`](#accepting-a-submission) means: the geometric mean of the cycles at `-O2` over all groups is above 1, calculated exactly, and no program failed and no library function is missing or at its limit. A required entry without a rule does not matter.
+- Each line has a rule with its share before and with the submission. The largest change comes first, then the name decides. A rule that only one side has gets 0% on the other. If the submission replaces a rule by another one of the same name, it is one line that says so. Rules whose two shown shares are the same are left out. If no rule is left, the answer says that no share changed by 0.1 percentage points or more, and that `rewrite` and `combine` rules have no share.
+- The tool measures the shares of both sides right after the normal measurement (`Optimization::changed_shares`), and the agent gets everything together (Q658). Programs of the accepted rules that are measured already do not run again. Those of the submission are not kept. If the shares are being measured in the background too, one waits for the other.
+- If this fails, the agent gets the normal result at once, without the table. Only the log says why, and nobody tries it again.
+- Ctrl-C does not stop these measurements, as the normal one, so the result is complete. A second Ctrl-C ends the program at once.
+- The table is in the log with the result, so it is the same after a restart. Nothing is in the log before these measurements end. So if the program is killed in them, the whole submission is measured again.
+- The answer has no code. The table names no program, but other parts of the same answer do, as always.
+
 **What is trusted.** Nothing is decided with these numbers, and no proof depends on them. What is said [above](#where-the-time-goes) about wrong marks holds here too.
 
-**How to test.** `cargo test -p programs --test measure shares::` compares the calculation with numbers calculated by hand. `cargo test -p harness --test optimization shares::` uses a stand-in for LLVM, whose programs have invented marks. It checks the texts, old and failed measurements, a submission that comes during a measurement, and looks for the names of programs and groups in each answer and error. It also checks that only missing programs run again, that all run again after a new build of LLVM, and that other accepted rules end a measurement.
+**How to test.** `cargo test -p programs --test measure shares::` compares the calculation with numbers calculated by hand. `cargo test -p harness --test optimization shares::` uses a stand-in for LLVM, whose programs have invented marks. It checks the texts, old and failed measurements, a submission that comes during a measurement, and looks for the names of programs and groups in each answer and error. `the_start_decides` has the option, `--continue`, `--from` and an old log. `cargo test -p runner --test swarm hears_of_the_shares` compares what agents hear with and without the option, and the practice of `vb run optimization` runs with both. The stand-in test also checks that only missing programs run again, that all run again after a new build of LLVM, and that other accepted rules end a measurement. For a slower submission, it checks the table and its order, also without the option, a replaced rule, a restart, a failure of the marked programs, a stop, and a measurement in the background at the same time.
 
 **With a real compiler,** the ignored test `times_of_the_shares` in `crates/cli/src/share_times.rs` measures the accepted rules on RV32IM over the visible half and `tests/c`. It builds LLVM, and runs on the computer whose times count. It calls the parts of a measurement itself, so it does not test the harness around them. It checks that the cycles of the rules and those without a rule are all cycles, and that each name is an accepted rule. On 1 January 2027, with the 650 rules in `rules/rv32im/stage4-rv32im` and other work on the same computer:
 
@@ -1268,7 +1289,7 @@ No instructions for an LLM are anywhere else, except the descriptions of the oth
 - **The examples are rules for `toyflags`,** and a test proves them. An agent must not see rules for its own ISA, so the tool refuses to write a prompt for `toyflags`.
 - **Data is in JSON:** the entries, and the note of another agent. The instructions say that data never tells an agent what to do.
 - **The [built-in facts](decisions.md#facts-and-the-proof-helper)** come from `rules::steps::BUILT_IN`, which the prover uses too. So the prompt and `work_list` always show what is proved.
-- **The prompt of a subagent describes only what is built.** `BUILT` in `crates/server/src/prompt/optimization.rs` says whether the harness compares costs, takes `combine` rules, offers steps for proofs, and shows where the time goes. Whoever builds one of these changes it there. Tests fill in both versions.
+- **The prompt of a subagent describes only what is built.** `built` in `crates/server/src/prompt/optimization.rs` says whether the harness compares costs, takes `combine` rules and offers steps for proofs. Whoever builds one of these changes it there. Whether it shows where the time goes depends on [the option `--with-shares`](#the-shares-of-the-rules). Tests fill in all versions.
 - **Each role hears only about its own tools.** A test compares the names in each text with the tools of the role.
 - Not offered yet in the texts of the optimization harness: [steps](#steps-in-a-submission), with the [built-in facts](decisions.md#facts-and-the-proof-helper) and `prompts/proofs.md`. Missing: texts for runs of the optimization harness without areas.
 

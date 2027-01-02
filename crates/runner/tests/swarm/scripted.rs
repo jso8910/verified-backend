@@ -107,9 +107,11 @@ while ! grep -qF '"working":[]' "$seen/wait_for_news" 2>/dev/null; do
 done
 "#;
 
+/// An early end is refused once, and the answer says how to go on.
 pub fn end_run() -> String {
     let done = finished("done");
-    format!("call end_run '{{\"note\": \"the last note\"}}'\n{done}")
+    let ends = r#"call end_run '{"note": "the last note"}'"#;
+    format!("{ends}\nif grep -qF 'call `end_run` again' \"$seen/end_run\"; then {ends}; fi\n{done}")
 }
 
 pub fn write_report() -> String {

@@ -409,7 +409,8 @@ impl<'a, 'm> Team<'_, 'a, 'm> {
         note: Option<&str>,
     ) -> Result<Prompt, String> {
         let model = self.run.model();
-        let starting = self.options.starting;
+        let shows_shares = self.run.shows_shares();
+        let starting = (self.options.starting, shows_shares);
         match job {
             harness::Job::Area(name) => {
                 let wanted = self.run.wanted()?;
@@ -436,7 +437,7 @@ impl<'a, 'm> Team<'_, 'a, 'm> {
                 // The other one is from an agent that has begun the report.
                 let notes: Vec<_> = last.as_deref().into_iter().chain(note).collect();
                 let notes = (!notes.is_empty()).then(|| notes.join("\n\n"));
-                optimization::report_prompt(model, notes.as_deref())
+                optimization::report_prompt(model, shows_shares, notes.as_deref())
             }
         }
     }
@@ -458,7 +459,7 @@ impl Work for Team<'_, '_, '_> {
     /// The text of the place.
     type Left = String;
 
-    const LIMIT_USED: &'static str = "the token limit is used up";
+    const LIMIT_USED: &'static str = harness::LIMIT_USED;
 
     fn left(&self, place: Place) -> Result<Left<String>, Stop> {
         let is_done = match self.swarm.kind(place) {
@@ -530,8 +531,9 @@ impl Work for Team<'_, '_, '_> {
         })
     }
 
-    fn process_stopped(&self, agent: &str) -> Result<(), Stop> {
-        self.run.process_stopped(agent).map_err(Stop::Run)
+    fn process_stopped(&self, agent: &str, by_itself: bool) -> Result<(), Stop> {
+        let logged = self.run.process_stopped(agent, by_itself);
+        logged.map_err(Stop::Run)
     }
 }
 

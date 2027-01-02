@@ -28,6 +28,7 @@
 # internal-error-library  the same for the functions that programs can call
 # library-once-without-NAME  the same without the rule NAME, and only for the first function
 # library-once  the same with any rules. The file library-first then has the name of the function.
+# needs-first  the linker fails without the function in library-first
 # library-lost-without-NAME  the function in library-first does not compile without the rule NAME
 # limit-is-error, limit-is-no-error  exist if the compiler was called with and without the option
 #           with which the limit of combining steps is an error
@@ -151,6 +152,10 @@ clang)
             ;;
         esac
         if [ -e "$place/killed-library" ]; then kill -KILL $$; fi
+        # Only once.
+        for name in $(without killed-library-without-); do
+            if mv "$place/killed-library-without-$name" "$to.killed" 2>/dev/null; then kill -KILL $$; fi
+        done
         for name in $names; do
             if [ -e "$place/killed-library-$name" ]; then kill -KILL $$; fi
         done
@@ -229,6 +234,15 @@ ld.lld)
     if [ -e "$place/no-link" ]; then
         cat "$place/no-link" >&2
         exit 1
+    fi
+    if [ -e "$place/needs-first" ]; then
+        case "$* " in
+        *"/$(cat "$place/library-first") "*) ;;
+        *)
+            echo "ld.lld: error: undefined symbol: first" >&2
+            exit 1
+            ;;
+        esac
     fi
     # The functions of the library must come from the compiler with the same rules, and with
     # marks if the program has them.

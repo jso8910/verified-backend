@@ -40,17 +40,17 @@ struct Built {
     switching_off: bool,
 }
 
-const BUILT: Built = Built {
-    steps: true,
-    costs: true,
-    combine: true,
-    time: false,
-    switching_off: false,
-};
-
-/// For [`harness::Options::shows_shares`], so that the harness offers what the instructions
-/// describe.
-pub const SHOWS_SHARES: bool = BUILT.time;
+/// `shows_shares` is always that of the run, [`harness::Optimization::shows_shares`], so that the
+/// harness offers what the instructions describe.
+const fn built(shows_shares: bool) -> Built {
+    Built {
+        steps: true,
+        costs: true,
+        combine: true,
+        time: shows_shares,
+        switching_off: false,
+    }
+}
 
 /// Where the rules at the start of a run come from. The one who starts the agents knows it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,8 +61,8 @@ pub enum StartingRules {
 }
 
 /// The tools of this role.
-pub fn tools_of(role: Role) -> Vec<Description> {
-    offered(BUILT, role)
+pub fn tools_of(role: Role, shows_shares: bool) -> Vec<Description> {
+    offered(built(shows_shares), role)
 }
 
 /// Without the arguments that the instructions do not offer.
@@ -86,11 +86,15 @@ fn offered(built: Built, role: Role) -> Vec<Description> {
 /// The tools of an agent with an argument that is only for steps.
 const ABOUT_STEPS: [(&str, &str); 2] = [("submit_change", "proofs"), ("work_list", "facts")];
 
-fn prompt(role: Role, system: String, first_message: String) -> Result<Prompt, String> {
+fn prompt(
+    (role, shows_shares): (Role, bool),
+    system: String,
+    first_message: String,
+) -> Result<Prompt, String> {
     Ok(Prompt {
         system,
         first_message,
-        tools: described(&tools_of(role))?,
+        tools: described(&tools_of(role, shows_shares))?,
     })
 }
 
@@ -118,7 +122,7 @@ pub struct Before<'a> {
 
 pub fn agent_prompt(
     model: &TargetModel,
-    rules: StartingRules,
+    (rules, shows_shares): (StartingRules, bool),
     area: &Area,
     before: Before,
 ) -> Result<Prompt, String> {
@@ -137,13 +141,14 @@ pub fn agent_prompt(
     });
     let values = [("area", &*pretty(&area)?), ("before", &text)];
     let first = first_message(model, text!("agent-start"), &values)?;
-    prompt(Role::Agent, agent(BUILT, rules)?, first)
+    let system = agent(built(shows_shares), rules)?;
+    prompt((Role::Agent, shows_shares), system, first)
 }
 
 /// `is_taken_over` says whether another orchestrator led the run before.
 pub fn orchestrator_prompt(
     model: &TargetModel,
-    rules: StartingRules,
+    (rules, shows_shares): (StartingRules, bool),
     limits: Limits,
     is_taken_over: bool,
     note: Option<&str>,
@@ -161,14 +166,19 @@ pub fn orchestrator_prompt(
         ("before", &before),
     ];
     let first = first_message(model, text!("orchestrator-start"), &values)?;
-    prompt(Role::Orchestrator, orchestrator(BUILT, rules)?, first)
+    let system = orchestrator(built(shows_shares), rules)?;
+    prompt((Role::Orchestrator, shows_shares), system, first)
 }
 
 /// For the agent that writes the final report, with the last note of the orchestrator.
-pub fn report_prompt(model: &TargetModel, note: Option<&str>) -> Result<Prompt, String> {
+pub fn report_prompt(
+    model: &TargetModel,
+    shows_shares: bool,
+    note: Option<&str>,
+) -> Result<Prompt, String> {
     let values = [("before", &*short_note(note)?)];
     let first = first_message(model, text!("report-start"), &values)?;
-    prompt(Role::Reporter, reporter()?, first)
+    prompt((Role::Reporter, shows_shares), reporter()?, first)
 }
 
 /// Asks an agent or the orchestrator for a short note, before another one takes its place.
@@ -193,7 +203,10 @@ pub fn before_limit() -> Result<String, String> {
 
 /// Everything that all roles can get, for people who read the texts. The data that only a
 /// run has comes from `prompts/optimization/example.json`.
-pub fn all_prompts(model: &TargetModel, rules: StartingRules) -> Result<String, String> {
+pub fn all_prompts(
+    model: &TargetModel,
+    run @ (_, shows_shares): (StartingRules, bool),
+) -> Result<String, String> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Example {
@@ -205,15 +218,15 @@ pub fn all_prompts(model: &TargetModel, rules: StartingRules) -> Result<String, 
     let example = include_str!("../../../../prompts/optimization/example.json");
     let example: Example = serde_json::from_str(example).map_err(|error| error.to_string())?;
     let note = Some(&*example.note);
-    let new = agent_prompt(model, rules, &example.area, Before::default())?;
+    let new = agent_prompt(model, run, &example.area, Before::default())?;
     let before = Before {
         is_taken_over: true,
         note,
         ideas: &example.ideas,
     };
-    let taken_over = agent_prompt(model, rules, &example.area, before)?;
-    let first = orchestrator_prompt(model, rules, example.settings, false, None)?;
-    let second = orchestrator_prompt(model, rules, example.settings, true, note)?;
+    let taken_over = agent_prompt(model, run, &example.area, before)?;
+    let first = orchestrator_prompt(model, run, example.settings, false, None)?;
+    let second = orchestrator_prompt(model, run, example.settings, true, note)?;
     let mut text = String::new();
     let parts = [
         ("Agent", new.to_string()),
@@ -229,7 +242,7 @@ pub fn all_prompts(model: &TargetModel, rules: StartingRules) -> Result<String, 
         ),
         (
             "Agent that writes the final report",
-            report_prompt(model, note)?.to_string(),
+            report_prompt(model, shows_shares, note)?.to_string(),
         ),
         (
             "Agent or orchestrator, before it is replaced",
@@ -395,11 +408,17 @@ mod tests {
         switching_off: true,
     };
 
+    const BUILT: Built = built(false);
+    const WITH_SHARES: Built = built(true);
+
     const BOTH: [StartingRules; 2] = [StartingRules::WithSearch, StartingRules::WithoutSearch];
 
-    /// Every system prompt that this role can get, now or when everything is built.
+    /// Every system prompt that this role can get, with or without the shares of the rules, or
+    /// when everything is built.
     fn systems(role: Role) -> Vec<String> {
-        [BUILT, ALL].map(|built| systems_with(built, role)).concat()
+        [BUILT, WITH_SHARES, ALL]
+            .map(|built| systems_with(built, role))
+            .concat()
     }
 
     fn systems_with(built: Built, role: Role) -> Vec<String> {
@@ -442,7 +461,7 @@ mod tests {
         let all = ROLES.into_iter().flat_map(|role| names_with(ALL, role));
         let selection = descriptions().into_iter().map(|tool| tool.name);
         let all: BTreeSet<_> = all.chain(selection).collect();
-        let versions = [BUILT, ALL].map(|built| ROLES.map(|role| (built, role)));
+        let versions = [BUILT, WITH_SHARES, ALL].map(|built| ROLES.map(|role| (built, role)));
         for (built, role) in versions.into_iter().flatten() {
             let own = names_with(built, role);
             for system in systems_with(built, role) {
@@ -479,21 +498,33 @@ mod tests {
     #[test]
     fn agents_hear_only_about_what_is_built() {
         let now = agent(BUILT, StartingRules::WithSearch).unwrap();
+        let shares = agent(WITH_SHARES, StartingRules::WithSearch).unwrap();
         let later = agent(ALL, StartingRules::WithSearch).unwrap();
-        for (part, is_now, is_later) in [
-            ("the tool compares only one thing", false, false),
-            ("- `proof steps`", false, false),
-            ("of the benchmark a rule or a pattern takes", true, false),
-            ("of the benchmark a pattern takes", false, true),
-            ("`time_shares` shows which share", false, true),
-            ("- `switch off`", true, false),
-            ("- **A `combine` rule** goes on if", true, true),
-            ("# Steps for the prover", true, true),
-            ("in the argument `proofs` of `submit_change`", true, true),
-            ("With `facts`, `work_list` shows them", true, true),
-            ("**Rules that belong together:**", true, true),
+        for (part, is_now, has_shares, is_later) in [
+            ("the tool compares only one thing", false, false, false),
+            ("- `proof steps`", false, false, false),
+            (
+                "of the benchmark a rule or a pattern takes",
+                true,
+                false,
+                false,
+            ),
+            ("of the benchmark a pattern takes", false, true, true),
+            ("`time_shares` shows which share", false, true, true),
+            ("- `switch off`", true, true, false),
+            ("- **A `combine` rule** goes on if", true, true, true),
+            ("# Steps for the prover", true, true, true),
+            (
+                "in the argument `proofs` of `submit_change`",
+                true,
+                true,
+                true,
+            ),
+            ("With `facts`, `work_list` shows them", true, true, true),
+            ("**Rules that belong together:**", true, true, true),
         ] {
             assert_eq!(now.contains(part), is_now, "{part}");
+            assert_eq!(shares.contains(part), has_shares, "{part}");
             assert_eq!(later.contains(part), is_later, "{part}");
         }
         let without = Built {
@@ -503,7 +534,7 @@ mod tests {
         let text = agent(without, StartingRules::WithSearch).unwrap();
         assert!(text.contains("- `proof steps`"));
         assert!(!text.contains("# Steps for the prover"));
-        for text in [&now, &later] {
+        for text in [&now, &shares, &later] {
             assert!(text.contains("waits without a proof"));
             assert!(text.contains("`combine NAME`"));
             assert!(!text.contains("- `combine`: a kind of rule"));
@@ -575,14 +606,18 @@ mod tests {
     fn everything_is_filled_in() {
         with_model("toymin", |model| {
             for rules in BOTH {
-                let all = all_prompts(model, rules).unwrap();
-                assert!(!all.contains("{{"));
-                assert!(all.contains("The ISA is `toymin`."));
-                assert!(all.contains("at most 8 can start in one round"));
+                for shows_shares in [false, true] {
+                    let all = all_prompts(model, (rules, shows_shares)).unwrap();
+                    assert!(!all.contains("{{"));
+                    assert!(all.contains("The ISA is `toymin`."));
+                    assert!(all.contains("at most 8 can start in one round"));
+                    // Everything that an agent can get, also the descriptions of the tools.
+                    assert_eq!(all.contains("time_shares"), shows_shares);
+                }
             }
         });
         with_model(EXAMPLES, |model| {
-            let error = all_prompts(model, StartingRules::WithSearch).unwrap_err();
+            let error = all_prompts(model, (StartingRules::WithSearch, false)).unwrap_err();
             assert!(error.contains("must not see them"), "{error}");
         });
     }
@@ -605,14 +640,14 @@ mod tests {
                 note: Some(bad),
                 ideas: &ideas,
             };
-            let rules = StartingRules::WithSearch;
-            let first = agent_prompt(model, rules, &area, before);
+            let run = (StartingRules::WithSearch, false);
+            let first = agent_prompt(model, run, &area, before);
             let first = first.unwrap().first_message;
             // Only the ends of our own three blocks begin a line.
             assert_eq!(first.matches("\n```").count(), 6);
             assert_eq!(first.matches("{{isa}}").count(), 3);
             assert!(first.contains("\"(mul _ #_)\""));
-            let new = agent_prompt(model, rules, &area, Before::default()).unwrap();
+            let new = agent_prompt(model, run, &area, Before::default()).unwrap();
             assert!(!new.first_message.contains("Another agent"));
         });
     }
