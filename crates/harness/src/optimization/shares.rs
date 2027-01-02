@@ -220,7 +220,7 @@ impl<'m> Optimization<'m> {
         is_stopped: &(impl Fn() -> bool + Sync),
     ) -> Result<bool, String> {
         let parts = self.trials.as_ref().zip(self.harness.measurer.as_ref());
-        let Some(parts) = parts.filter(|_| self.harness.options().shows_shares) else {
+        let Some(parts) = parts.filter(|_| self.shows_shares()) else {
             return Ok(false);
         };
         let newest = &self.harness.shares;

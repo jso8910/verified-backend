@@ -677,6 +677,58 @@ fn a_long_list_has_several_parts() {
     assert!(error.contains("nobody"), "{error}");
 }
 
+fn has_measured(test: &Test) -> bool {
+    test.stand_in.place.join("sharing").exists()
+}
+
+/// Nobody can switch it on or off later, and another optimization of the run chooses for itself.
+#[test]
+fn the_start_decides_for_the_whole_optimization() {
+    let mut test = test("start");
+    drop(start(&test));
+    assert!(!has_measured(&test));
+    test.options.shows_shares = false;
+    let run = test.resume();
+    assert!(run.shows_shares());
+    work_until_nothing_is_left(&run);
+    assert!(are_known(&run) && has_measured(&test));
+    fs::remove_file(test.stand_in.place.join("sharing")).unwrap();
+
+    // While the first one is open, and from its rules after it has stopped.
+    let names = (RUN, "other");
+    let other = try_start(model("toymin"), &test.folder, names, test.options.clone()).unwrap();
+    assert!(run.shows_shares() && !other.shows_shares());
+    drop((run, other));
+    let after = super::from::try_after(&test, NAME, "after").unwrap();
+    assert!(!after.shows_shares());
+    drop(after);
+    test.options.shows_shares = true;
+    let after = super::from::try_after(&test, "after", "again").unwrap();
+    assert!(after.shows_shares());
+    drop(after);
+
+    let resume = |name: &str| {
+        let options = test.options.clone();
+        try_resume(model("toymin"), &test.folder, (RUN, name), options)
+    };
+    assert!(resume(NAME).unwrap().shows_shares());
+    let error = resume("other").map(drop).unwrap_err();
+    assert!(error.contains("other started without --with-shares"));
+    // A log from before the option.
+    let text = fs::read_to_string(log(&test.folder)).unwrap();
+    let field = "\"shows_shares\":true,";
+    assert!(text.contains(field));
+    fs::write(log(&test.folder), text.replace(field, "")).unwrap();
+    let error = resume(NAME).map(drop).unwrap_err();
+    assert!(error.contains("started without --with-shares"), "{error}");
+    test.options.shows_shares = false;
+    let run = test.resume();
+    assert!(!run.shows_shares());
+    work_until_nothing_is_left(&run);
+    assert!(!has_measured(&test));
+    ask(&run, "a", "time_shares", json!({})).unwrap_err();
+}
+
 /// Without the setting, nobody hears of it, and nothing is measured.
 #[test]
 fn nobody_hears_of_it_if_it_is_switched_off() {
@@ -692,5 +744,5 @@ fn nobody_hears_of_it_if_it_is_switched_off() {
         let listed = ask(&run, agent, "list_rules", json!({})).unwrap();
         assert!(!listed.to_string().contains("share"), "{listed}");
     }
-    assert!(!test.stand_in.place.join("sharing").exists());
+    assert!(!has_measured(&test));
 }

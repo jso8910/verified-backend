@@ -38,7 +38,7 @@ use runner::{
     Budget, Ended, Interrupts, Open, Optimizing, Settings, Stop, end_program, how_ended,
     optimize_until_end, report::optimization::OptimizationReport, try_start_rules,
 };
-use server::optimization::{SHOWS_SHARES, StartingRules};
+use server::optimization::StartingRules;
 use source_hash::Hash;
 
 use super::run::{
@@ -89,6 +89,9 @@ const MOST_REMOVALS_AT_ONCE: usize = 2;
 const REMOVALS: &str = "--removals-at-once";
 const KEEP: &str = "--keep-start-rules";
 
+/// For [`harness::Options::shows_shares`], and the same for `vb prompt optimization`.
+pub const SHARES: &str = "--with-shares";
+
 /// The option for [`harness::Settings::check_limit`].
 const CHECK_SECONDS: &str = "--check-seconds";
 
@@ -98,6 +101,7 @@ pub fn usage() -> String {
          [--from <run>/<stopped optimization> | --continue [--raise-budget-to N]]\n           \
          [--search-again <the rule of the run that the prover refuses now>]\n           \
          [{KEEP}]\n           \
+         [{SHARES}]\n           \
          [{REMOVALS} <1 or 2, usually {REMOVALS_AT_ONCE}>]\n           \
          --claude <program> --claude-version <version> --model <name> --effort <{efforts}>\n           \
          --budget <weighted tokens> --report-reserve <weighted tokens>\n           \
@@ -141,6 +145,8 @@ pub struct Options {
     keeps_start_rules: bool,
     /// How many measurements run at once when it does.
     removals_at_once: NonZero<usize>,
+    /// Whether agents see which share of the cycles each rule takes ("where the time goes").
+    shows_shares: bool,
     /// Its limit of an entry is the one of an area.
     settings: Settings,
     harness: harness::Settings,
@@ -167,9 +173,10 @@ impl Options {
     /// `place` is `RUN/NAME`.
     pub fn parse(place: &str, arguments: &[&str]) -> Result<Self, String> {
         let (run, name) = parts(place)?;
-        let mut values = super::run::named(arguments, &["--continue", KEEP])?;
+        let mut values = super::run::named(arguments, &["--continue", KEEP, SHARES])?;
         let is_continued = values.remove("--continue").is_some();
         let keeps_start_rules = values.remove(KEEP).is_some();
+        let shows_shares = values.remove(SHARES).is_some();
         let from = match values.remove("--from").map(parts).transpose()? {
             // The log says where it started.
             Some(_) if is_continued => {
@@ -243,6 +250,7 @@ impl Options {
             search_again,
             keeps_start_rules,
             removals_at_once,
+            shows_shares,
             settings,
             harness,
             unfinished,
@@ -363,7 +371,7 @@ impl Options {
             open_questions: self.open_questions,
             measuring: Some(measuring),
             keeps_start_rules: self.keeps_start_rules,
-            shows_shares: SHOWS_SHARES,
+            shows_shares: self.shows_shares,
         };
         let (run, name, settings) = (&*self.run, &*self.name, self.harness.clone());
         match &self.from {

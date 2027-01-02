@@ -292,7 +292,7 @@ hang
     }
 }
 
-fn practice(name: &str, is_real: bool) {
+fn practice(name: &str, is_real: bool, shows_shares: bool) {
     let logs = base::base(name);
     let practice = Practice { logs, is_real };
     prepare(&practice.steps());
@@ -338,6 +338,10 @@ hang
         0,
         &[
             &format!("call list_rules '{{}}'\ncall report_problem '{report}'\n"),
+            match shows_shares {
+                true => "call time_shares '{}'\n",
+                false => "",
+            },
             &ends,
         ],
     );
@@ -350,7 +354,10 @@ hang
             Event::Optimization(OptimizationEvent::TriedWithout(_))
         )
     };
-    let mut more = "";
+    let mut more = match shows_shares {
+        true => SHARES,
+        false => "",
+    };
     if !is_real {
         fs::write(practice.logs.join(HOLD), "").unwrap();
         let mut runner = practice.start(more);
@@ -433,6 +440,27 @@ hang
         (practice.count(is_agent), practice.count(is_change)),
         (4, changes)
     );
+
+    // The first start alone decides, because only that one had the option.
+    let about = match shows_shares {
+        true => "Agents and the orchestrator saw which share",
+        false => "Nobody saw which share",
+    };
+    assert!(report.contains(about), "{report}");
+    for line in lines_in(&practice.logs.join(PLACE)).unwrap() {
+        if let Event::Runner(RunnerEvent::Agent {
+            agent,
+            system,
+            tools,
+            ..
+        }) = line.event
+        {
+            let hears = shows_shares && agent != reports;
+            for text in [system, tools] {
+                assert_eq!(text.contains("time_shares"), hears, "{agent}");
+            }
+        }
+    }
 
     // Nobody starts again after the end.
     let again = practice.continues();
@@ -605,12 +633,23 @@ fn check_files(practice: &Practice, files: &Path) {
 
 #[test]
 fn a_practice_from_the_start_to_the_final_report() {
-    practice("practice", false);
+    practice("practice", false, false);
+}
+
+#[test]
+fn a_practice_with_the_shares_of_the_rules() {
+    practice("practice-shares", false, true);
 }
 
 /// The same with the real compiler, simulator and Clang, and the visible half of the benchmark.
 #[test]
 #[ignore = "builds LLVM, on the server: cargo test -p cli --bin vb -- --ignored a_real_practice"]
 fn a_real_practice() {
-    practice("practice-real", true);
+    practice("practice-real", true, false);
+}
+
+#[test]
+#[ignore = "as `a_real_practice`, whose name fits both"]
+fn a_real_practice_with_the_shares_of_the_rules() {
+    practice("practice-real-shares", true, true);
 }

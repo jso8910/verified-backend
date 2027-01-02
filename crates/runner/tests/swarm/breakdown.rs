@@ -976,6 +976,11 @@ fn a_breakdown_reads_the_log_of_an_optimization() {
 
     let replaced = "One rule of the run was replaced before the start: the prover refuses `old`";
     let text = of(&lines.concat()).unwrap();
+    has(&text, &["- Nobody saw which share of the cycles each rule"]);
+    let mut shares = events[0].clone();
+    shares["optimizes"]["shows_shares"] = true.into();
+    let shares = of(&log_of(&[shares]).concat()).unwrap();
+    has(&shares, &["- Agents and the orchestrator saw which share"]);
     assert!(!text.contains(replaced), "{text}");
     let mut again = events[0].clone();
     again["optimizes"]["searched_again"] = json!({
