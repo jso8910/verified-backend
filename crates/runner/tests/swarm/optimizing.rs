@@ -671,7 +671,7 @@ fn has_read(test: &Test, text: &str) -> bool {
                     unread.insert(caller.clone());
                 }
             }
-            Event::Optimization(OptimizationEvent::ProcessStopped { agent }) => {
+            Event::Optimization(OptimizationEvent::ProcessStopped { agent, .. }) => {
                 unread.remove(&agent);
             }
             Event::Runner(RunnerEvent::Began { .. }) => unread.clear(),
@@ -941,4 +941,31 @@ fn a_longer_run_continues_wherever_it_was_killed() {
     check_after(&whole, is_cut, |what| {
         check(what);
     });
+}
+
+/// The orchestrator reads the refusal, ends its turn, and is reminded. Then it asks again.
+#[test]
+fn a_refusal_before_the_reminder_was_heard() {
+    let test = test("refusal_reminder");
+    let script = format!(
+        "call end_run '{{\"note\": \"the last note\"}}'\n{}",
+        finished("done")
+    );
+    test.step(ORCHESTRATOR, 0, &script);
+    test.step(ORCHESTRATOR, 1, &script);
+    test.step("round1-group2-agent1", 0, &write_report());
+    assert_eq!(work(&test, &OPTIONS), Ok(Ok(())));
+    let is_refusal = |line: &Line| {
+        matches!(
+            line.event,
+            Event::Optimization(OptimizationEvent::EndRefused { .. })
+        )
+    };
+    assert_eq!(
+        test.lines().iter().filter(|line| is_refusal(line)).count(),
+        1
+    );
+    let note = open(&test, base::options()).last_note().unwrap();
+    assert_eq!(note.as_deref(), Some("the last note"));
+    assert_eq!(test.failures(), [""; 0]);
 }

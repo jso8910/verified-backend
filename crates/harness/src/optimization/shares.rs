@@ -4,7 +4,7 @@
 //!
 //! The names of programs and groups never leave [`Measurer::shares`], except for the log.
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Instant,
@@ -15,14 +15,18 @@ use rules::{Rule, RuleSet};
 
 use super::{MEASURE_AGAIN, Optimization};
 use crate::{
-    compiler::{Failed, Trials},
-    measuring::{Measurer, SharesFailed},
+    compiler::{Failed, Side, Trials},
+    log::ChangedShare,
+    measuring::{Measurer, SharesFailed, percent},
     proved::{View, set_of},
     shared::{first_part, seen},
     texts::{answer as text, fill},
     tools::{self, Answer, TimeSharesArguments},
     worthwhile::{is_combine, is_rewrite},
 };
+
+/// So many rules are in the answer about a slower submission (Q646).
+const MOST_CHANGES: usize = 10;
 
 /// The newest shares. Under a lock of its own, and nobody who holds it takes another one.
 #[derive(Default)]
@@ -203,12 +207,45 @@ fn never_writes(rule: &Rule) -> Option<&'static str> {
     }
 }
 
-fn percent(share: f64) -> String {
-    match share * 100.0 {
-        0.0 => "0%".into(),
-        percent if percent < 0.1 => text("share, small").into(),
-        percent => format!("{percent:.1}%"),
+/// Otherwise the shares would be those of other rules than the ones that are shown.
+fn names_only(shares: &Shares, rules: &RuleSet) -> Result<(), String> {
+    let known: BTreeSet<_> = rules.rules.iter().map(|rule| &rule.name).collect();
+    let mut names = shares.rules.keys().chain(shares.rewrites.keys());
+    match names.find(|name| !known.contains(name)) {
+        Some(name) => Err(format!(
+            "a mark names `{name}`, which is none of the measured rules"
+        )),
+        None => Ok(()),
     }
+}
+
+/// The rules with the largest change, which comes first, and then by name. Those whose numbers
+/// look the same to an agent are left out.
+fn largest_changes(sides: [(&RuleSet, &Shares); 2]) -> Vec<ChangedShare> {
+    let [accepted, submission] = sides.map(|(rules, shares)| {
+        let share = |rule: &Rule| shares.rules.get(&rule.name).map(|share| share.of_cycles);
+        let rules = rules.rules.iter();
+        let rules = rules.map(move |rule| (&rule.name, (rule, share(rule).unwrap_or_default())));
+        rules.collect::<BTreeMap<_, _>>()
+    });
+    let names: BTreeSet<_> = accepted.keys().chain(submission.keys()).collect();
+    let changes = names.into_iter().map(|name| {
+        let [old, new] = [accepted.get(name), submission.get(name)];
+        let share = |found: Option<&(&Rule, f64)>| found.map_or(0.0, |(_, share)| *share);
+        ChangedShare {
+            rule: name.to_string(),
+            is_replaced: old.zip(new).is_some_and(|((old, _), (new, _))| old != new),
+            accepted: share(old),
+            submission: share(new),
+        }
+    });
+    let is_visible = |change: &ChangedShare| percent(change.accepted) != percent(change.submission);
+    let mut changes: Vec<_> = changes.filter(is_visible).collect();
+    let size = |change: &ChangedShare| (change.submission - change.accepted).abs();
+    // The names are in order already, and this keeps the order of equal ones.
+    changes.sort_by(|a, b| size(b).total_cmp(&size(a)));
+    changes.truncate(MOST_CHANGES);
+    changes
 }
 
 impl<'m> Optimization<'m> {
@@ -286,14 +323,35 @@ impl<'m> Optimization<'m> {
             Ok(None) => return Ok(Err(End::Stopped)),
             Err(failed) => return Ok(Err(End::Failed(failed))),
         };
-        // Otherwise the shares would be those of other rules than the ones that are shown.
-        let known: BTreeSet<_> = rules.rules.iter().map(|rule| &rule.name).collect();
-        let mut names = shares.rules.keys().chain(shares.rewrites.keys());
-        if let Some(name) = names.find(|name| !known.contains(name)) {
-            let why = format!("a mark names `{name}`, which is no accepted rule");
-            return Ok(Err(End::Failed(SharesFailed::Rules(why))));
-        }
-        Ok(Ok(shares))
+        let named = names_only(&shares, rules).map(|()| shares);
+        Ok(named.map_err(|why| End::Failed(SharesFailed::Rules(why))))
+    }
+
+    /// The rules whose share changed most with a submission, which was just measured with these
+    /// two sides (Q646). The author waits for this, so nothing stops it, and nobody tries it
+    /// again. An error is only for the log.
+    pub(super) fn changed_shares(
+        &self,
+        (trials, measurer): (&Trials<'m>, &Measurer<'m>),
+        sides: [(&RuleSet, &Side); 2],
+    ) -> Result<Vec<ChangedShare>, String> {
+        let shares = |(rules, side): (&RuleSet, &Side)| {
+            let shares = match measurer.shares(trials, side, || false) {
+                Ok(shares) => shares.ok_or("the measurement was stopped")?,
+                Err(SharesFailed::Tool(why) | SharesFailed::Rules(why)) => return Err(why),
+            };
+            names_only(&shares, rules).map(|()| shares)
+        };
+        let work = || -> Result<_, String> {
+            let [accepted, submission] = sides;
+            let measured = [shares(accepted)?, shares(submission)?];
+            Ok(largest_changes([
+                (accepted.0, &measured[0]),
+                (submission.0, &measured[1]),
+            ]))
+        };
+        let result = catch_unwind(AssertUnwindSafe(work));
+        result.unwrap_or_else(|_| Err("the measurement crashed".into()))
     }
 
     pub(super) fn time_shares(

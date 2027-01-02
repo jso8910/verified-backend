@@ -346,6 +346,11 @@ impl Side {
         &self.made.folder
     }
 
+    /// Whether these are the rules of the run, without a change.
+    pub fn is_accepted(&self) -> bool {
+        self.made.which.is_accepted()
+    }
+
     pub fn warning(&self) -> Option<&str> {
         self.made.warning.as_deref()
     }
@@ -570,7 +575,8 @@ impl<'m> Trials<'m> {
     /// folders of their own, because a measurement can use the same side at the same time.
     /// Compiles the library functions without a lock. But while `side` exists, no build of LLVM
     /// starts, so this returns None as soon as `is_stopped`, after the functions that are being
-    /// compiled then. Only one call at a time may use the same side.
+    /// compiled then. Only one call at a time may use the same side, see
+    /// [`crate::measuring::Measurer::shares`].
     pub fn for_shares(
         &self,
         side: &Side,

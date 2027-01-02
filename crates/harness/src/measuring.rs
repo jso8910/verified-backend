@@ -23,13 +23,13 @@ use crate::{
         unsupported,
     },
     log::{
-        BrokenFunction, ChangedFiles, ComparedGroup, ComparedProgram, ComparedRules, CompilerNote,
-        LevelRatios, MeanRatios, MeasuringTimes, ProgramFailure, ProgramProblem, ProgramResult,
-        milliseconds,
+        BrokenFunction, ChangedFiles, ChangedShare, ComparedGroup, ComparedProgram, ComparedRules,
+        CompilerNote, LevelRatios, MeanRatios, MeasuringTimes, ProgramFailure, ProgramProblem,
+        ProgramResult, milliseconds,
     },
     proved::{Rules, set_of},
     texts::{answer as text, fill},
-    tools::{ChangedCount, Means, MeasuredChange, MeasuredProgram, OldNew},
+    tools::{ChangedCount, ChangedShares, Means, MeasuredChange, MeasuredProgram, OldNew},
 };
 
 /// The results of all programs, in the folder of the optimization. It has only hashes and
@@ -127,6 +127,9 @@ pub struct Measurer<'m> {
     accepted: Last<Measured>,
     /// The programs whose shares are measured, and what they belong to.
     finished: Last<Arc<Finished>>,
+    /// Whoever measures shares has this, because the background and a submission can need those
+    /// of the same rules, and so the same folders.
+    shares: Mutex<()>,
     /// Why the stored results of an earlier program could not be used.
     problem: Option<String>,
 }
@@ -146,6 +149,7 @@ impl<'m> Measurer<'m> {
             list: measuring.list.clone(),
             accepted: Mutex::default(),
             finished: Mutex::default(),
+            shares: Mutex::default(),
             problem,
         })
     }
@@ -293,6 +297,10 @@ impl<'m> Measurer<'m> {
     /// more register classes, which could change which registers LLVM chooses (see
     /// docs/trust.md), so the times would come from two compilers (Q662).
     fn finished(&self, side: &Side) -> Arc<Finished> {
+        if !side.is_accepted() {
+            // Nobody asks for those of a submission again, and the accepted rules keep theirs.
+            return Arc::default();
+        }
         let last = self.finished.lock();
         let mut last = last.unwrap_or_else(PoisonError::into_inner);
         same(&last, side).unwrap_or_else(|| {
@@ -302,17 +310,18 @@ impl<'m> Measurer<'m> {
         })
     }
 
-    /// The shares of the accepted rules, or None if `is_stopped` said so before the end.
-    /// After a stop, the next call with the same rules and the same build of LLVM goes on with
-    /// the programs that are missing. They are only in memory. What waits for the end of this
-    /// waits at most for the files and programs that are being compiled or run when `is_stopped`
-    /// changes.
+    /// The shares of the rules of this side, or None if `is_stopped` said so before the end.
+    /// After a stop, the next call with the same accepted rules and the same build of LLVM goes
+    /// on with the programs that are missing. They are only in memory. What waits for the end of
+    /// this waits at most for the files and programs that are being compiled or run when
+    /// `is_stopped` changes.
     pub fn shares(
         &self,
         trials: &Trials,
         side: &Side,
         is_stopped: impl Fn() -> bool + Sync,
     ) -> Result<Option<Shares>, SharesFailed> {
+        let _only = self.shares.lock().unwrap_or_else(PoisonError::into_inner);
         if is_stopped() {
             return Ok(None);
         }
@@ -393,6 +402,7 @@ fn logged(
         has_unneeded_classes,
         broken_functions,
         limited_functions,
+        changed_shares: None,
         notes: comparison.notes,
         ran: comparison.ran,
         stored: comparison.stored,
@@ -525,7 +535,40 @@ pub fn shown(compared: &ComparedRules) -> MeasuredChange {
         unchanged_programs,
         changed_files_at_o2: at_o2,
         changed_files_at_os: at_os,
+        changed_shares: compared.changed_shares.as_deref().map(changed_shares),
         notes: notes.into_iter().flatten().collect(),
+    }
+}
+
+fn changed_shares(changes: &[ChangedShare]) -> ChangedShares {
+    let rules = changes.iter().map(|change| {
+        let name = match change.is_replaced {
+            true => "changed share, replaced",
+            false => "changed share",
+        };
+        let values: [(&str, &dyn std::fmt::Display); 3] = [
+            ("rule", &change.rule),
+            ("accepted", &percent(change.accepted)),
+            ("submission", &percent(change.submission)),
+        ];
+        fill(name, &values)
+    });
+    let note = match changes.is_empty() {
+        true => "changed shares, none",
+        false => "changed shares",
+    };
+    ChangedShares {
+        note: text(note),
+        rules: rules.collect(),
+    }
+}
+
+/// How agents see a share of the cycles.
+pub fn percent(share: f64) -> String {
+    match share * 100.0 {
+        0.0 => "0%".into(),
+        percent if percent < 0.1 => text("share, small").into(),
+        percent => format!("{percent:.1}%"),
     }
 }
 

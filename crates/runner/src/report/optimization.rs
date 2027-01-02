@@ -564,6 +564,7 @@ impl<'a> OptimizationReport<'a> {
             Happened::AreasSet { .. }
             | Happened::ProcessStopped { .. }
             | Happened::AgentWanted { .. }
+            | Happened::EndRefused { .. }
             | Happened::ReportBegan { .. }
             | Happened::NoteWritten { .. }
             | Happened::Shown { .. }

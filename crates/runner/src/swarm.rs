@@ -158,8 +158,9 @@ pub trait Work: Sync {
     }
 
     /// A process of this agent has ended, and the server takes no more calls from it. Nobody
-    /// reads the answers to those that still run.
-    fn process_stopped(&self, _: &str) -> Result<(), Stop> {
+    /// reads the answers to those that still run. The bool says whether the agent had nothing
+    /// more to do, so that nobody stopped the process and no error ended it.
+    fn process_stopped(&self, _: &str, _: bool) -> Result<(), Stop> {
         Ok(())
     }
 }
@@ -546,7 +547,7 @@ impl<'a, R: Record> Swarm<'a, R> {
         self.server.remove(name);
         self.files.forget(name);
         self.stopped_trying(place);
-        work.process_stopped(name)?;
+        work.process_stopped(name, matches!(end, Ok(End::Finished(_))))?;
         end
     }
 

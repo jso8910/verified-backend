@@ -458,7 +458,7 @@ impl Work for Team<'_, '_, '_> {
     /// The text of the place.
     type Left = String;
 
-    const LIMIT_USED: &'static str = "the token limit is used up";
+    const LIMIT_USED: &'static str = harness::LIMIT_USED;
 
     fn left(&self, place: Place) -> Result<Left<String>, Stop> {
         let is_done = match self.swarm.kind(place) {
@@ -530,8 +530,9 @@ impl Work for Team<'_, '_, '_> {
         })
     }
 
-    fn process_stopped(&self, agent: &str) -> Result<(), Stop> {
-        self.run.process_stopped(agent).map_err(Stop::Run)
+    fn process_stopped(&self, agent: &str, by_itself: bool) -> Result<(), Stop> {
+        let logged = self.run.process_stopped(agent, by_itself);
+        logged.map_err(Stop::Run)
     }
 }
 
