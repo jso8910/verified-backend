@@ -109,15 +109,24 @@ pub enum SharesFailed {
     Rules(String),
 }
 
+/// The last value of its kind, and the rules and the build of LLVM that it belongs to.
+type Last<T> = Mutex<Option<((Which, u64), T)>>;
+
+/// The last value, if it belongs to the same rules and the same build of LLVM.
+fn same<T: Clone>(last: &Option<((Which, u64), T)>, side: &Side) -> Option<T> {
+    let (key, value) = last.as_ref()?;
+    (*key == side.key()).then(|| value.clone())
+}
+
 /// Measures for one optimization, in this program.
 pub struct Measurer<'m> {
     measure: Measure<'m>,
     list: List,
     /// The last result of accepted rules, and what it belongs to. The machine, the programs
     /// and the settings are always those of this value.
-    accepted: Mutex<Option<((Which, u64), Measured)>>,
-    /// The programs whose shares are measured, and the rules that they belong to.
-    finished: Mutex<Option<(Which, Arc<Finished>)>>,
+    accepted: Last<Measured>,
+    /// The programs whose shares are measured, and what they belong to.
+    finished: Last<Arc<Finished>>,
     /// Why the stored results of an earlier program could not be used.
     problem: Option<String>,
 }
@@ -194,10 +203,8 @@ impl<'m> Measurer<'m> {
         // it is still complete.
         let accepted = self.accepted.lock();
         let mut accepted = accepted.unwrap_or_else(PoisonError::into_inner);
-        if let Some((key, measured)) = &*accepted
-            && *key == side.key()
-        {
-            return Ok((measured.clone().stored(), Duration::ZERO));
+        if let Some(measured) = same(&accepted, side) {
+            return Ok((measured.stored(), Duration::ZERO));
         }
         *accepted = None;
         let measured = self.measure(side, false)?;
@@ -282,24 +289,24 @@ impl<'m> Measurer<'m> {
         ))
     }
 
-    /// Of an earlier call with the same rules, also if LLVM was built again since then. Such a
-    /// build can have more register classes, which could change which registers LLVM chooses (see
-    /// docs/trust.md). So the times can come from programs of two builds.
+    /// Of an earlier call with the same rules and the same build of LLVM. Another build can have
+    /// more register classes, which could change which registers LLVM chooses (see
+    /// docs/trust.md), so the times would come from two compilers (Q662).
     fn finished(&self, side: &Side) -> Arc<Finished> {
-        let (rules, _) = side.key();
         let last = self.finished.lock();
         let mut last = last.unwrap_or_else(PoisonError::into_inner);
-        if last.as_ref().is_none_or(|(of, _)| *of != rules) {
-            *last = Some((rules, Arc::default()));
-        }
-        let (_, finished) = last.as_ref().expect("it was set");
-        Arc::clone(finished)
+        same(&last, side).unwrap_or_else(|| {
+            let finished = Arc::default();
+            *last = Some((side.key(), Arc::clone(&finished)));
+            finished
+        })
     }
 
     /// The shares of the accepted rules, or None if `is_stopped` said so before the end.
-    /// After a stop, the next call with the same rules goes on with the programs that are
-    /// missing. They are only in memory. What waits for the end of this waits at most for the
-    /// files and programs that are being compiled or run when `is_stopped` changes.
+    /// After a stop, the next call with the same rules and the same build of LLVM goes on with
+    /// the programs that are missing. They are only in memory. What waits for the end of this
+    /// waits at most for the files and programs that are being compiled or run when `is_stopped`
+    /// changes.
     pub fn shares(
         &self,
         trials: &Trials,
