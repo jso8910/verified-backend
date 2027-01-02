@@ -665,11 +665,11 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
 /// The branch that selects a value can compare another value that is selected by a branch, and
 /// so on. LLVM does not look for the later ones itself, and would print `P_SELECT`.
 fn check_branches_for_branches(model: &TargetModel, tools: &Tools) {
-    let ir = "define i32 @choose(i32 %a, i32 %b, i32 %x, i32 %y) {
+    let ir = "define i32 @choose(i32 %a, i32 %b) {
   %c = icmp ult i32 %a, 40
   %d = icmp ult i32 %b, 24
-  %r = select i1 %c, i32 %x, i32 %y
-  %s = select i1 %d, i32 %y, i32 %r
+  %r = select i1 %c, i32 %a, i32 %b
+  %s = select i1 %d, i32 %b, i32 %r
   ret i32 %s
 }
 ";
@@ -685,8 +685,8 @@ fn check_branches_for_branches(model: &TargetModel, tools: &Tools) {
         let mut caller = program.caller();
         for a in [0, 1, 38, 39, 40, 41, 80, 0x8000_0000, 0xffff_ffff] {
             for b in [0, 22, 23, 24, 25, 0x8000_0000] {
-                let expected = if b >= 24 && a < 40 { 1000 } else { 2000 };
-                let found = run::call(&program, &mut caller, "choose", &[a, b, 1000, 2000]);
+                let expected = if b >= 24 && a < 40 { a } else { b };
+                let found = run::call(&program, &mut caller, "choose", &[a, b]);
                 assert_eq!(found[0], expected, "{level}: {a:#x}, {b:#x}");
             }
         }

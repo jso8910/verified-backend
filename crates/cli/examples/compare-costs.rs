@@ -41,8 +41,8 @@ const THREADS: usize = 6;
 /// So many steps are allowed to compare the searches at a limit.
 const FEW_STEPS: [usize; 3] = [5, 20, 80];
 
-/// The only rule that may write the stack pointer, see [`SPECIAL`].
-const FOR_SP: &str = "copy_sp";
+/// The only rules whose result may be the stack pointer, see [`SPECIAL`].
+const FOR_SP: [&str; 2] = ["copy_select", "copy_sp"];
 
 /// Right rules to add to the hand-written ones of toymin, an expression, and the way that the
 /// compiler must find. If there is none, it must select the operations one by one. The first
@@ -232,7 +232,7 @@ fn target(rules: &Rules, targets: &Path) -> Result<Built> {
         let mut rules = rules.map_err(|error| Error::msg(format!("{error}")))?;
         for rule in &mut rules.rules {
             // Nothing runs, so the answer of the prover does not matter.
-            rule.moves_sp = Some(match rule.name == FOR_SP {
+            rule.moves_sp = Some(match FOR_SP.contains(&&*rule.name) {
                 true => StackPointer::May,
                 false => StackPointer::Unknown,
             });
