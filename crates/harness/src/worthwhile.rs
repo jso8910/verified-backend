@@ -636,6 +636,32 @@ mod tests {
         compared.remove(0)
     }
 
+    /// For a trial: the state of each rule in the files that the variable names.
+    #[test]
+    fn trial_states() {
+        let Ok(files) = std::env::var("VB_TRIAL_RULES") else {
+            return;
+        };
+        for file in files.split_whitespace() {
+            let isa = std::path::Path::new(file).file_stem().unwrap();
+            let model = model(isa.to_str().unwrap());
+            let path = format!("{}/../../{file}", env!("CARGO_MANIFEST_DIR"));
+            let rules = RuleSet::parse(model, &std::fs::read_to_string(path).unwrap()).unwrap();
+            let (selecting, combines) = rules.split_combines();
+            let all: Vec<_> = selecting.rules.iter().chain(&combines).collect();
+            for one in compare(&KnownCases::new(model), &selecting, &all).unwrap() {
+                let text = format!("{:?}", one.costs);
+                let kind = text.split([' ', '{']).next().unwrap();
+                let is_combine = combines.iter().any(|rule| rule.name == one.rule);
+                let what = if is_combine { "combine" } else { "select" };
+                println!(
+                    "STATE {file} {what} {} {kind} {}",
+                    one.rule, one.is_estimate
+                );
+            }
+        }
+    }
+
     /// A `select` rule, which is one of the selection rules.
     fn selected_on(model: &TargetModel, rule: &str, others: &str) -> ComparedSides {
         compared_on(model, &[rule, "\n\n", others].concat(), rule)
