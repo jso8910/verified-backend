@@ -687,7 +687,8 @@ fn check_dear_opposite(model: &TargetModel, tools: &Tools) {
         let print = format!("-{}-test-costs", model.names.triple);
         let stop = "-stop-after=instruction-select";
         let run = tools.llc(&[level, stop, &print, "-o", "-"], &tools.path(&name));
-        run.succeeded();
+        // The costs are in `errors`.
+        assert!(run.success, "{}", run.errors);
         let ways = |function: &str| -> Vec<Vec<&str>> {
             let start = format!("costs {function} in ");
             let lines = run.errors.lines().filter(|line| line.starts_with(&start));
