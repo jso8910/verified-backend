@@ -147,13 +147,24 @@ clang)
         esac
     done
     # As if the program needed every rule. They are after `{"`, each in one table.
-    names=$(awk '/^constexpr Rule / {
-        count = split($0, parts, /[{]"/)
-        for (i = 2; i <= count; i++) { sub(/".*/, "", parts[i]); print parts[i] }
-    }' "$rules" || true)
-    # The same with a space before each one.
-    spaced=
-    for name in $names; do spaced="$spaced $name"; done
+    lines=$(grep '^constexpr Rule ' "$rules" || true)
+    names= spaced= before=
+    # Splits them at each `"`, and `set -f` leaves a `*` or `[]` in them as it is.
+    set -f
+    IFS='"'
+    for part in $lines; do
+        case $before in
+        *'{')
+            names="$names$part
+"
+            spaced="$spaced $part"
+            before=
+            ;;
+        *) before=$part ;;
+        esac
+    done
+    unset IFS
+    set +f
     after -o "$@"
     to=$value
     output=${to##*/}
@@ -246,7 +257,7 @@ clang)
     esac
     if [ -n "$used" ]; then
         # At once, because several compilers write into it.
-        if [ -n "$names" ]; then printf '%s\n' "$names" >>"$used"; else : >>"$used"; fi
+        printf '%s' "$names" >>"$used"
     fi
     # LLVM writes a comment after each label.
     {
@@ -277,7 +288,9 @@ ld.lld)
     for option; do
         case $option in
         *.o)
-            # The compiler above writes them into the first two lines.
+            # The compiler above writes them into the first two lines. Without the file, `sed`
+            # says so and ends with 2.
+            [ -e "$option" ] || sed -n p "$option"
             { IFS= read -r own && IFS= read -r compiled; } <"$option"
             own=${own#"# rules:"}
             if [ -n "$rules" ] && [ "$own" != "$rules" ]; then
