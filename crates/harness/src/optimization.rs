@@ -51,7 +51,7 @@ use crate::{
         ProgramFailure, ProgramProblem, Progress, Questions, Reason, RoundEndedBy, SearchedAgain,
         StartRule, Version,
     },
-    measuring::{self, Measurer, Measuring, stopped_function},
+    measuring::{self, Measurer, Measuring, stopped},
     origins::{LogOf, ReadLog, Source, full_name, source_of, start_origins},
     proved::{
         Logged, Marked, NotAgain, NotChanged, NotProved, ProvedRule, Rules, View, preview, prove,
@@ -3991,7 +3991,7 @@ impl<'m> Optimization<'m> {
         };
         self.reach(Step::Prepared);
         let compared = measurer.compare(&sides, version, prepare);
-        let stopped = stopped_function(&sides);
+        let stopped = stopped(&sides);
         if compared.is_err() || stopped.is_some() {
             // What the next try uses must not come from this one.
             sides.iter().for_each(Side::forget);

@@ -312,8 +312,17 @@ struct Made {
     failed: Vec<(String, String)>,
     /// See [`Target::warning`].
     warning: Option<String>,
-    /// See [`Side::forget`].
+    /// See [`Self::forget`].
     is_forgotten: AtomicBool,
+}
+
+impl Made {
+    /// The next question for these rules makes everything again, unless another build is needed.
+    /// This is for a failure that the rules are not the reason for: a library function that
+    /// failed would stay as it is. Whoever uses this can go on with it.
+    fn forget(&self) {
+        self.is_forgotten.store(true, Ordering::Relaxed);
+    }
 }
 
 /// What [`measure::Measure::times`] needs.
@@ -346,11 +355,9 @@ impl Side {
         &self.made.folder
     }
 
-    /// The next question for these rules makes everything again, unless another build is needed.
-    /// This is for a failure that the rules are not the reason for: a library function that
-    /// failed would stay as it is. Another measurement can go on with this side.
+    /// Another measurement can go on with this side.
     pub fn forget(&self) {
-        self.made.is_forgotten.store(true, Ordering::Relaxed);
+        self.made.forget();
     }
 
     pub fn warning(&self) -> Option<&str> {
@@ -906,7 +913,13 @@ impl<'m> Trials<'m> {
         }
         let (object, _) = compile(Output::Object)?;
         let program = link(&tools, stem(file), &[object], &made.objects, &[]);
-        let program = program.map_err(|errors| not_linked(&errors, &made.failed))?;
+        let program = program.map_err(|errors| {
+            // The program may need a function that the next call can make.
+            if errors.contains("undefined symbol") && stopped_function(&made.failed).is_some() {
+                made.forget();
+            }
+            not_linked(&errors, &made.failed)
+        })?;
         let size = ElfFile::read(&program)?.text.len();
         let cost = self.run(&tools, file, level, &program, expected)?;
         let used = match fs::read_to_string(&used) {
@@ -1027,6 +1040,13 @@ pub fn limit_of_library(failed: &[(String, String)]) -> bool {
     let is_clear = |errors: &str| is_limit(errors) || unsupported(errors).is_some();
     failed.iter().any(|(_, errors)| is_limit(errors))
         && failed.iter().all(|(_, errors)| is_clear(errors))
+}
+
+/// The first of these library functions that failed although the rules are not the reason, for
+/// example because there was not enough memory, with the error.
+pub fn stopped_function(failed: &[(String, String)]) -> Option<&(String, String)> {
+    let mut failed = failed.iter();
+    failed.find(|(_, errors)| about_the_rules(errors).is_none())
 }
 
 /// Errors that the rules are the reason for, without paths.
