@@ -172,9 +172,11 @@ combine add_right
   (add (add $a $b) $c)
   (add $a (add $b $c))
 
+; Not for -1: with constants, LLVM's rule `xor_of_and_with_same_reg` leads back from there.
 combine distribute
-  (and (xor $a $b) $c)
-  (xor (and $a $c) (and $b $c))
+  (and (xor $a #b) $c)
+  if b != -1
+  (xor (and $a $c) (and #b $c))
 
 ; LLVM calculates the shift of a constant.
 combine shift_apart
