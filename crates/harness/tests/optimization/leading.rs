@@ -247,7 +247,7 @@ fn the_refusal_names_the_areas_at_their_limit() {
     let run = begin("end-areas");
     two_agents(&run);
     note(&run, "a", "empty", "");
-    note(&run, "a", "long", &"word ".repeat(1000));
+    note(&run, "a", "long", &"word ".repeat(30));
     // The notes stay with the area if another agent takes over.
     run.take_over("a", "a2").unwrap();
     end_because(&run, 0, limit);

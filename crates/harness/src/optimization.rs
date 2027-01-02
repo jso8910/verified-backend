@@ -1993,7 +1993,9 @@ impl<'m> Optimization<'m> {
         let unsure: Vec<_> = {
             let state = self.state()?;
             let agents = state.own.agents.iter();
-            let unsure = agents.filter(|(_, agent)| !agent.answered.is_empty());
+            let unsure = agents.filter(|(name, agent)| {
+                !agent.answered.is_empty() || state.own.lead.is_refusal_unheard(name)
+            });
             unsure.map(|(name, _)| name.clone()).collect()
         };
         unsure

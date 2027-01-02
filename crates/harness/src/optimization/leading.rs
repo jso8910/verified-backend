@@ -146,10 +146,17 @@ impl Lead {
         }
     }
 
+    /// Whether this agent was refused the end of the run, and has made no call since then.
+    pub(super) fn is_refusal_unheard(&self, agent: &str) -> bool {
+        let refused = self.end_refused.as_ref();
+        refused.is_some_and(|refused| refused.agent == agent && !refused.has_arrived)
+    }
+
     /// No answer arrives at this agent any more. If nobody has read the refusal, it comes again.
     fn stopped(&mut self, agent: &str) {
-        self.end_refused
-            .take_if(|refused| refused.agent == agent && !refused.has_arrived);
+        if self.is_refusal_unheard(agent) {
+            self.end_refused = None;
+        }
     }
 
     /// Whether the orchestrator can end something now.
