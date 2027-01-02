@@ -678,12 +678,14 @@ mod tests {
             .collect()
     }
 
-    /// Both change the flags. Only the old one writes its result once, so only its result can be
-    /// the stack pointer.
+    /// Both use flags that they write, so both are possible equally late. Only the old one writes
+    /// its result once, so only its result can be the stack pointer.
     #[test]
     fn a_rule_whose_result_cannot_be_the_stack_pointer_replaces_none_that_can() {
         const OLD: &str = "select lower\n  (add $a #c)\n  if c < 0\n  CMP_R rn=$a rm=$a\n  \
-                           MOV_R rd=$copy rm=$a\n  SUB_I rd=$dst rn=$copy imm=-c";
+                           MOV_R rd=$copy rm=$a\n  \
+                           SUB_I_COND rd=$copy -> $less rn=$copy imm=-c cond=eq\n  \
+                           MOV_R rd=$dst rm=$less";
         const SHORT: &str = "select lower\n  (add $a #c)\n  if c < 0\n  CMP_R rn=$a rm=$a\n  \
                              SUB_I_COND rd=$a -> $dst rn=$a imm=-c cond=eq";
         const ONCE: &str = "select lower\n  (add $a #c)\n  if c < 0\n  SUB_I rd=$dst rn=$a imm=-c";
