@@ -45,6 +45,8 @@ public:
   const @ID@TargetLowering *getTargetLowering() const override {
     return &TLInfo;
   }
+  /// Only for the trial: LLVM schedules before it allocates registers.
+  bool enableMachineScheduler() const override { return true; }
   const CallLowering *getCallLowering() const override {
     return CallLoweringInfo.get();
   }
