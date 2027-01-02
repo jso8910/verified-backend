@@ -232,8 +232,9 @@ struct Prepared<'a> {
     cost: RuleCost,
     slots: Slots,
     overlaps: Vec<Overlap>,
-    /// See [`Registers::outer_classes`].
-    classes: Vec<Vec<ArchitecturalRegister>>,
+    /// See [`Registers::input_classes`] and [`Registers::result_class`].
+    inputs: Vec<Vec<ArchitecturalRegister>>,
+    result: Option<Vec<ArchitecturalRegister>>,
     /// The pattern's operations that commute, by their address. The compiler
     /// numbers them in this order.
     commuting: Vec<*const Node>,
@@ -441,7 +442,8 @@ impl<'a> Prepared<'a> {
         let is_passed = |register| passed.contains(register);
         Ok(Self {
             overlaps: registers.overlaps().iter().chain(told).cloned().collect(),
-            classes: registers.outer_classes().map(<[_]>::to_vec).collect(),
+            inputs: registers.input_classes().map(<[_]>::to_vec).collect(),
+            result: registers.result_class().map(<[_]>::to_vec),
             latest: if pseudo.is_some() {
                 Stage::BeforeExpansion
             } else if changes.iter().any(is_passed) {

@@ -1,6 +1,6 @@
 //! What a rule saves. It only says what the instructions cost with it and without it. Who asks
 //! decides what to do with a rule that saves nothing.
-use std::{collections::HashSet, rc::Rc};
+use std::rc::Rc;
 
 use super::{
     Compiler, Match, NoCosts, Path, Prepared, Register, Tree, everything, extract, holds, name,
@@ -134,19 +134,21 @@ impl Compiler<'_> {
     }
 
     /// The rules that can be used wherever this one can. It is one of them. The others
-    /// - can have each operand and their result in all registers that this one takes for any of
-    ///   these (Q637),
+    /// - can have each operand in all registers that this one takes for any of its operands, and
+    ///   their result in all that it takes for its result (Q637, Q642). The program around the rule
+    ///   does not see the registers of other values,
     /// - need no more additional registers, because there can be no free one, for example while the
     ///   stack pointer moves (Q641), and
     /// - are possible at least as late, because some rules are not possible any more while flags are
     ///   in use or after registers are chosen.
     pub(super) fn usable_instead(&self, index: usize) -> Vec<bool> {
         let own = &self.rules[index];
-        // The registers that its result or at least one of its operands can be in.
-        let taken: HashSet<_> = own.classes.iter().flatten().collect();
+        let has_all = |class: &Vec<_>, taken: &[_]| taken.iter().all(|one| class.contains(one));
         let is_wide = |other: &Prepared| {
-            let is_in_all = |register| other.classes.iter().all(|class| class.contains(register));
-            taken.iter().all(|register| is_in_all(register))
+            let is_input = |taken| other.inputs.iter().all(|class| has_all(class, taken));
+            own.inputs.iter().all(|taken| is_input(taken))
+                && (own.result.iter().zip(&other.result))
+                    .all(|(taken, class)| has_all(class, taken))
         };
         // See `Registers::additional`. For a `rewrite` rule, it is 0.
         let additional = |one: &Prepared| one.cost.cost.registers;

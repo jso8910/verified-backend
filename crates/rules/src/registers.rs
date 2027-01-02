@@ -223,8 +223,8 @@ impl Registers {
 
     /// Whether the compiler can put the result `$dst` in this register.
     pub fn result_can_be(&self, register: ArchitecturalRegister) -> bool {
-        let mut classes = self.classes();
-        classes.any(|(name, class)| name == RESULT && class.contains(&register))
+        let class = self.result_class();
+        class.is_some_and(|class| class.contains(&register))
     }
 
     /// Only the choices with `$dst` in this register, if the rule has a `$dst`.
@@ -308,12 +308,16 @@ impl Registers {
         values.map(|value| (&*value.name, &*value.candidates))
     }
 
-    /// [`Self::classes`] of the operands of the pattern and of the result. The compiler chooses the
-    /// registers of the other values itself, so the program around the rule does not decide them.
-    pub fn outer_classes(&self) -> impl Iterator<Item = &[ArchitecturalRegister]> {
-        let outer = |value: &&Value| value.is_input || value.name == RESULT;
-        let values = self.values.iter().filter(outer);
-        values.map(|value| &*value.candidates)
+    /// [`Self::classes`] of the operands of the pattern.
+    pub fn input_classes(&self) -> impl Iterator<Item = &[ArchitecturalRegister]> {
+        let inputs = self.values.iter().filter(|value| value.is_input);
+        inputs.map(|value| &*value.candidates)
+    }
+
+    /// The registers that the compiler can put the result `$dst` in, if the rule has one.
+    pub fn result_class(&self) -> Option<&[ArchitecturalRegister]> {
+        let mut classes = self.classes();
+        classes.find_map(|(name, class)| (name == RESULT).then_some(class))
     }
 
     /// The registers that never change and that can hold each operand of the pattern, by

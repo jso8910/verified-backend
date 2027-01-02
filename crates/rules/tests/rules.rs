@@ -1121,7 +1121,7 @@ fn hides_the_second(model: &TargetModel, rules: &RuleSet) -> bool {
     first.is_some()
 }
 
-/// Q637 and Q641: what a rule must be able to do so that another one is never used.
+/// Q637, Q641 and Q642: what a rule must be able to do so that another one is never used.
 #[test]
 fn a_rule_hides_another_one_only_where_it_can_be_used() {
     let set = |model: &TargetModel, pattern: &str, rules: [&str; 2]| {
@@ -1146,10 +1146,26 @@ fn a_rule_hides_another_one_only_where_it_can_be_used() {
         assert!(hides([two, two]));
         assert!(hides([copied, two]));
 
-        // The same, but the result of the first one cannot be the stack pointer.
-        let mut rules = set(model, "(add $a $b)", [copied, copied]);
-        rules.rules[0].moves_sp = Some(StackPointer::MustNot);
-        assert!(!hides_the_second(model, &rules));
+        // Whether the result can be the stack pointer. The operands can be, in both rules (Q642).
+        use StackPointer::{May, MustNot, Unknown};
+        for (first, second, is_hidden) in [
+            (MustNot, May, false),
+            (Unknown, May, false),
+            (MustNot, MustNot, true),
+            (Unknown, Unknown, true),
+            (May, MustNot, true),
+        ] {
+            let mut rules = set(model, "(add $a $b)", [copied, copied]);
+            rules.rules[0].moves_sp = Some(first);
+            rules.rules[1].moves_sp = Some(second);
+            let hides = hides_the_second(model, &rules);
+            assert_eq!(hides, is_hidden, "{first:?} {second:?}");
+        }
+
+        // Only operands.
+        let store = "SW rs=$b imm=0 ra=$a";
+        let hides = |rules| hides_the_second(model, &set(model, "(store32 $a $b)", rules));
+        assert!(hides([store, store]));
     });
     // `SETLR` and `MOVLR` write and read `r3`. So `$a` can be there, except if something reads it
     // after that.
