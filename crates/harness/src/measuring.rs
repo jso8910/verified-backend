@@ -4,15 +4,15 @@
 use std::{
     collections::BTreeMap,
     path::Path,
-    sync::{Mutex, PoisonError},
+    sync::{Arc, Mutex, PoisonError},
     thread,
     time::Duration,
 };
 
 use model::TargetModel;
 use programs::measure::{
-    self, Arithmetic, Changed, Comparison, List, Measure, Measured, NoShares, Outcome, Problem,
-    Ratios, Shares,
+    self, Arithmetic, Changed, Comparison, Finished, List, Measure, Measured, NoShares, Outcome,
+    Problem, Ratios, Shares,
 };
 use rules::RuleSet;
 
@@ -116,6 +116,8 @@ pub struct Measurer<'m> {
     /// The last result of accepted rules, and what it belongs to. The machine, the programs
     /// and the settings are always those of this value.
     accepted: Mutex<Option<((Which, u64), Measured)>>,
+    /// The programs whose shares are measured, and the rules that they belong to.
+    finished: Mutex<Option<(Which, Arc<Finished>)>>,
     /// Why the stored results of an earlier program could not be used.
     problem: Option<String>,
 }
@@ -134,6 +136,7 @@ impl<'m> Measurer<'m> {
             measure,
             list: measuring.list.clone(),
             accepted: Mutex::default(),
+            finished: Mutex::default(),
             problem,
         })
     }
@@ -279,9 +282,23 @@ impl<'m> Measurer<'m> {
         ))
     }
 
+    /// Of an earlier call with the same rules. A new build of LLVM for the same rules can only
+    /// have more instructions that they do not use, so the programs stay the same.
+    fn finished(&self, side: &Side) -> Arc<Finished> {
+        let (rules, _) = side.key();
+        let last = self.finished.lock();
+        let mut last = last.unwrap_or_else(PoisonError::into_inner);
+        if last.as_ref().is_none_or(|(of, _)| *of != rules) {
+            *last = Some((rules, Arc::default()));
+        }
+        let (_, finished) = last.as_ref().expect("it was set");
+        Arc::clone(finished)
+    }
+
     /// The shares of the accepted rules, or None if `is_stopped` said so before the end.
-    /// Nothing is stored. What waits for the end of this waits at most for the files and programs
-    /// that are being compiled or run when `is_stopped` changes.
+    /// After a stop, the next call with the same rules goes on with the programs that are
+    /// missing. They are only in memory. What waits for the end of this waits at most for the
+    /// files and programs that are being compiled or run when `is_stopped` changes.
     pub fn shares(
         &self,
         trials: &Trials,
@@ -295,7 +312,8 @@ impl<'m> Measurer<'m> {
         let Some(SharesOf { normal, marked }) = sides.map_err(SharesFailed::Tool)? else {
             return Ok(None);
         };
-        let timed = self.measure.times(&self.list, &normal, &marked, is_stopped);
+        let finished = self.finished(side);
+        let timed = (self.measure).times(&self.list, &normal, &marked, &finished, is_stopped);
         let Some(timed) = timed.map_err(SharesFailed::Rules)? else {
             return Ok(None);
         };

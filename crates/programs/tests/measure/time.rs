@@ -2,10 +2,14 @@
 //! of the generated compiler are tested in crates/cli/tests/mc/marks.rs.
 use std::{
     collections::{BTreeMap, HashMap},
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        OnceLock,
+        atomic::{AtomicUsize, Ordering},
+    },
+    thread,
 };
 
-use programs::measure::{Mark, Purpose, Time, Timed};
+use programs::measure::{Finished, Mark, Purpose, Time, Timed};
 use sim::{Exit, Simulator};
 use toy_isas::{asm::Toy, toymixed};
 
@@ -333,7 +337,7 @@ fn each_program_has_its_time() {
     let (measure, _) = measure.with_file(&results).unwrap();
     let measure = measure.saving_every(Duration::ZERO);
     let mut times = measure
-        .times(&list, &rules, &with_marks, || false)
+        .times(&list, &rules, &with_marks, &Finished::default(), || false)
         .unwrap()
         .unwrap()
         .into_iter();
@@ -374,7 +378,7 @@ fn each_program_has_its_time() {
         groups: vec![list.groups[0].clone(), list.groups[0].clone()],
         others: vec![],
     };
-    let times = measure.times(&twice, &rules, &with_marks, || false);
+    let times = measure.times(&twice, &rules, &with_marks, &Finished::default(), || false);
     assert!(times.is_err());
 
     // Whoever stops it gets no part of the numbers, also if only the last program is missing.
@@ -382,9 +386,81 @@ fn each_program_has_its_time() {
     for enough in [0, 1, 5] {
         asked.store(0, Ordering::Relaxed);
         let is_stopped = || asked.fetch_add(1, Ordering::Relaxed) >= enough;
-        let times = measure.times(&list, &rules, &with_marks, is_stopped);
+        let times = measure.times(&list, &rules, &with_marks, &Finished::default(), is_stopped);
         assert_eq!(times, Ok(None));
     }
+}
+
+/// The times of two programs that are the same. They fail if their files are made `wrong`.
+fn twins(
+    (place, finished): (&Place, &Finished),
+    are_wrong: [bool; 2],
+    is_stopped: impl Fn() -> bool + Sync,
+) -> Option<[bool; 2]> {
+    let list = List {
+        groups: vec![group("first", Arithmetic::Integer, &["a", "b"])],
+        others: vec![],
+    };
+    let made = |is_wrong| {
+        let mut file = squares();
+        if is_wrong {
+            // `sw a5, 4(a5)`, so the exit status is not 0.
+            put(&mut file, CODE_IN_FILE + 20, &[0x00f7_a223]);
+        }
+        (file.clone(), marked(file, &[(8, "mul")]))
+    };
+    let [a, b] = are_wrong.map(made);
+    let [rules, with_marks] = sets(place, &[("a", a.0, a.1), ("b", b.0, b.1)]);
+    let times = with(|measure| measure.times(&list, &rules, &with_marks, finished, is_stopped));
+    times.unwrap().map(|times| {
+        let works = times.iter().map(|timed| match &timed.time {
+            Ok(found) => *found == time(&[("mul", 9)], 14),
+            Err(_) => false,
+        });
+        works.collect::<Vec<_>>().try_into().unwrap()
+    })
+}
+
+#[test]
+fn only_programs_that_did_not_work_run_again() {
+    let place = Place::new("again");
+    let finished = Finished::default();
+    let all = (&place, &finished);
+    assert_eq!(twins(all, [false, true], || false), Some([true, false]));
+    // The new file of `a` does not run.
+    assert_eq!(twins(all, [true, false], || false), Some([true, true]));
+    // Nothing is missing, so there is nothing to stop.
+    assert_eq!(twins(all, [true, true], || true), Some([true, true]));
+    let none = Finished::default();
+    assert_eq!(twins((&place, &none), [true, false], || true), None);
+    assert_eq!(
+        twins((&place, &none), [true, false], || false),
+        Some([false, true])
+    );
+}
+
+#[test]
+fn a_stop_keeps_the_programs_that_have_finished() {
+    let place = Place::new("kept");
+    let finished = Finished::default();
+    // The first thread that asks waits until another one has asked, and only that one stops.
+    let (first, others) = (OnceLock::new(), AtomicUsize::new(0));
+    let is_stopped = || {
+        let this = thread::current().id();
+        if *first.get_or_init(|| this) != this {
+            others.fetch_add(1, Ordering::Relaxed);
+            return true;
+        }
+        while others.load(Ordering::Relaxed) == 0 {
+            thread::yield_now();
+        }
+        false
+    };
+    let all = (&place, &finished);
+    assert_eq!(twins(all, [false, false], is_stopped), None);
+    let mut kept = twins(all, [true, true], || false).unwrap();
+    kept.sort();
+    assert_eq!(kept, [false, true]);
 }
 
 /// Everything that is loaded counts, also if this run does not need it.
@@ -407,7 +483,7 @@ fn marks_that_change_the_program_are_errors() {
     };
     let times = |file: Vec<u8>, marks: &[_]| {
         let [rules, with_marks] = sets(&place, &[("p", squares(), marked(file, marks))]);
-        with(|measure| measure.times(&list, &rules, &with_marks, || false))
+        with(|measure| measure.times(&list, &rules, &with_marks, &Finished::default(), || false))
     };
     let good = times(squares(), &[(0, "a")]).unwrap().unwrap();
     assert!(good[0].time.is_ok());

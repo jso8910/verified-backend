@@ -34,6 +34,7 @@
 #           had to write marks
 # hold-shares, sharing, killed-shares, killed-shares-INDEX-LEVEL  as hold-measured, measuring,
 #           killed and killed-INDEX-LEVEL, for the programs of the shares of the rules
+# shared    a line for each file of these programs whose compiler has begun
 # hold-shares-library  the same for the library functions of the shares
 # shared-library  a line for each of these functions whose compiler has begun
 set -eu
@@ -160,6 +161,7 @@ clang)
             internal_error "internal-error-$which"
             ;;
         */shares/*)
+            echo "$to" >>"$place/shared"
             hold shares sharing
             killed killed-shares
             ;;

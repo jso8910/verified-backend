@@ -993,13 +993,14 @@ With a generated compiler, `scripts/e2e.sh ISA mc` has three tests:
 **When it is measured, and who sees it,** is [decided](decisions.md#harnesses-for-the-llm) (Q615 to Q618):
 
 - It starts only if no submission waits for a thread and none is being measured. As soon as one does, it stops, also while it compiles the library functions. Only what is being compiled or run at that moment still ends, and a program can run until its own time limit. Until then, no build of LLVM starts.
+- **After a stop, it goes on with the programs that are missing** (Q657), as long as the accepted rules are the same. The times of the others are kept in memory, also after a failure of the tool. The library functions are compiled again. If other rules are accepted, the measurement stops and starts again from the beginning.
 - After a failure, there are no numbers at all, also no old ones, and the answer says so until a later measurement works. If the tool fails, it is tried once more, and otherwise only after the next accepted change.
 - The agent of the final report does not have `time_shares`, only the field in `list_rules`.
 - The shares are only in memory, and are measured again when an optimization continues.
 
 **What is trusted.** Nothing is decided with these numbers, and no proof depends on them. What is said [above](#where-the-time-goes) about wrong marks holds here too.
 
-**How to test.** `cargo test -p programs --test measure shares::` compares the calculation with numbers calculated by hand. `cargo test -p harness --test optimization shares::` uses a stand-in for LLVM, whose programs have invented marks. It checks the texts, old and failed measurements, a submission that comes during a measurement, and looks for the names of programs and groups in each answer and error. The whole way has not run with a real compiler yet, so nobody knows how long a measurement takes.
+**How to test.** `cargo test -p programs --test measure shares::` compares the calculation with numbers calculated by hand. `cargo test -p harness --test optimization shares::` uses a stand-in for LLVM, whose programs have invented marks. It checks the texts, old and failed measurements, a submission that comes during a measurement, and looks for the names of programs and groups in each answer and error. It also checks that only missing programs run again, and that other accepted rules end a measurement.
 
 #### What needs care
 
