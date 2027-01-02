@@ -222,6 +222,16 @@ mod tests {
         let flags = "select flags\n(copy $a)\nMOV rd=$dst rs=$a\nCMP rs=$dst rb=$dst";
         let objections = asked_on(model("toyshort"), &[copy, flags], &["copy"], &[]);
         refused(&objections, "Without `copy`");
+        // Also where it would cost less.
+        let slow = "select slow\n(copy $a)\nMOV rd=$t rs=$a\nMOV rd=$u rs=$t\nMOV rd=$dst rs=$u";
+        let without_flags = flags.replace("\nCMP rs=$dst rb=$dst", "");
+        for (other, is_enough) in [(flags, false), (&*without_flags, true)] {
+            let objections = asked_on(model("toyshort"), &[slow, other], &["slow"], &[]);
+            match is_enough {
+                true => assert_eq!(objections, [""; 0]),
+                false => refused(&objections, "Without `slow`"),
+            }
+        }
     }
 
     const COPIED: &str = "select copied\n(add $a $b)\nMOV rd=$t ra=$a\nADD rd=$dst ra=$t rb=$b";

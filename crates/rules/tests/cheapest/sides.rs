@@ -226,9 +226,9 @@ fn a_selection_rule_is_compared_with_the_others() {
     let long = "select long\n(add $a $b)\nXOR rd=$t ra=$a rb=$a\nADD rd=$dst ra=$t rb=$b\n\n";
     let double = "select double\n(add $a $b)\nSRLI rd=$dst ra=$a shamt=0\n\n";
     sides(&[ADDITION, double], "double", &[(Some(1), 9, true)]);
-    // `long` has a temporary register, which can never be `sp`. So it does not count for a rule
-    // that can take `sp`, as for the warning that a rule is never used.
-    sides(&[long, double], "double", &[(None, 9, false)]);
+    // `long` has a temporary register, which can never be `sp`. The program around the rule does not
+    // see it, so `long` counts for a rule that can take `sp` (Q637).
+    sides(&[long, double], "double", &[(Some(2), 9, true)]);
     sides(&[long, double], "long", &[(Some(9), 2, false)]);
 }
 
