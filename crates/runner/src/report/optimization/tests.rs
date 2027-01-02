@@ -229,12 +229,21 @@ fn accepted_changes_are_added_up() {
 fn the_tool_changes_rules_before_the_agents_begin() {
     let measured_now = |cycles| json!({ "measured": compared(0, cycles) });
     let mut log = Written(vec![start()]);
+    log.0[0]["optimizes"]["tries_start_rules"] = true.into();
     let first = log.add(tried_without("eq", 0, measured_now([1000, 1100])));
     let change = |line: usize, added: &[&str]| json!({ "changed": { "call": line, "removed": [], "added": added } });
     let needed = json!({ "needed": ["no rule covers it"] });
     let needed = log.add(tried_without("ltu", 0, needed));
     let bad = log.add(tried_without("lts", 0, measured_now([1000, 800])));
+    log.0[bad]["optimization"]["tried_without"]["uncovered"] = json!(["`les`"]);
     log.add(change(bad, &[]));
+    has(
+        &report(&log.0),
+        &["The tool has not tried all of them, or the log ends before."],
+    );
+    // Only this one counts for `eq`.
+    let again = compared(1, [800, 790]);
+    log.add(tried_without("eq", 1, json!({ "measured": again })));
     log.add(happened(json!("start_rules_tried")));
     let call = log.submit("a", 1, "one");
     log.prove(call);
@@ -244,12 +253,22 @@ fn the_tool_changes_rules_before_the_agents_begin() {
     has(
         &text,
         &[
-            "- -O2: cycles -40.00 %, bytes +0.00 %",
+            "from the start to the end:\n- -O2: cycles -40.00 %, bytes +0.00 %",
+            "only the removals by the tool before the agents began:\n- -O2: cycles -20.00 %",
+            "only the changes by agents:\n- -O2: cycles -25.00 %",
             "| invented | 1000 -> 600 |",
+            "Removed by the tool, in this order (1):\n- `lts` (rules lts), line 4. Without them, \
+             -O2: cycles -20.00 %, bytes +0.00 %. -Os: cycles -20.00 %, bytes +0.00 %. These have \
+             no rule without them either: `les`.",
+            "Tried and not removed (2):\n- `ltu` (rules ltu), line 3. The reason: the compiler \
+             needs them: no rule covers it.\n- `eq` (rules eq), line 6. Without them, -O2: cycles \
+             -1.25 %",
+            "The reason: not both means get better without them.",
             "Accepted (1):\n- submission 1 of a",
         ],
     );
     assert!(!text.contains("nothing can be said"), "{text}");
+    assert!(!text.contains("has not tried all"), "{text}");
 
     let error = |change: Value| {
         let mut events = log.0[..=bad].to_vec();
@@ -277,10 +296,29 @@ fn a_wrong_result_without_rules_of_the_start_comes_first() {
     let mut result = compared(0, [1000, 800]);
     let wrong = json!({ "problem": "wrong_result", "why": "" });
     result["compared"]["programs"][0]["levels"][1][1] = wrong;
-    let result = json!({ "measured": result });
-    let text = report(&[start(), tried_without("lts", 0, result)]);
+    let mut first = start();
+    first["optimizes"]["tries_start_rules"] = true.into();
+    let mut with = |problem: &str| {
+        result["compared"]["programs"][0]["levels"][1][1]["problem"] = problem.into();
+        let result = json!({ "measured": result });
+        report(&[first.clone(), tried_without("lts", 0, result)])
+    };
+    let text = with("wrong_result");
     let wrong = "WRONG RESULT: invented at -Os without the rules of `lts`.";
     assert!(text.starts_with(wrong), "{text}");
+    let kept = "The reason: wrong result: invented at -Os without the rules of `lts`.";
+    has(&text, &["Removed by the tool, in this order: none.", kept]);
+    let text = with("too_long");
+    assert!(!text.contains("WRONG RESULT"), "{text}");
+    let failed = "The reason: a program failed: invented at -Os without them.";
+    has(&text, &[failed]);
+    let limit = "reaches its limit of combining steps.";
+    has(&with("step_limit"), &[limit]);
+    // Nobody reads this section as if the tool had found nothing.
+    has(
+        &report(&[start()]),
+        &["## Rules of the start\n\nThe tool did not try to remove any."],
+    );
 }
 
 /// Nothing of it is proved, and the report does not say so either.

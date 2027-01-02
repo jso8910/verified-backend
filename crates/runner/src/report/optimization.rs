@@ -19,6 +19,7 @@ use harness::{
         Reason, RunnerEvent, Tokens, TriedWithout, WithoutRules, word,
     },
     tools::{Call, ReportKind},
+    why_rules_stay,
 };
 use serde_json::Value;
 
@@ -70,9 +71,12 @@ pub struct OptimizationReport<'a> {
     accepted: Vec<u64>,
     /// What the tool tried before the agents began, by its line.
     tried_without: BTreeMap<u64, &'a TriedWithout>,
-    /// Both changes of the accepted rules by the tool and by submissions, in their order. None
-    /// if the log has no comparison for one.
-    changes: Vec<(String, Option<&'a ComparedRules>)>,
+    /// Those that led to a removal.
+    removed: BTreeSet<u64>,
+    /// Whether the log says that the tool has tried everything.
+    are_all_tried: bool,
+    /// All changes of the accepted rules, in their order.
+    changes: Vec<Changed<'a>>,
     /// Why calls became no submission.
     not_submitted: BTreeMap<String, usize>,
     /// The numbers of the questions that the answers of the tools show.
@@ -85,6 +89,21 @@ pub struct OptimizationReport<'a> {
     reports: Vec<(&'a str, ReportKind, &'a str)>,
     note: Option<&'a str>,
     report: Option<&'a str>,
+}
+
+/// A change of the accepted rules.
+struct Changed<'a> {
+    title: String,
+    by: ChangedBy,
+    /// None if the log has no comparison for it.
+    compared: Option<&'a ComparedRules>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ChangedBy {
+    /// Before the agents began.
+    Tool,
+    Agent,
 }
 
 /// What can happen to an agent before its work is done.
@@ -218,6 +237,8 @@ impl<'a> OptimizationReport<'a> {
             first: None,
             accepted: vec![],
             tried_without: BTreeMap::new(),
+            removed: BTreeSet::new(),
+            are_all_tried: false,
             changes: vec![],
             not_submitted: BTreeMap::new(),
             shown: BTreeSet::new(),
@@ -275,8 +296,12 @@ impl<'a> OptimizationReport<'a> {
                         WithoutRules::Measured(Measurement::Compared(compared)) => Some(&**compared),
                         _ => return Err("the tool removed rules without a comparison".into()),
                     };
-                    let title = format!("the rules of {}", tried.entries.join(", "));
-                    self.changes.push((title, compared));
+                    self.removed.insert(change.call());
+                    self.changes.push(Changed {
+                        title: format!("the rules of {}", tried.entries.join(", ")),
+                        by: ChangedBy::Tool,
+                        compared,
+                    });
                     return Ok(());
                 }
                 let (agent, call) = calls.get(&change.call()).ok_or("no call for the change")?;
@@ -289,7 +314,11 @@ impl<'a> OptimizationReport<'a> {
                     .ok_or("an unknown submission was accepted")?;
                 submission.is_accepted = true;
                 self.accepted.push(*call);
-                self.changes.push((submission.title(), submission.compared()));
+                self.changes.push(Changed {
+                    title: submission.title(),
+                    by: ChangedBy::Agent,
+                    compared: submission.compared(),
+                });
             }
             Event::Answered {
                 call,
@@ -472,7 +501,7 @@ impl<'a> OptimizationReport<'a> {
                     .extend(wrong.map(|program| (line.number, program)));
             }
             // Whatever was removed has a line of its own.
-            Happened::StartRulesTried => {}
+            Happened::StartRulesTried => self.are_all_tried = true,
             Happened::Compared {
                 comparisons,
                 milliseconds,
@@ -640,7 +669,10 @@ impl<'a> OptimizationReport<'a> {
                 new.clone_from(old);
             }
         }
-        for (title, compared) in &self.changes {
+        for Changed {
+            title, compared, ..
+        } in &self.changes
+        {
             let next = compared.map(|compared| &compared.programs);
             let fits = next.is_some_and(|next| {
                 next.len() == now.len()
@@ -664,17 +696,17 @@ impl<'a> OptimizationReport<'a> {
         Some(Ok(now))
     }
 
-    /// The means at both levels, new divided by old. Each change was compared
-    /// with the rules right before it, and geometric means can be multiplied.
-    fn means(&self) -> [Option<LevelRatios>; 2] {
+    /// The means of the changes by these at both levels, new divided by old. Each change was
+    /// compared with the rules right before it, and geometric means can be multiplied.
+    fn means(&self, by: &[ChangedBy]) -> [Option<LevelRatios>; 2] {
         [0, 1].map(|level| {
             let nothing = LevelRatios {
                 cycles: 1.0,
                 bytes: 1.0,
             };
-            let mut changes = self.changes.iter();
-            changes.try_fold(nothing, |all, (_, compared)| {
-                let one = mean((*compared)?, level)?;
+            let mut changes = self.changes.iter().filter(|one| by.contains(&one.by));
+            changes.try_fold(nothing, |all, one| {
+                let one = mean(one.compared?, level)?;
                 Some(LevelRatios {
                     cycles: all.cycles * one.cycles,
                     bytes: all.bytes * one.bytes,
@@ -784,12 +816,22 @@ impl<'a> OptimizationReport<'a> {
             Some(Err(why)) => return writeln!(f, "{why}"),
             Some(Ok(programs)) => programs,
         };
-        writeln!(
-            f,
-            "Geometric means over the groups, from the start to the end:"
-        )?;
-        for (level, mean) in ["-O2", "-Os"].iter().zip(self.means()) {
-            writeln!(f, "- {level}: {}", change(mean))?;
+        let both = [ChangedBy::Tool, ChangedBy::Agent];
+        let all: &[(&str, &[ChangedBy])] = &[
+            ("from the start to the end", &both),
+            (
+                "only the removals by the tool before the agents began",
+                &both[..1],
+            ),
+            ("only the changes by agents", &both[1..]),
+        ];
+        // Without removals, all three would say the same.
+        let shown = if self.start.tries_start_rules { 3 } else { 1 };
+        for (what, by) in &all[..shown] {
+            writeln!(f, "Geometric means over the groups, {what}:")?;
+            for (level, mean) in ["-O2", "-Os"].iter().zip(self.means(by)) {
+                writeln!(f, "- {level}: {}", change(mean))?;
+            }
         }
         writeln!(
             f,
@@ -811,6 +853,62 @@ impl<'a> OptimizationReport<'a> {
             writeln!(f)?;
         }
         Ok(())
+    }
+
+    /// What the tool tried before the agents began. Only the last try of an operation counts,
+    /// because those before it were about other rules.
+    fn start_rules(&self, f: &mut Formatter) -> fmt::Result {
+        writeln!(f, "\n## Rules of the start\n")?;
+        if !self.start.tries_start_rules {
+            return writeln!(f, "The tool did not try to remove any.");
+        }
+        if !self.are_all_tried {
+            writeln!(
+                f,
+                "The tool has not tried all of them, or the log ends before."
+            )?;
+        }
+        let mut last = BTreeMap::new();
+        for (line, tried) in &self.tried_without {
+            last.insert(&tried.entries, (*line, *tried));
+        }
+        let mut last: Vec<_> = last.into_values().collect();
+        last.sort_by_key(|(line, _)| *line);
+        let (removed, kept): (Vec<_>, Vec<_>) = last
+            .into_iter()
+            .partition(|(line, _)| self.removed.contains(line));
+        let describe = |(line, tried): &(u64, &TriedWithout)| {
+            let compared = match &tried.result {
+                WithoutRules::Measured(Measurement::Compared(compared)) => Some(&**compared),
+                _ => None,
+            };
+            let means = compared.map(|compared| {
+                let [speed, size] = [0, 1].map(|level| change(mean(compared, level)));
+                format!(" Without them, -O2: {speed}. -Os: {size}.")
+            });
+            let uncovered = match &tried.uncovered[..] {
+                [] => String::new(),
+                all => format!(
+                    " These have no rule without them either: {}.",
+                    all.join(", ")
+                ),
+            };
+            format!(
+                "{} (rules {}), line {}.{}{uncovered}",
+                tried.entries.join(", "),
+                tried.rules.join(", "),
+                line + 1,
+                means.unwrap_or_default()
+            )
+        };
+        let title = "Removed by the tool, in this order";
+        some(f, title, removed.iter().map(describe).collect())?;
+        let kept = kept.iter().map(|one| {
+            let why = why_rules_stay(one.1);
+            let why = why.unwrap_or("both means get better, but nothing was decided yet".into());
+            format!("{} The reason: {why}.", describe(one))
+        });
+        some(f, "Tried and not removed", kept.collect())
     }
 
     fn submissions(&self, f: &mut Formatter) -> fmt::Result {
@@ -1091,6 +1189,7 @@ impl Display for OptimizationReport<'_> {
     fn fmt(&self, f: &mut Formatter) -> fmt::Result {
         self.head(f)?;
         self.results(f)?;
+        self.start_rules(f)?;
         self.submissions(f)?;
         self.left(f)?;
         self.areas(f)?;
