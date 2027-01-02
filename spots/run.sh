@@ -22,7 +22,11 @@ for file in spots/examples/*.c; do
     timeout 120 "${other[@]}" "${always[@]}" -o "$VB_SPOTS/$name.clang.s"
     timeout 120 "${other[@]}" "${always[@]}" -fglobal-isel -o "$VB_SPOTS/$name.gisel.s"
 done
+# How the loop of `set_words` changes in LLVM's steps before the selection of instructions.
+steps=(-O2 -fomit-frame-pointer -S -o /dev/null -mllvm -filter-print-funcs=set_words -mllvm -print-before=loop-reduce,codegenprepare -mllvm -print-after=loop-reduce,loop-term-fold,codegenprepare)
+timeout 120 "$bin/clang" --target="$triple" "${options[@]}" "${steps[@]}" spots/examples/more.c >"$VB_SPOTS/steps.ours.txt" 2>&1
+timeout 120 "${other[@]}" "${steps[@]}" spots/examples/more.c >"$VB_SPOTS/steps.clang.txt" 2>&1
 echo "=====BASE64"
-tar -C "$VB_SPOTS" -cJf - . | base64 -w 200
+(cd "$VB_SPOTS" && tar -cJf - ${SPOTS_ONLY:-.}) | base64 -w 200
 echo "=====END"
 exit "$code"
