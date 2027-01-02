@@ -37,7 +37,8 @@ pub const LIKE_A_PURPOSE: &str = "test_branch_plain.copy";
 
 /// Branches after a sum with 80 or 81, which no hand-written rule needs. The `xor` with `$b`
 /// on both sides changes nothing. The rules save it, so even the longest one is cheaper
-/// than separate instructions, and the compiler takes it.
+/// than separate instructions. But the opposite of a long one and a jump cost less, so the
+/// compiler starts with a long one only if a test prefers it.
 ///
 /// The first two share a pseudo-instruction, but the second one is longer, so it reaches less
 /// far. The last two are also opposites, but need an additional register only once, so they

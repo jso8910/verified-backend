@@ -1091,8 +1091,8 @@ public:
 
   /// The best way to write N, or null.
   const Way *best(Node N, Register Result);
-  /// The same for a branch. If only one with the opposite condition can be written,
-  /// IsOpposite says so.
+  /// The same for a branch. IsOpposite says whether it is one with the opposite condition,
+  /// because that costs less or is the only way.
   const Way *bestBranch(Node Branch, bool &IsOpposite);
   /// Whether there can be another way that it did not find because of a limit.
   bool isLimited() const { return WasLimited; }
