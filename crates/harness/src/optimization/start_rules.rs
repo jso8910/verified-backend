@@ -6,23 +6,31 @@
 //!
 //! Nothing here knows which rules are bad, and no LLM is asked. What happens next follows only
 //! from the lines of the log, so it does not matter where the program is killed.
-use std::{collections::BTreeMap, num::NonZero, sync::Arc, thread};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    num::NonZero,
+    sync::Arc,
+    thread,
+    time::Duration,
+};
 
 use ::search::try_in_parallel;
 use model::TargetModel;
 use rules::{
     Rule, RuleSet,
-    work_list::{State, WorkList},
+    cases::KnownCases,
+    stack_pointer::StackPointer,
+    work_list::{Entry, State, WorkList},
 };
 
 use super::{ChangedBy, Happened, MEASURE_AGAIN, Optimization, Tried};
 use crate::{
     accepting::{Case, Gain, No, decide},
     compiler::{Failed, Which, about_the_rules},
-    log::{ComparedRules, Measurement, Optimizes, Reason, TriedWithout, WithoutRules},
-    measuring::deciding,
+    log::{Measurement, Optimizes, Reason, TriedWithout, WithoutRules},
+    measuring::{deciding, missing_function},
     proved::{Marked, Rules, preview, set_of},
-    review::{missing, review, selection},
+    review::{missing, pairs, review, selection, waiting},
     shared::fitting_beside,
     texts::answer as text,
     tools::{RemovedAtStart, RemovedRules},
@@ -91,9 +99,8 @@ impl From<String> for NotTried {
     }
 }
 
-/// The rules without some others, and their work list, or why the compiler would fail for
-/// something.
-type Described = (RuleSet, Result<WorkList, Vec<String>>);
+/// The work list of some rules, or why the compiler would fail for something.
+type Checked = Result<WorkList, Vec<String>>;
 
 /// The accepted rules during one round.
 struct Round<'m> {
@@ -317,10 +324,98 @@ pub fn why_rules_stay(tried: &TriedWithout) -> Option<String> {
 /// The first library function that failed although the rules are not the reason, for example
 /// because there was not enough memory. For a program, [`crate::measuring::Measurer`] finds
 /// this itself.
-fn stopped_function(compared: &ComparedRules) -> Option<String> {
-    let mut functions = compared.broken_functions.iter();
-    let stopped = functions.find(|function| about_the_rules(&function.why).is_none());
-    stopped.map(|function| format!("{}: {}", function.name, function.why))
+fn stopped_function(failed: impl IntoIterator<Item = (String, String)>) -> Option<String> {
+    let mut failed = failed.into_iter();
+    let stopped = failed.find(|(_, why)| about_the_rules(why).is_none())?;
+    Some(missing_function(&stopped))
+}
+
+/// Asks once more if the solver had no answer or the tool failed.
+fn twice<T>(ask: impl Fn() -> Result<T, (Reason, String)>) -> Result<T, (Reason, String)> {
+    ask().or_else(|(reason, why)| match reason {
+        Reason::NoAnswer | Reason::ToolFailed => ask(),
+        _ => Err((reason, why)),
+    })
+}
+
+/// The rules without those with these names, and what the tool finds out about them. An error if
+/// the solver has no answer, also the second time. `limit` is for one question about the stack
+/// pointer.
+fn describe<'m>(
+    cases: &Arc<KnownCases<'m>>,
+    limit: Duration,
+    rules: Vec<Marked<'m>>,
+    removed: &[String],
+) -> Result<(RuleSet, Checked), String> {
+    let after = preview(rules, removed, vec![])?;
+    Ok((set_of(&after), check(cases, limit, after)?))
+}
+
+/// The second part of [`describe`].
+fn check<'m>(
+    cases: &Arc<KnownCases<'m>>,
+    limit: Duration,
+    rules: Vec<Marked<'m>>,
+) -> Result<Checked, String> {
+    let list = match twice(|| review(cases, &rules)) {
+        Ok((list, _)) => list,
+        Err((Reason::NoAnswer | Reason::ToolFailed, why)) => return Err(why),
+        Err((_, why)) => return Ok(Err(vec![why])),
+    };
+    let why: Vec<_> = missing(&list)
+        .into_iter()
+        .chain(list.refused.clone())
+        .collect();
+    if why.is_empty() {
+        return Ok(Ok(list));
+    }
+    let late = twice(|| late_rules(cases, &rules, &list)).map_err(|(_, why)| why)?;
+    if late.is_empty() {
+        return Ok(Err(why));
+    }
+    let ask = |marked: Marked<'m>| match late.contains(&marked.rule().name) {
+        true => marked.ask_again(limit).map_err(|why| why.to_string()),
+        false => Ok(marked),
+    };
+    let rules = rules.into_iter().map(ask).collect::<Result<Vec<_>, _>>()?;
+    for rule in rules.iter().map(Marked::rule) {
+        let name = &rule.name;
+        match rule.moves_sp {
+            _ if !late.contains(name) => {}
+            None | Some(StackPointer::MustNot) => {}
+            Some(StackPointer::Unknown) => {
+                return Err(format!(
+                    "the solver has no answer in time whether the result of `{name}` may be in the \
+                     stack pointer, also with four times the limit"
+                ));
+            }
+            // The accepted rules do not have this answer, so both sides would differ in it.
+            Some(StackPointer::May) => {
+                return Err(format!(
+                    "the solver found out only the second time that the result of `{name}` may be \
+                     in the stack pointer, and only --continue can use this answer"
+                ));
+            }
+        }
+    }
+    // None of these is late any more, so this ends.
+    check(cases, limit, rules)
+}
+
+/// The rules without an answer about the stack pointer, if the compiler would fail only because
+/// of them. Otherwise, their answers do not matter.
+fn late_rules(
+    cases: &Arc<KnownCases>,
+    rules: &[Marked],
+    list: &WorkList,
+) -> Result<BTreeSet<String>, (Reason, String)> {
+    let waiting: BTreeMap<_, _> = waiting(cases, &selection(rules), list)?
+        .into_iter()
+        .collect();
+    let entries = list.entries.iter().enumerate();
+    let errors = entries.filter(|(_, entry)| entry.is_error());
+    let late: Option<Vec<_>> = errors.map(|(index, _)| waiting.get(&index)).collect();
+    Ok(late.into_iter().flatten().flatten().cloned().collect())
 }
 
 impl<'m> Optimization<'m> {
@@ -393,39 +488,15 @@ impl<'m> Optimization<'m> {
         tried: &TriedWithout,
         rules: Vec<Marked<'m>>,
     ) -> Result<(), String> {
-        let (_, list) = self
-            .describe(rules, &tried.rules)
-            .map_err(|why| not_tried(&tried.entries[0], &why))?;
+        let limit = self.settings.stack_pointer_limit;
+        let (_, list) = describe(&self.cases, limit, rules, &tried.rules)
+            .map_err(|why| not_removed(&tried.entries[0], &why))?;
         let list = list.map_err(|why| why.join("; "))?;
         let mut state = self.going_on()?;
         let changed = self.commit(&mut state, line, ChangedBy::Tool);
         changed.map_err(|(_, why)| why)?;
         state.own.list = Arc::new(list);
         Ok(())
-    }
-
-    /// An error if the solver has no answer, also the second time.
-    fn describe(&self, rules: Vec<Marked<'m>>, removed: &[String]) -> Result<Described, String> {
-        let cases = Arc::clone(&self.cases);
-        let after = preview(rules, removed, vec![])?;
-        let set = set_of(&after);
-        let reviewed = review(&cases, &after).or_else(|(reason, why)| match reason {
-            Reason::NoAnswer | Reason::ToolFailed => review(&cases, &after),
-            _ => Err((reason, why)),
-        });
-        let list = match reviewed {
-            Ok((list, _)) => list,
-            Err((Reason::NoAnswer | Reason::ToolFailed, why)) => return Err(why),
-            Err((_, why)) => return Ok((set, Err(vec![why]))),
-        };
-        let why: Vec<_> = missing(&list)
-            .into_iter()
-            .chain(list.refused.clone())
-            .collect();
-        match why.is_empty() {
-            true => Ok((set, Ok(list))),
-            false => Ok((set, Err(why))),
-        }
     }
 
     /// Writes one line about this operation.
@@ -435,7 +506,8 @@ impl<'m> Optimization<'m> {
         operation: &Operation,
         is_stopped: impl Fn() -> bool,
     ) -> Result<(), NotTried> {
-        let described = self.describe(round.rules.clone(), &operation.rules);
+        let limit = self.settings.stack_pointer_limit;
+        let described = describe(&self.cases, limit, round.rules.clone(), &operation.rules);
         let (after, list) = described.map_err(|why| not_tried(operation.name(), &why))?;
         let (uncovered, result) = match list {
             Ok(list) => {
@@ -480,15 +552,20 @@ impl<'m> Optimization<'m> {
                     thread::sleep(MEASURE_AGAIN);
                     continue;
                 }
-                Tried::Compared(compared) => match stopped_function(&compared) {
-                    Some(why) if compared.wrong_results().is_empty() => {
-                        if let Some(trials) = &self.trials {
-                            trials.forget(which);
-                        }
-                        (why, vec![])
+                Tried::Compared(compared, failed) => {
+                    let new = compared.broken_functions.iter();
+                    let new = new.map(|function| (function.name.clone(), function.why.clone()));
+                    // Otherwise, nobody would notice that the same function is lost without the
+                    // rules.
+                    let of_accepted = || {
+                        let why = stopped_function(failed)?;
+                        Some(format!("with the accepted rules, {why}"))
+                    };
+                    match stopped_function(new).or_else(of_accepted) {
+                        Some(why) if compared.wrong_results().is_empty() => (why, vec![]),
+                        _ => return Ok(Measurement::Compared(compared)),
                     }
-                    _ => return Ok(Measurement::Compared(compared)),
-                },
+                }
                 Tried::Failed(failed, failures) => (Failed::why(failed), failures),
             };
             let name = operation.name();
@@ -497,8 +574,17 @@ impl<'m> Optimization<'m> {
             if !result.wrong_results().is_empty() {
                 return Ok(result);
             }
+            // What the next try uses must not come from this one.
+            for side in [which, Which::Accepted(round.version)] {
+                if let Some(trials) = &self.trials {
+                    trials.forget(side);
+                }
+            }
             if has_failed {
                 return Err(not_tried(operation.name(), &why).into());
+            }
+            if is_stopped() {
+                return Err(NotTried::Stopped);
             }
             has_failed = true;
         }
@@ -511,20 +597,34 @@ impl Operation {
     }
 }
 
-/// For whoever started the optimization.
 fn not_tried(operation: &str, why: &str) -> String {
+    let what = format!(
+        "tried the rules without those of {operation}, so nobody knows whether the programs are \
+         better without them"
+    );
+    failed_twice(&what, why)
+}
+
+fn not_removed(operation: &str, why: &str) -> String {
+    let what = format!(
+        "wanted to remove the rules of {operation}. The programs are better without them, but these \
+         rules are still there"
+    );
+    failed_twice(&what, why)
+}
+
+/// For whoever started the optimization.
+fn failed_twice(what: &str, why: &str) -> String {
     format!(
-        "the tool failed twice when it tried the rules without those of {operation}, so nobody knows \
-         whether the programs are better without them. No agent has begun. Use --continue to try \
-         it again, or start a new optimization with --keep-start-rules, which keeps all rules of \
-         the start: {why}"
+        "the tool failed twice when it {what}. No agent has begun. Use --continue to try it again, \
+         or start a new optimization with --keep-start-rules, which keeps all rules of the start: \
+         {why}"
     )
 }
 
 /// The entries of other operations that only these rules covered, for example with a `rewrite`.
 fn uncovered(before: &WorkList, after: &WorkList, operation: &Operation) -> Vec<String> {
-    let pairs = before.entries.iter().zip(&after.entries);
-    let lost = pairs.filter(|(before, after)| {
+    let lost = pairs(before, after).filter(|(before, after): &(&Entry, &Entry)| {
         before.state == State::Covered
             && after.state != State::Covered
             && !operation.entries.contains(&after.name)
@@ -535,7 +635,11 @@ fn uncovered(before: &WorkList, after: &WorkList, operation: &Operation) -> Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::common::{LIMIT, model};
+    use crate::{
+        common::{LIMIT, model},
+        hand_written::rule_file,
+        proved::tests::late,
+    };
 
     const ADD: &str = "select add\n  (add $a $b)\n  ADD rd=$dst ra=$a rb=$b";
     const LTS: &str = "select lts\n  (lts $a $b)\n  SLT rd=$dst ra=$a rb=$b";
@@ -571,6 +675,40 @@ mod tests {
             ("lts", 0)
         );
         assert!(tries.removed(|_| false, one, &mut 0).is_none());
+    }
+
+    /// Without `add_constant`, only this rule can move the stack pointer. The result of the first
+    /// step is always safe, or never.
+    #[test]
+    fn a_late_answer_about_the_stack_pointer_is_asked_again() {
+        let model = model("toymin");
+        let cases = KnownCases::new(model);
+        let text = std::fs::read_to_string(rule_file("toymin")).unwrap();
+        let parts = RuleSet::split(model, &text).unwrap().into_iter();
+        let all = parts.map(|(text, _)| Marked::new(model, &text, LIMIT).ok().expect(&text));
+        let all: Vec<_> = all.collect();
+        let describe = |first: &str, limit, removed: &[&str]| {
+            let text = format!("select two\n  (add sp #c) -> sp\n{first}  ADDI rd=sp ra=sp imm=c");
+            let rules = all.iter().cloned().chain([late(model, &text)]);
+            let removed: Vec<_> = removed.iter().map(ToString::to_string).collect();
+            super::describe(&cases, limit, rules.collect(), &removed).map(|(_, list)| list)
+        };
+        let same = "  ADDI rd=sp ra=sp imm=0\n";
+        let too_high = "  ADDI rd=sp ra=sp imm=8\n  ADDI rd=sp ra=sp imm=-8\n";
+        // Nobody needs the answer.
+        assert!(describe(same, Duration::ZERO, &[]).unwrap().is_ok());
+        let error = |limit| describe(same, limit, &["add_constant"]).err().unwrap();
+        let no_answer = error(Duration::ZERO);
+        assert!(no_answer.contains("no answer in time"), "{no_answer}");
+        let found = error(LIMIT);
+        assert!(found.contains("only --continue can use"), "{found}");
+        // The rules are surely needed if the answer is no, or if something else is missing too.
+        let why = describe(too_high, LIMIT, &["add_constant"]).unwrap();
+        let why = why.err().unwrap().join("; ");
+        assert!(why.contains("no rule covers adding"), "{why}");
+        assert!(!why.contains("no answer"), "{why}");
+        let both = describe(same, Duration::ZERO, &["add_constant", "sub"]);
+        assert!(both.unwrap().is_err());
     }
 
     #[test]
