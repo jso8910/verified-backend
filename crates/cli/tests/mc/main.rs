@@ -102,7 +102,7 @@ checks! {
     memory_operands: |t| rules::check_memory_operands(t.isa, t.model, t.tools);
     calls_of_setjmp: |t| setjmp::check(t.model, t.tools);
     rule_calculations: |t| rules::check_calculations(t.isa, t.model, t.tools);
-    single_function: |t| _ = run::check_return(t.model, t.tools);
+    single_function: |t| _ = run::check_return(t.model, t.tools, "single-function.mir");
     c_programs: |t| drop(run::check_programs(t.isa, t.model, t.tools));
     without_frame_pointer: |t| run::check_without_frame_pointer(t.isa, t.model, t.tools);
     unused_functions: |t| run::check_unused(t.tools);

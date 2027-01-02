@@ -1031,7 +1031,7 @@ fn check_small_frames(tester: &Tester, tools: &Tools) {
          define i32 @through() {{\n  %x = call i32 @address()\n  ret i32 %x\n}}\n",
         sizes.clone().map(leaf).collect::<String>()
     );
-    let steps = check_return(tester.model, tools);
+    let steps = check_return(tester.model, tools, "return-in-frames.mir");
     for allocator in ALLOCATORS {
         let arguments = [allocator, &["-verify-machineinstrs"]].concat();
         let program = compile(tools, "alignment.ll", &ir, &arguments, &[]);

@@ -148,12 +148,13 @@ pub fn steps_of(program: &Program, function: &str) -> u64 {
         .steps
 }
 
-/// Calls a function that only returns, and says how many instructions that takes.
-pub fn check_return(model: &TargetModel, tools: &Tools) -> u64 {
+/// Calls a function that only returns, and says how many instructions that takes. Tests that run
+/// at the same time share a folder, so each needs its own `name` for the file.
+pub fn check_return(model: &TargetModel, tools: &Tools, name: &str) -> u64 {
     let text = return_mir(model);
     let source = format!("---\nname: nothing\nbody: |\n  bb.0:\n    {text}\n...\n");
     let pass = format!("-start-before={}-asm-printer", model.names.triple);
-    let program = compile(tools, "run.mir", &source, &[&pass], &[]);
+    let program = compile(tools, name, &source, &[&pass], &[]);
     steps_of(&program, "nothing")
 }
 
