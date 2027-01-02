@@ -274,6 +274,6 @@ pub fn check_suite(suite: Suite, isa: &str, model: &TargetModel, tools: &Tools) 
 pub fn downloaded(suite: Suite) -> Vec<Program> {
     let programs = suite.programs().unwrap();
     let names: Vec<_> = programs.iter().map(|program| &*program.name).collect();
-    benchmark::check_programs(suite.name(), &names).unwrap();
+    benchmark::check_programs(benchmark::LIST, suite.name(), &names).unwrap();
     programs
 }

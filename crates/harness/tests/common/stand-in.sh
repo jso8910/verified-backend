@@ -10,11 +10,15 @@
 # held      exists if it has waited
 # library-errors  the same for the functions that programs can call
 # killed-library  the compiler is killed for them
+# killed-library-NAME  the same, only with the rule NAME
 # no-link   the linker fails with this text
 # hold-measured  as hold-program, but for the programs of a measurement
+# hold-measured-NAME  the same, only with the rule NAME
 # measuring exists if one has waited
 # killed    the compiler of a measurement is killed
 # killed-INDEX-LEVEL  the same, only for this program of a list
+# killed-with/NAME-INDEX-LEVEL  the same with the rule NAME, as often as the number in the file
+# temporary the compiler of a measurement leaves a file with its arguments in TMPDIR
 # crashed   the compiler of a measurement crashes after it has written this text
 # internal-error  the compiler of a measurement ends with this text and 70, as Clang after an
 #           internal error
@@ -102,6 +106,17 @@ clang)
     *-test-PostLegalizer-steps-error\ *) touch "$place/limit-is-error" ;;
     *) touch "$place/limit-is-no-error" ;;
     esac
+    rules= used= level= marks=
+    for option; do
+        case $option in
+        -*-test-used-rules=*) used=${option#*=} ;;
+        -*-rules=*) rules=${option#*=} ;;
+        -*-test-rule-marks) marks=' with marks' ;;
+        -O?) level=$option ;;
+        esac
+    done
+    # As if the program needed every rule. They are after `{"`, each in one table.
+    names=$(grep '^constexpr Rule ' "$rules" | grep -o '{"[^"]*"' | tr -d '{"' || true)
     to=$(after -o "$@")
     which=$(basename "$to" | sed -E 's/^([0-9]+-O.).*/\1/')
     case $to in
@@ -113,6 +128,9 @@ clang)
             ;;
         esac
         if [ -e "$place/killed-library" ]; then kill -KILL $$; fi
+        for name in $names; do
+            if [ -e "$place/killed-library-$name" ]; then kill -KILL $$; fi
+        done
         internal_error internal-error-library
         if [ -e "$place/library-errors" ]; then
             cat "$place/library-errors" >&2
@@ -123,6 +141,15 @@ clang)
         case $to in
         */measured/*)
             hold measured measuring
+            if [ -e "$place/temporary" ]; then echo "$*" >"$TMPDIR/clang-$which"; fi
+            for name in $names; do
+                hold "measured-$name" measuring
+                file=$place/killed-with/$name-$which
+                if [ -e "$file" ] && [ "$(cat "$file")" -gt 0 ]; then
+                    echo $(($(cat "$file") - 1)) >"$file"
+                    kill -KILL $$
+                fi
+            done
             killed killed
             if [ -e "$place/crashed" ]; then
                 cat "$place/crashed" >&2
@@ -147,17 +174,6 @@ clang)
         fi
         ;;
     esac
-    rules= used= level= marks=
-    for option; do
-        case $option in
-        -*-test-used-rules=*) used=${option#*=} ;;
-        -*-rules=*) rules=${option#*=} ;;
-        -*-test-rule-marks) marks=' with marks' ;;
-        -O?) level=$option ;;
-        esac
-    done
-    # As if the program needed every rule. They are after `{"`, each in one table.
-    names=$(grep '^constexpr Rule ' "$rules" | grep -o '{"[^"]*"' | tr -d '{"' || true)
     if [ -n "$used" ]; then echo "$names" | sed '/^$/d' >>"$used"; fi
     # LLVM writes a comment after each label.
     {

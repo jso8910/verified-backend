@@ -445,3 +445,35 @@ fn nothing_is_replaced() {
     assert!(result.is_err() && !files.visible.exists() && !new.exists());
     assert!(has_no_permissions(&files.secret));
 }
+
+/// `vb hidden-half` has the same condition for the rules as `vb generate`, and fails before it
+/// builds anything. The other tests of this command are in `src/hidden/tests.rs`.
+#[test]
+fn rules_without_a_proof_are_not_measured() {
+    let (_, hash) = files("unproved");
+    let folder = hash.parent().unwrap();
+    let write = |name: &str, text: &str| fs::write(folder.join(name), text).unwrap();
+    write("benchmark.txt", INVENTED);
+    write("visible-half.txt", "i1\ni3\nf1\nlong f\ni5\n");
+    write("measurements.txt", "");
+    let original = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/unproved-rules");
+    // Without the file with the proofs.
+    let name = "rv32im.rules";
+    fs::copy(Path::new(original).join(name), folder.join(name)).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_vb"))
+        .args(["hidden-half", "rv32im", "--test-folder"])
+        .arg(folder)
+        .args(["start", "one"].map(|set| format!("{set}={}", folder.display())))
+        .output()
+        .unwrap();
+    let errors = String::from_utf8(output.stderr).unwrap();
+    assert!(!output.status.success() && output.stdout.is_empty());
+    assert!(
+        errors.contains("nothing has proved these rules"),
+        "{errors}"
+    );
+    assert_eq!(
+        fs::read_to_string(folder.join("measurements.txt")).unwrap(),
+        ""
+    );
+}
