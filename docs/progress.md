@@ -177,7 +177,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-No question is open. [The one measurement of the hidden half](harnesses.md#the-same-runs-on-the-hidden-half) is done.
+One question is open: Q672, LLVM's scheduler before register allocation. Nothing waits for it. [The one measurement of the hidden half](harnesses.md#the-same-runs-on-the-hidden-half) is done.
 
 Q402 to Q532, Q534 to Q577 and Q579 to Q671 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q672.
 

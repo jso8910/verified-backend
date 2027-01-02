@@ -120,6 +120,23 @@ Per iteration ours needs `lbu; slli 24; srai 24; bgez`, Clang `lb; zext.b; bgez`
 
 Next are 16-bit saturation (at least 269,393), missing tail calls (217,660), comparisons of `double` in software (196,577) and 64-bit shifts (170,560).
 
+## LLVM's scheduler on all four real ISAs
+
+Measured on 2 January 2027 on `1e6757df` for [Q659](decisions.md#runs-of-the-optimization-harness), without an LLM: our compiler with the scheduler before register allocation, divided by our compiler without it. Means over the 21 visible groups, below 1 is better. No program gave a wrong result.
+
+| Rules | Cycles `-O2` | Bytes `-Os` | Cycles `-Os` | Bytes `-O2` | Largest loss of one program, cycles `-O2` |
+|---|---|---|---|---|---|
+| RV32IM, stage 4 | 0.996 | 0.997 | 0.995 | 0.998 | 1.2% |
+| RV32IM, final rules of opus-1 | 0.996 | 0.998 | 0.996 | 0.999 | 0.1% |
+| OpenRISC, stage 4 | 0.996 | 0.998 | 0.995 | 0.998 | 0.2% |
+| ARM, stage 4 | 0.998 | 0.999 | 0.997 | 0.999 | 7.1% |
+| Lanai, stage 4 with `value_sli.2` replaced | 1.001 | 1.002 | 0.999 | 1.005 | 8.0% |
+
+- **Our simulator never waits for a loaded value,** on any ISA. So the scheduler can only win through fewer copies and spills. On a real processor that waits, the result can be different.
+- The table tells LLVM that a load has latency 1, which fits our simulator. With LLVM's default of 4 cycles, the means are nearly the same, or slightly worse.
+- `mc` with the scheduler ran only on RV32IM and OpenRISC, with LLVM's default. One test failed on both, because its example no longer spills (`marks_of_own_accesses`).
+- Nobody looked for the reasons of the losses on ARM and Lanai.
+
 ## What was not checked
 
 - **The benchmark is only partly representative.** It is good for small loops. It says little about large programs, caches or real processors. Reasons 4 and 5 come nearly only from one program each, and reason 1 from our own tests.
