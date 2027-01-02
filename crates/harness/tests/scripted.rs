@@ -2631,16 +2631,17 @@ fn an_agent_changes_only_rules_for_its_own_entries() {
     run.assign("a", &["`eq`".into(), "`sub`".into()]).unwrap();
     let others = ["a constant", "storing a register near `r13`"].map(String::from);
     run.assign("b", &others).unwrap();
-    add(&run, "b", &[CONSTANT]);
     assert!(run.assign("c", &["`subtract`".into()]).is_err());
 
-    // The compiler calculates `ne` from `eq` and `xor`, and does not need `add` for it.
+    // The compiler calculates `ne` from `eq` and `xor`, and does not need `add` for it. With two
+    // constants, it could also use a branch.
     let alone = submit(&run, "a", &[EQ]);
     let reason = "`ne` would break: ";
     assert!(
         !alone.is_done && alone.refused[0].starts_with(reason),
         "{alone:?}"
     );
+    add(&run, "b", &[CONSTANT]);
     let both = submit(&run, "a", &[EQ, XOR, ADD]);
     let reason = "the rule `add` is for none of your entries";
     assert!(
@@ -2944,7 +2945,6 @@ fn a_refusal_names_all_problems() {
     run.assign("b", &["`xor`".into(), "a constant".into()])
         .unwrap();
     let old = add(&run, "a", &[ADD, SUB]).number.unwrap();
-    add(&run, "b", &[CONSTANT]);
     let own = |name: &str| {
         format!(
             "there is already a rule named `{name}`, with the number {old}. If yours is better, \
@@ -2953,8 +2953,16 @@ fn a_refusal_names_all_problems() {
     };
     let same = "is for none of your entries. The submission is refused for the same reasons \
                 without it.";
-    // Two names, a rule of somebody else with a name that is taken, and one with a free name.
     let or = WRONG.replace("XOR", "OR");
+
+    // Together with an entry that would break. With a rule for constants, `ne` could use a branch.
+    let breaks = submit(&run, "a", &[EQ, &or, ADD]);
+    let has = |part: &str| breaks.refused.iter().any(|text| text.contains(part));
+    assert_eq!(breaks.refused.len(), 3, "{breaks:?}");
+    assert!(has("`ne` would break") && has(&format!("`or` {same}")) && has("named `add`"));
+    add(&run, "b", &[CONSTANT]);
+
+    // Two names, a rule of somebody else with a name that is taken, and one with a free name.
     let refused = submit(&run, "a", &[ADD, CONSTANT, &or, SUB]);
     assert_eq!(
         refused.refused,
@@ -2969,11 +2977,7 @@ fn a_refusal_names_all_problems() {
     let last = reasons(&folder);
     assert_eq!(last, [Reason::Names, Reason::NotYours]);
 
-    // Also together with an entry that would break. The rule that would prevent it is needed.
-    let breaks = submit(&run, "a", &[EQ, &or, ADD]);
-    let has = |part: &str| breaks.refused.iter().any(|text| text.contains(part));
-    assert_eq!(breaks.refused.len(), 3, "{breaks:?}");
-    assert!(has("`ne` would break") && has(&format!("`or` {same}")) && has("named `add`"));
+    // The rule without which an entry would break is needed.
     let needed = submit(&run, "a", &[EQ, XOR, ADD]);
     assert_eq!(needed.refused, [own("add")]);
 
@@ -3713,9 +3717,9 @@ fn the_log_has_the_reason_of_every_refusal() {
     submit(&["select sub"], &[], &[Format]);
     submit(&["; nothing"], &[], &[Format]);
     submit(&[SUB, WRONG], &[], &[Wrong]);
-    submit(&[CONSTANT], &[], &[]);
-    // The compiler calculates `ne` from `eq` and `xor`.
+    // The compiler calculates `ne` from `eq` and `xor`, or by a branch with two constants.
     submit(&[EQ], &[], &[Breaks]);
+    submit(&[CONSTANT], &[], &[]);
     expect("b", "submit_rule", json!({ "rules": SUB }), &[NotYours]);
 
     submit(&[ADD], &[], &[]);

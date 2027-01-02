@@ -364,6 +364,41 @@ fn a_branch_without_a_rule_wins_against_no_rule() {
     );
 }
 
+/// A comparison can take a branch also if there is a rule for the opposite one, but nothing that
+/// turns its result around. So the work list calls it open, and not broken.
+#[test]
+fn a_comparison_without_a_negation_takes_a_branch() {
+    let [x, y, _] = registers();
+    let tree = less(&x, &y);
+    let rules = [GREATER, CONSTANT, COPY, BRANCH];
+    with_both_orders(&[], &rules, |model, rules| {
+        let chosen = chosen_with(model, rules, &tree, &[]);
+        assert_eq!(chosen, found(&["constant", "constant", "-"], 4));
+    });
+    let uses_branch = |rules: &[&str]| {
+        let mut answers = vec![];
+        with_both_orders(&[], rules, |model, rules| {
+            let compiler = Compiler::new(model, rules).unwrap();
+            let free = Free::New {
+                is_allocated: false,
+            };
+            let is_used = vec![true; rules.rules.len()];
+            let answer = compiler.select(&is_used, (*tree).clone(), 0, None, None, &free);
+            let answer = answer.unwrap();
+            answers.push(answer.failed.is_empty().then_some(answer.uses_branch));
+        });
+        assert_eq!(answers[0], answers[1]);
+        answers[0]
+    };
+    assert_eq!(uses_branch(&rules), Some(true));
+    assert_eq!(
+        uses_branch(&[&rules[..], &[EXCLUSIVE]].concat()),
+        Some(false)
+    );
+    // No way at all.
+    assert_eq!(uses_branch(&[GREATER, COPY, BRANCH]), None);
+}
+
 /// Q653: if rules alone can write something, no branch is needed, also if it is cheaper.
 #[test]
 fn a_cheaper_branch_is_not_needed() {
