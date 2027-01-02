@@ -8,8 +8,8 @@ use rules::{
 };
 
 use super::{
-    FROM_SELECT, LESS, MUL, PRODUCT, SUB, SUBTRACTION, TO_SELECT, choice, chosen_with, costs, less,
-    literal, node, register, with,
+    ADDITION, FROM_SELECT, LESS, MUL, PRODUCT, SUB, SUBTRACTION, TO_SELECT, choice, chosen_with,
+    costs, less, literal, node, register, with,
 };
 
 /// An LLM wrote these three. Each writes a `select` with its own condition again, whose last
@@ -106,4 +106,40 @@ fn an_answer_in_one_circle_is_not_that_in_another() {
             }
         });
     }
+}
+
+/// The product is asked for twice, and both times a way leads back to the difference. Inside
+/// `first`, one of the two rewrites is used up, so only the dear instruction is left. Without
+/// `first`, two more rewrites make the product a cheap sum.
+#[test]
+fn an_answer_in_a_circle_counts_only_inside_equally_many_rewrites() {
+    let rewrites = "\
+rewrite first
+  (sub $a $b)
+  $a
+
+rewrite back
+  (mul $a $b)
+  (sub (mul $a $b) $b)
+
+rewrite one
+  (mul $a $b)
+  (xor $a $b)
+
+rewrite two
+  (xor $a $b)
+  (add $a $b)
+
+";
+    let rules = [rewrites, ADDITION, PRODUCT, SUBTRACTION].concat();
+    // The instruction for the product.
+    with(&[("AND", 20)], &rules, |model, rules| {
+        let compiler = Compiler::new(model, rules).unwrap();
+        let is_used = vec![true; rules.rules.len()];
+        let [x, y] = [0, 1].map(|number| Rc::new(register(number)));
+        let tree = node(SUB, &[&node(MUL, &[&x, &y]), &y]);
+        compiler.set_limits(MAX_STEPS, 2);
+        let cases = compiler.costs(&is_used, &tree, &[], None, everything(0));
+        assert_eq!(cases.unwrap()[0].cost.unwrap().cycles, 2);
+    });
 }
