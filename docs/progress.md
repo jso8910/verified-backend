@@ -175,7 +175,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-[Q662](questions.md) is open: whether a new build of LLVM ends a measurement of "where the time goes". It must be answered before the runs of Q645. [The one measurement of these runs on the hidden half](decisions.md#test-programs) waits for the designer's own message after the sixth run.
+No numbered question is open. [The one measurement of these runs on the hidden half](decisions.md#test-programs) waits for the designer's own message after the sixth run.
 
 Q402 to Q532, Q534 to Q577 and Q579 to Q661 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q663.
 
@@ -1456,6 +1456,9 @@ In the order in which the designer made them, since this work began:
 - 1 January 2027, 22:11, passed on by vb-advisor ("sure sounds good." to "Should I tell vb-build to go with a for Q659, Q660 and Q661?"):
   - Q659 a: [first measure LLVM's scheduler before register allocation](decisions.md#runs-of-the-optimization-harness) on all four real ISAs. Then the designer decides.
   - Q660 a, Q661 a: [a trial of cheaper branches](decisions.md#runs-of-the-optimization-harness), never merged, after the runs of Q645 and Q648.
+- 1 January 2027, 22:20, passed on by vb-advisor ("yes I agree. with Q and adding ideas to future work."):
+  - Q662 b: ["where the time goes"](decisions.md#harnesses-for-the-llm) is measured again from the start after every new build of LLVM.
+  - Three ideas go on the list of [future work](next-steps.md#future-experiments): runs on ARM, an experiment with signal processing, and compilers for restricted ISAs. Nothing of it is built or started.
 
 ## 5. Merged pull requests
 
