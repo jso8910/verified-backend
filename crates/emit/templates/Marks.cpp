@@ -1,6 +1,7 @@
 #include "Marks.h"
 #include "MCTargetDesc/Forms.h"
 #include "MCTargetDesc/InternalError.h"
+#include "MachineFunctionInfo.h"
 #include "llvm/ADT/Twine.h"
 #include "llvm/CodeGen/MachineFunction.h"
 #include "llvm/CodeGen/MachineInstr.h"
@@ -19,6 +20,9 @@ static cl::opt<bool>
 /// What the names of the symbols start with. crates/programs/src/measure/mark.rs
 /// reads them, and describes what follows.
 static constexpr StringLiteral Prefix = "$rule:";
+
+/// The same for the symbols that count. crates/programs/src/measure/time.rs reads them.
+static constexpr StringLiteral PrefixOfUses = "$uses:";
 
 static StringRef purposeName(Purpose P) {
   switch (P) {
@@ -97,4 +101,17 @@ llvm::@ID@::takeMarks(MachineFunction &MF) {
       Marks[&MI] = Name.str();
     }
   return Marks;
+}
+
+void llvm::@ID@::countUse(MachineFunction &MF, StringRef Rule) {
+  if (MarksRules)
+    ++MF.getInfo<@ID@MachineFunctionInfo>()->Uses[Rule.str()];
+}
+
+std::vector<std::string>
+llvm::@ID@::symbolsOfUses(const MachineFunction &MF) {
+  std::vector<std::string> Symbols;
+  for (const auto &[Rule, Count] : MF.getInfo<@ID@MachineFunctionInfo>()->Uses)
+    Symbols.push_back((Twine(PrefixOfUses) + Rule + ":" + Twine(Count)).str());
+  return Symbols;
 }

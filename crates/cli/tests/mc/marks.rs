@@ -10,7 +10,7 @@ use ::rules::{Node, Rule, operation::Operation};
 use model::TargetModel;
 use programs::{
     Output, in_parallel,
-    measure::{LEVELS, Mark, Purpose, Time, loads_the_same, marks},
+    measure::{LEVELS, Mark, Purpose, Time, loads_the_same, marks, uses},
     options_of, programs, stem,
 };
 use sim::Options;
@@ -138,6 +138,10 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
             marks(&normal).unwrap().is_empty(),
             "{name}: marks without the option"
         );
+        assert!(
+            uses(&normal).unwrap().is_empty(),
+            "{name}: numbers of uses without the option"
+        );
 
         let seen = names.check(model, &programs[1], &marks(&marked).unwrap());
         // Also finds a mark that is not at the start of an instruction.
@@ -151,6 +155,12 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
         let with_rule: u64 = time.rules().values().sum();
         assert!(with_rule > 0 && time.unmarked > 0, "{name}");
         assert_eq!(with_rule + time.unmarked, time.cycles, "{name}");
+        let mut used = time.uses.keys();
+        let other = used.find(|rule| !names.0.contains_key(*rule));
+        assert!(
+            !time.uses.is_empty() && other.is_none(),
+            "{name}: {other:?}"
+        );
         seen
     });
     let all: BTreeSet<_> = seen
@@ -175,6 +185,27 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
     assert_eq!(in_slots > 0, has_slots);
 }
 
+/// Compiles LLVM IR with marks and links it, because before that, an instruction with an address
+/// can be one that does not exist.
+fn linked(
+    model: &TargetModel,
+    tools: &Tools,
+    name: &str,
+    ir: &str,
+    options: &[&str],
+    for_the_linker: &[&str],
+) -> PathBuf {
+    let file = tools.write(&format!("marks-{name}.ll"), ir);
+    let object = tools.path(&format!("marks-{name}.o"));
+    let output = ["-filetype=obj", "-o", object.to_str().unwrap()];
+    let mark = option(model);
+    let options = [&["-O2", &mark], options, &output[..]].concat();
+    tools.llc(&options, &file).succeeded();
+    let options = [&["-e", "f"], for_the_linker].concat();
+    let program = programs::link(tools, &format!("marks-{name}"), &[object], &[], &options);
+    program.unwrap_or_else(|error| panic!("{name}: {error}"))
+}
+
 /// The marks of a function, which must have one at every instruction that is not a jump, a call,
 /// a return or a `nop`. With `has_words`, there can be words between the instructions, and only
 /// the compiler itself checks this.
@@ -187,21 +218,7 @@ fn marks_of(
     options: &[&str],
     has_words: bool,
 ) -> Vec<Mark> {
-    let file = tools.write(&format!("marks-{name}.ll"), ir);
-    let object = tools.path(&format!("marks-{name}.o"));
-    let output = ["-filetype=obj", "-o", object.to_str().unwrap()];
-    let mark = option(model);
-    let options = [&["-O2", &mark], options, &output[..]].concat();
-    tools.llc(&options, &file).succeeded();
-    // Before this, an instruction with an address can be one that does not exist.
-    let program = programs::link(
-        tools,
-        &format!("marks-{name}"),
-        &[object],
-        &[],
-        &["-e", "f"],
-    );
-    let program = program.unwrap_or_else(|error| panic!("{name}: {error}"));
+    let program = linked(model, tools, name, ir, options, &[]);
     let marks = marks(&fs::read(&program).unwrap()).unwrap();
     names.check(model, &program, &marks);
 
@@ -362,4 +379,78 @@ pub fn check_own_accesses(isa: &str, model: &TargetModel, tools: &Tools) {
         assert!(stores.remove(&only).is_some(), "no {purpose:?}");
     }
     assert!(stores.is_empty(), "{stores:?}");
+}
+
+/// The places are counted by hand. The linker keeps `f`, `g` and `h`.
+pub fn check_uses(isa: &str, model: &TargetModel, tools: &Tools) {
+    // Only this ISA has a `combine` rule that applies without an option.
+    if !rules::has_test_rules(isa) {
+        return;
+    }
+    // In `h`, the `combine` rule makes the same `xor` that is there already, and then LLVM sees
+    // that nothing needs either of them.
+    let ir = "define i32 @f(i32 %a, i32 %b, ptr %p) {
+          %first = getelementptr i32, ptr %p, i32 1
+          %second = getelementptr i32, ptr %p, i32 2
+          %one = and i32 %a, %b
+          store volatile i32 %one, ptr %first
+          %c = load volatile i32, ptr %first
+          %two = and i32 %c, %a
+          store volatile i32 %two, ptr %second
+          %d = load volatile i32, ptr %second
+          %three = and i32 %c, %d
+          store volatile i32 %three, ptr %first
+          %byte = trunc i32 %c to i8
+          %wide = sext i8 %byte to i32
+          ret i32 %wide
+        }
+        define i32 @g(i32 %a) {
+          %either = or i32 %a, 77
+          %both = and i32 %a, 77
+          %difference = sub i32 %either, %both
+          ret i32 %difference
+        }
+        define i32 @h(i32 %a, i32 %b) {
+          %either = or i32 %a, 77
+          %both = and i32 %a, 77
+          %difference = sub i32 %either, %both
+          %other = xor i32 %a, 77
+          %nothing = xor i32 %difference, %other
+          %four = and i32 %a, %b
+          %r = or i32 %four, %nothing
+          ret i32 %r
+        }
+        define i32 @removed(i32 %a, i32 %b) {
+          %x = and i32 %a, %b
+          %y = or i32 %x, %b
+          ret i32 %y
+        }";
+    let only_used = [programs::ONLY_USED, "-u", "g", "-u", "h"];
+    let program = linked(
+        model,
+        tools,
+        "uses",
+        ir,
+        &["-function-sections"],
+        &only_used,
+    );
+    let mut found = uses(&fs::read(&program).unwrap()).unwrap();
+    // How many copies there are is a choice of LLVM.
+    found.remove("copy");
+    let expected = [
+        ("and", 4),
+        // The 77 in `g`.
+        ("constant_small", 1),
+        ("load32_offset", 2),
+        // The rewrite, and then the two rules for its result.
+        ("sext8", 1),
+        ("shl_constant", 1),
+        ("shrs_constant", 1),
+        ("store32_offset", 3),
+        (test_rules::USUAL, 2),
+        // Only that of `g` is left.
+        ("xor", 1),
+    ];
+    let expected = expected.map(|(rule, places)| (rule.to_owned(), places));
+    assert_eq!(found, BTreeMap::from(expected));
 }

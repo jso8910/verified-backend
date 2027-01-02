@@ -1,5 +1,7 @@
 //! Shares of the cycles, with numbers that are calculated by hand.
-use programs::measure::{Failure, NoShares, Share, Shares, Time, Timed};
+use std::collections::{BTreeMap, BTreeSet};
+
+use programs::measure::{Failure, NoShares, Share, Shares, Time, Timed, Uses};
 
 use super::{time::time, *};
 
@@ -59,6 +61,35 @@ fn each_group_counts_once() {
     is_share(shares.with_purpose, ((0.2 + 0.25) / 2.0 + 0.25) / 2.0, 2);
     is_share(shares.rewrites["five"], (0.1 / 2.0 + 0.25) / 2.0, 2);
     is_share(shares.rewrites["six"], 0.25 / 2.0, 1);
+}
+
+/// `d` has no group.
+#[test]
+fn uses_are_added_up_over_the_groups() {
+    let with = |group, uses: &[(&str, u64)]| {
+        let uses = uses.iter().map(|(name, count)| (name.to_string(), *count));
+        let time = Time {
+            uses: uses.collect(),
+            ..time(&[("add", 1)], 1)
+        };
+        Timed {
+            group,
+            time: Ok(time),
+        }
+    };
+    let times = [
+        with(Some(0), &[("add", 2), ("five", 1)]),
+        with(Some(0), &[("add", 3)]),
+        with(Some(1), &[("add", 4), ("six", 7)]),
+        with(None, &[("add", 100), ("other", 1)]),
+    ];
+    let shares = Shares::of(&two_groups(), &times).unwrap();
+    let uses = [("add", 9, 2), ("five", 1, 1), ("six", 7, 1)];
+    let uses = uses.map(|(name, places, groups)| (name.to_owned(), Uses { places, groups }));
+    assert_eq!(shares.uses, BTreeMap::from(uses));
+    // Also rules that wrote no instruction.
+    let names: BTreeSet<_> = shares.names().map(String::as_str).collect();
+    assert_eq!(names, BTreeSet::from(["add", "five", "six"]));
 }
 
 #[test]

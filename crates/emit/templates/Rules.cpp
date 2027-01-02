@@ -139,8 +139,10 @@ public:
   }
 };
 
-/// Appends the name of a rule to the file for this, once in each run.
-void noteUse(const Rule &R) {
+/// Counts this use of a rule in MF, and appends its name to the file for this, once in each
+/// run. Both only with their options.
+void noteUse(MachineFunction &MF, const Rule &R) {
+  countUse(MF, R.Name);
   static SmallPtrSet<const Rule *, 32> Noted;
   if (UsedRules.empty() || !Noted.insert(&R).second)
     return;
@@ -781,7 +783,7 @@ std::optional<RuleSelector::Combination> RuleSelector::combine(
   if (!Best)
     Find(nullptr);
   if (Best)
-    noteUse(*Best->From);
+    noteUse(*MBB.getParent(), *Best->From);
   return Best;
 }
 
@@ -2206,7 +2208,7 @@ void RuleSelector::writeRule(const Way &W, Node N, Register Result) {
     internalError(Twine("the rule ") + R.Name + " does not fit any more",
                   MBB.getParent()->getName());
   if (!Notes)
-    noteUse(R);
+    noteUse(*MBB.getParent(), R);
 }
 
 /// Leaves a select to @ID@TargetLowering, which can create blocks.

@@ -96,7 +96,7 @@ leave the idea and write down what you tried
 
 ### with time
 
-`time_shares` shows which share of the benchmark's cycles each accepted rule takes.
+`time_shares` shows which share of the benchmark's cycles each accepted rule takes. `list_rules` also shows in how many places of the compiled programs the compiler uses it.
 
 ### with time, missing
 

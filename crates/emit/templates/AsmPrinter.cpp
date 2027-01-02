@@ -45,6 +45,7 @@ public:
     Marks = @ID@::takeMarks(MF);
     return AsmPrinter::runOnMachineFunction(MF);
   }
+  void emitFunctionBodyStart() override;
   void emitInstruction(const MachineInstr *MI) override;
 
 private:
@@ -178,6 +179,12 @@ bool @ID@AsmPrinter::doFinalization(Module &M) {
           "thread-local variables are not supported: " + Variable.getName(),
           DS_Error));
   return AsmPrinter::doFinalization(M);
+}
+
+/// The symbols are in the section of the function, so the linker removes them with it.
+void @ID@AsmPrinter::emitFunctionBodyStart() {
+  for (const std::string &Name : @ID@::symbolsOfUses(*MF))
+    OutStreamer->emitLabel(OutContext.createLocalSymbol(Name));
 }
 
 void @ID@AsmPrinter::emitInstruction(const MachineInstr *MI) {

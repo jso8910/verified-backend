@@ -235,11 +235,11 @@ These are not all rules that fit, and a complete list can be too long for your c
 
 ### shares, unknown
 
-It is not known yet which share of the benchmark's cycles each rule takes. The tool measures this in the background, while no submission waits
+It is not known yet which share of the benchmark's cycles each rule takes, and in how many places it is used. The tool measures this in the background, while no submission waits
 
 ### shares, failed
 
-There are no shares now, because they could not be measured with the accepted rules. The tool tries again after the next accepted change
+There are no shares and no numbers of uses now, because they could not be measured with the accepted rules. The tool tries again after the next accepted change
 
 ### shares, current
 
@@ -256,6 +256,18 @@ Measured before the last {{count}} accepted changes
 ### shares, in a list
 
 `time_shares` shows all rules, starting with the largest share
+
+### uses, in a list
+
+`uses` counts the places in the compiled programs at -O2 where the compiler used the rule, and not how often they run. This holds for rules of all kinds. A library function counts in each program that contains it. A place counts when the rule is applied, also if its result disappears or is copied later. LLVM can turn a branch around after that, so a rule with 0 places can still have a share above 0%
+
+### uses
+
+{{places}} places in {{groups}} of {{all}} groups
+
+### uses, one place
+
+1 place in {{groups}} of {{all}} groups
 
 ### share
 

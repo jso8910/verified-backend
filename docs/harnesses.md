@@ -1040,6 +1040,8 @@ These are separate facts, and an instruction can have several. Which of them bel
 - The caller gives the programs, as for every measurement, and two sets of rules: the normal one, and the same one with marks. The library functions need marks too, otherwise their cycles have none.
 - **Marks must not change a program.** Both linked files are compared: the address, size, access rights and content of everything that is loaded, and the entry point. Only the file with marks runs, and its output is checked as always.
 - **A wrong mark, or a changed program, is an error for the whole list,** because it is a mistake of the compiler. Wrong are two marks at one address, and a mark where no instruction starts. One case is not found: a mark at data between instructions, or inside an instruction that never ran, if the bytes there look like an instruction. It has 0 cycles, and changes no other number.
+- **With the same option, the compiler counts in how many places it uses each rule.** `noteUse` in `Rules.cpp` increments a number for each rule in `MachineFunctionInfo`: for each `select` or `rewrite` rule that it writes, and for each `combine` rule that it applies. At the start of each function is a local symbol for each rule with at least one place, such as `$uses:add_imm:3`. It is in the section of the function, so the linker removes it together with an unused function. `Time::uses` adds up the numbers of a program. A symbol with another form is an error for the whole list, like a wrong mark.
+- **What counts as a place:** the rule was applied in the compiled program, and it does not matter how often this place runs. It also counts if LLVM removes or copies the result later. LLVM can turn a branch around after the count, so that another rule gets its cycles.
 - A program that fails, for example because of a limit, does not stop the others.
 - The results stay in memory, and never get into the file with results. They have no names of programs, only the order of the list and the index of the group. Only an error names its program.
 
@@ -1049,15 +1051,16 @@ LLVM can merge two equal instructions from different paths, and keeps the mark o
 
 **How to test.** `cargo test -p programs --test measure time::`, without LLVM. The marks are written into invented files, and the cycles are calculated by hand.
 
-With a generated compiler, `scripts/e2e.sh ISA mc` has three tests:
+With a generated compiler, `scripts/e2e.sh ISA mc` has four tests:
 
-- **`rule_marks`** compiles `tests/c` and the library at `-O2` and `-Os`, with and without marks. Both must be the same program. Each mark must be at an instruction that its rule has, also in delay slots, and all purposes that every ISA needs must occur.
+- **`rule_marks`** compiles `tests/c` and the library at `-O2` and `-Os`, with and without marks. Both must be the same program. Only the one with marks has numbers of uses, and only of rules that the compiler has. Each mark must be at an instruction that its rule has, also in delay slots, and all purposes that every ISA needs must occur.
 - **`marks_of_kinds`** compiles one small function each for copies, a `select`, a branch, a branch that LLVM turns around, and a jump that is too far. On `toyshort`, one more has a rule whose name ends like a purpose. Each instruction must have a mark, except jumps, calls, returns and `nop`s. For the long jump, only the compiler checks this, because there can be words between the instructions.
 - **`marks_of_own_accesses`** compiles a function that stores to its own stack variable, spills values and saves registers. Only its own store may have no purpose.
+- **`uses_of_rules`**, only on `toyshort`, compiles four small functions whose places are counted by hand: a `select` rule that is used four times, a rewrite, a `combine` rule whose result disappears in one of two places, and a function that the linker removes.
 
 ##### The shares of the rules
 
-**What it does.** `time_shares` shows agents and the orchestrator which share of the benchmark's cycles at `-O2` each accepted rule takes, the largest first. `list_rules` has the same text for each rule in `share`. Both say how many accepted changes are newer than the numbers.
+**What it does.** `time_shares` shows agents and the orchestrator which share of the benchmark's cycles at `-O2` each accepted rule takes, the largest first. `list_rules` has the same text for each rule in `share`. In `uses`, it also has the number of places where the compiler uses the rule, such as `14 places in 3 of 12 groups`. Both say how many accepted changes are newer than the numbers.
 
 **How it works:**
 
@@ -1066,7 +1069,8 @@ With a generated compiler, `scripts/e2e.sh ISA mc` has three tests:
 - **A rule occurs in a group** if at least one of its instructions ran there. This is taken from the cycles, so an instruction that costs 0 cycles would not count.
 - **A measurement** is `Optimization::measure_shares` in `crates/harness/src/optimization/shares.rs`. A thread that has no other work starts it, once for each version of the accepted rules, and only one runs at a time. It compiles the library functions with marks, and each program with and without marks, in folders of its own. So a submission can be measured with the same compiler at the same time.
 - **Rules are told apart by their number,** not only by their name. A rule that is newer than the numbers has none, also if an older rule had the same name. The cycles of rules that are gone have a line of their own.
-- **`rewrite` and `combine` rules write no instruction,** so they have a text instead of a number.
+- **`rewrite` and `combine` rules write no instruction,** so they have a text instead of a share. The number of uses is there for rules of all kinds.
+- **The uses** are added up over all programs of the groups, so a library function counts in each program that contains it. A group counts if at least one place is in its programs. Programs without a group do not count. The uses come from the same compilation as the shares, so they are always as old as these, and missing if these are missing. The note of `list_rules` says what they mean. A rule with 0 places can have a share above 0%, because of a branch that LLVM turned around.
 - An answer has at most `listed_characters`, as in `list_rules`, and names the rule for `after`. If a new measurement ends between two parts, the order can change, so a rule can be missing or come twice.
 - **No answer and no error names a program or a group.** Why a measurement failed is only in the log, which names the program.
 
@@ -1083,7 +1087,7 @@ With a generated compiler, `scripts/e2e.sh ISA mc` has three tests:
 - It starts only if no submission waits for a thread and none is being measured. As soon as one does, it stops, also while it compiles the library functions. Only what is being compiled or run at that moment still ends, and a program can run until its own time limit. Until then, no build of LLVM starts.
 - **After a stop, it goes on with the programs that are missing** (Q657), as long as the accepted rules and the build of LLVM are the same. The times of the others are kept in memory, also after a failure of the tool. The library functions are compiled again. If other rules are accepted, the measurement stops and starts again from the beginning. It also starts again after every new build of LLVM, for example for a submission (Q662). Such a build [can have more register classes](trust.md#rules-of-a-trial), which could change a program, so the shares would come from two compilers.
 - After a failure, there are no numbers at all, also no old ones, and the answer says so until a later measurement works. If the tool fails, it is tried once more, and otherwise only after the next accepted change.
-- The agent of the final report does not have `time_shares`, only the field in `list_rules`.
+- The agent of the final report does not have `time_shares`, only the two fields in `list_rules` (Q617, Q671).
 - The shares are only in memory, and are measured again when an optimization continues.
 
 **If a submission makes the programs slower,** its result shows the ten rules whose share changed most ([Q646](decisions.md#harnesses-for-the-llm)), in the field `changed_shares`:

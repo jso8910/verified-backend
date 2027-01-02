@@ -1,6 +1,7 @@
-//! Which share of the cycles belongs to each accepted rule: measured in the background, while no
-//! submission waits, and shown by `time_shares` and `list_rules`. Nobody decides anything with
-//! it, and it says nothing about whether a rule is right.
+//! Which share of the cycles belongs to each accepted rule, and in how many places it is used:
+//! measured in the background, while no submission waits. `time_shares` shows the shares, and
+//! `list_rules` both. Nobody decides anything with them, and they say nothing about whether a
+//! rule is right.
 //!
 //! The names of programs and groups never leave [`Measurer::shares`], except for the log.
 use std::{
@@ -133,12 +134,14 @@ impl Known {
     /// None if this rule is newer than the measurement. Another rule can have had the same name
     /// then.
     fn share_of(&self, view: &View) -> Option<Share> {
-        let was_there = view.number <= self.version;
         // A rule without any instruction in the programs has no mark.
-        was_there.then(|| {
-            let share = self.shares.rules.get(&view.rule.name).copied();
-            share.unwrap_or_default()
-        })
+        self.number_of(view, &self.shares.rules)
+    }
+
+    /// As [`Self::share_of`]. A rule that is missing in `all` has 0.
+    fn number_of<T: Copy + Default>(&self, view: &View, all: &BTreeMap<String, T>) -> Option<T> {
+        let was_there = view.number <= self.version;
+        was_there.then(|| all.get(&view.rule.name).copied().unwrap_or_default())
     }
 
     /// What an agent reads about this rule.
@@ -158,6 +161,26 @@ impl Known {
                 ],
             ),
         }
+    }
+
+    /// In how many places the compiler uses this rule. Unlike the share, rules of all kinds
+    /// have this number.
+    pub fn uses_of(&self, view: &View) -> String {
+        let Some(uses) = self.number_of(view, &self.shares.uses) else {
+            return text("share, new").into();
+        };
+        let name = match uses.places {
+            1 => "uses, one place",
+            _ => "uses",
+        };
+        fill(
+            name,
+            &[
+                ("places", &uses.places),
+                ("groups", &uses.groups),
+                ("all", &self.shares.groups),
+            ],
+        )
     }
 
     fn age(&self, version: u64) -> String {
@@ -192,8 +215,13 @@ pub(super) fn in_a_list(
     is_reporter: bool,
 ) -> String {
     match shares {
-        Ok(known) if is_reporter => known.age(version),
-        Ok(known) => format!("{}. {}", known.age(version), text("shares, in a list")),
+        Ok(known) => {
+            let mut note = known.age(version);
+            if !is_reporter {
+                note = format!("{note}. {}", text("shares, in a list"));
+            }
+            format!("{note}. {}", text("uses, in a list"))
+        }
         Err(why) => (*why).into(),
     }
 }
@@ -210,8 +238,7 @@ fn never_writes(rule: &Rule) -> Option<&'static str> {
 /// Otherwise the shares would be those of other rules than the ones that are shown.
 fn names_only(shares: &Shares, rules: &RuleSet) -> Result<(), String> {
     let known: BTreeSet<_> = rules.rules.iter().map(|rule| &rule.name).collect();
-    let mut names = shares.rules.keys().chain(shares.rewrites.keys());
-    match names.find(|name| !known.contains(name)) {
+    match shares.names().find(|name| !known.contains(name)) {
         Some(name) => Err(format!(
             "a mark names `{name}`, which is none of the measured rules"
         )),
@@ -422,6 +449,7 @@ mod tests {
             no_rule: Share::default(),
             rewrites: Default::default(),
             with_purpose: Share::default(),
+            uses: Default::default(),
             groups: 1,
         };
         let known = Known { version: 3, shares };

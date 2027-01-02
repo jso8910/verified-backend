@@ -71,14 +71,18 @@ pub fn endless() -> Vec<u8> {
     elf(&[Label("start"), Inst("J", &[To("start")])], &[])
 }
 
-/// The file of these instructions, with these marks as in [`marked`].
+/// The file of these instructions, with these marks as in [`marked`]. A mark that starts with a
+/// `$` is the whole name of another symbol.
 fn elf(items: &[Item], marks: &[(usize, &str)]) -> Vec<u8> {
     let toy = Toy::new(toymin::machine());
     let mut abi = toymin::abi();
     abi.elf.machine = machine_number(abi.elf.machine);
     let mut elf = Elf::new(&toy, &abi, items);
     elf.symbols.extend(marks.iter().map(|(index, mark)| Symbol {
-        name: format!("$rule:{mark}"),
+        name: match mark.starts_with('$') {
+            true => mark.to_string(),
+            false => format!("$rule:{mark}"),
+        },
         address: CODE + 4 * *index as u32,
         // `.text` in the files of [`Elf`]. The labels have another number, which nobody reads.
         section: 3,

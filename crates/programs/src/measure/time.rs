@@ -3,6 +3,10 @@
 //! A mark is a local symbol `$rule:NAME` at an instruction. The whole instruction belongs to
 //! it, and nothing behind the instruction does. `NAME` is a [`Mark`]. The generated compiler
 //! writes them with its option `-TRIPLE-test-rule-marks`.
+//!
+//! With the same option, a local symbol `$uses:RULE:COUNT` at the start of a function says in how
+//! many places the compiler used this rule for the function. So each function that is linked
+//! has its own.
 use std::{
     collections::BTreeMap,
     sync::{Mutex, PoisonError},
@@ -33,6 +37,9 @@ pub struct Time {
     /// The cycles of the instructions without a mark. Whoever shows shares must show these
     /// too, because otherwise the others look larger than they are.
     pub unmarked: u64,
+    /// In how many places of the program the compiler used each rule, also where nothing ran. A
+    /// rule without such a place is missing.
+    pub uses: BTreeMap<String, u64>,
 }
 
 /// One program of a [`List`]. It has no name, because these numbers must not get into a log
@@ -135,6 +142,7 @@ impl Time {
             cycles: exit.cycles,
             marked,
             unmarked,
+            uses: uses(file)?,
         })
     }
 }
@@ -268,11 +276,45 @@ fn parsed(file: &[u8]) -> Result<ElfFile32<'_>, String> {
 
 /// The mark at each address of a linked program.
 pub fn marks(file: &[u8]) -> Result<BTreeMap<u32, Mark>, String> {
-    let elf = parsed(file)?;
     let mut marks = BTreeMap::new();
+    for (address, name) in in_code(file, PREFIX)? {
+        if let Some(other) = marks.insert(address, name.parse()?) {
+            return Err(format!(
+                "the marks {other} and {name} are both at {address:#x}"
+            ));
+        }
+    }
+    Ok(marks)
+}
+
+/// What the names of the symbols with the number of uses start with.
+const PREFIX_OF_USES: &str = "$uses:";
+
+/// In how many places of a linked program the compiler used each rule. A function that the
+/// linker removed does not count.
+pub fn uses(file: &[u8]) -> Result<BTreeMap<String, u64>, String> {
+    let mut uses = BTreeMap::new();
+    for (_, text) in in_code(file, PREFIX_OF_USES)? {
+        let parts = text.split_once(':');
+        let parts = parts.and_then(|(rule, count)| Some((rule, count.parse::<u32>().ok()?)));
+        // The compiler writes a number in only one way, and no rule without a use.
+        let parts = parts.filter(|(rule, count)| {
+            !rule.is_empty() && *count > 0 && format!("{rule}:{count}") == text
+        });
+        let (rule, count) = parts.ok_or_else(|| format!("the number of uses {text:?} is wrong"))?;
+        *uses.entry(rule.to_owned()).or_default() += u64::from(count);
+    }
+    Ok(uses)
+}
+
+/// The symbols whose names start with this, each with its address and the rest of its name. They
+/// must be in code.
+fn in_code(file: &[u8], prefix: &str) -> Result<Vec<(u32, String)>, String> {
+    let elf = parsed(file)?;
+    let mut found = vec![];
     for symbol in elf.symbols() {
         let name = symbol.name().map_err(|error| error.to_string())?;
-        let Some(name) = name.strip_prefix(PREFIX) else {
+        let Some(name) = name.strip_prefix(prefix) else {
             continue;
         };
         let address = symbol.address() as u32;
@@ -281,11 +323,7 @@ pub fn marks(file: &[u8]) -> Result<BTreeMap<u32, Mark>, String> {
         if section.is_none_or(|section| section.kind() != SectionKind::Text) {
             return Err(format!("the mark {name} at {address:#x} is not in code"));
         }
-        if let Some(other) = marks.insert(address, name.parse()?) {
-            return Err(format!(
-                "the marks {other} and {name} are both at {address:#x}"
-            ));
-        }
+        found.push((address, name.to_owned()));
     }
-    Ok(marks)
+    Ok(found)
 }

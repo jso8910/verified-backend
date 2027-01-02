@@ -6,6 +6,8 @@
 // instruction, and does not look at it when it compares two. Before the code is
 // printed, `takeMarks` moves the marks away, because LLVM would write sections for
 // them.
+//
+// The same option counts how often each function uses each rule.
 
 #ifndef LLVM_LIB_TARGET_@ID@_MARKS_H
 #define LLVM_LIB_TARGET_@ID@_MARKS_H
@@ -13,6 +15,7 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/StringRef.h"
 #include <string>
+#include <vector>
 
 namespace llvm {
 class MachineFunction;
@@ -63,6 +66,13 @@ private:
 /// option, there are none. It is an internal error if an instruction that only rules write
 /// has no mark.
 DenseMap<const MachineInstr *, std::string> takeMarks(MachineFunction &MF);
+
+/// Counts one more place where MF uses this rule. Does nothing without the option.
+void countUse(MachineFunction &MF, StringRef Rule);
+
+/// The symbols that say how often MF uses each rule, such as `$uses:add_imm:3`, in the order
+/// of the names. A rule without a use has none.
+std::vector<std::string> symbolsOfUses(const MachineFunction &MF);
 
 } // namespace llvm::@ID@
 
