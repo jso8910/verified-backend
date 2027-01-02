@@ -133,20 +133,28 @@ impl Compiler<'_> {
         Ok(sides)
     }
 
-    /// The rules that can be used wherever this one can: with all registers that it takes, and
-    /// at least as late, because some rules are not possible any more while flags are in use or
-    /// after registers are chosen. It is one of them.
+    /// The rules that can be used wherever this one can. It is one of them. The others
+    /// - can have each operand and their result in all registers that this one takes for any of
+    ///   these (Q637),
+    /// - need no more additional registers, because there can be no free one, for example while the
+    ///   stack pointer moves (Q641), and
+    /// - are possible at least as late, because some rules are not possible any more while flags are
+    ///   in use or after registers are chosen.
     pub(super) fn usable_instead(&self, index: usize) -> Vec<bool> {
         let own = &self.rules[index];
-        // The registers that at least one of its values can be in.
+        // The registers that its result or at least one of its operands can be in.
         let taken: HashSet<_> = own.classes.iter().flatten().collect();
         let is_wide = |other: &Prepared| {
             let is_in_all = |register| other.classes.iter().all(|class| class.contains(register));
             taken.iter().all(|register| is_in_all(register))
         };
+        // See `Registers::additional`. For a `rewrite` rule, it is 0.
+        let additional = |one: &Prepared| one.cost.cost.registers;
+        let is_instead = |other: &Prepared| {
+            other.latest >= own.latest && additional(other) <= additional(own) && is_wide(other)
+        };
         let others = self.rules.iter().enumerate();
-        let is_usable = others
-            .map(|(number, other)| number == index || other.latest >= own.latest && is_wide(other));
+        let is_usable = others.map(|(number, other)| number == index || is_instead(other));
         is_usable.collect()
     }
 

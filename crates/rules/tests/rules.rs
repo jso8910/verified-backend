@@ -35,6 +35,7 @@ use rules::{
     number::Number,
     operation::{Binary, Comparison, Operation},
     registers::{Assignment, Registers},
+    stack_pointer::StackPointer,
     test::{About, Case, Chosen, Failure, Placement, assign, test},
     work_list::{Entry, NoList, State as Coverage, Warning, WorkList, cycles},
 };
@@ -1108,6 +1109,59 @@ fn one_constant_decides_whether_a_rule_is_hidden() {
         });
         assert_eq!(found.collect::<Vec<_>>(), hidden, "{conditions:?}");
     }
+}
+
+/// The first rule of two, if only the second one is never used.
+fn hides_the_second(model: &TargetModel, rules: &RuleSet) -> bool {
+    let warnings = WorkList::new(model, rules).unwrap().warnings;
+    let never = "it is never used: there is always a better way without it";
+    let mut hidden = warnings.iter().filter(|w| w.text.starts_with(never));
+    let first = hidden.next().map(|warning| &*warning.rule);
+    assert!(matches!(first, None | Some("second")) && hidden.next().is_none());
+    first.is_some()
+}
+
+/// Q637 and Q641: what a rule must be able to do so that another one is never used.
+#[test]
+fn a_rule_hides_another_one_only_where_it_can_be_used() {
+    let set = |model: &TargetModel, pattern: &str, rules: [&str; 2]| {
+        let [first, second] = rules;
+        let text =
+            format!("select first\n{pattern}\n{first}\n\nselect second\n{pattern}\n{second}\n");
+        let mut set = RuleSet::parse(model, &text).unwrap();
+        for rule in &mut set.rules {
+            rule.moves_sp = Some(StackPointer::May);
+        }
+        set
+    };
+    toymin().with(|model| {
+        let hides = |rules| hides_the_second(model, &set(model, "(add $a $b)", rules));
+        // The value in between is never in the stack pointer, but nobody around the rule sees it.
+        let copied = "MOV rd=$t ra=$a\nADD rd=$dst ra=$t rb=$b";
+        assert!(hides([copied, copied]));
+        // Better, but both copies are there at the same time.
+        let two = "MOV rd=$t ra=$a\nMOV rd=$u ra=$b\nADD rd=$dst ra=$t rb=$u";
+        let long = "MOV rd=$t ra=$a\nMOV rd=$u ra=$t\nMOV rd=$v ra=$u\nADD rd=$dst ra=$v rb=$b";
+        assert!(!hides([two, long]));
+        assert!(hides([two, two]));
+        assert!(hides([copied, two]));
+
+        // The same, but the result of the first one cannot be the stack pointer.
+        let mut rules = set(model, "(add $a $b)", [copied, copied]);
+        rules.rules[0].moves_sp = Some(StackPointer::MustNot);
+        assert!(!hides_the_second(model, &rules));
+    });
+    // `SETLR` and `MOVLR` write and read `r3`. So `$a` can be there, except if something reads it
+    // after that.
+    toyshort_with_implicit_r3().with(|model| {
+        let hides = |rules| hides_the_second(model, &set(model, "(copy $a)", rules));
+        let (again, once) = (
+            "SETLR rs=$a\nMOV rd=$dst rs=$a",
+            "SETLR rs=$a\nMOVLR rd=$dst",
+        );
+        assert!(!hides([again, once]));
+        assert!(hides([again, again]) && hides([once, once]));
+    });
 }
 
 #[test]

@@ -308,6 +308,14 @@ impl Registers {
         values.map(|value| (&*value.name, &*value.candidates))
     }
 
+    /// [`Self::classes`] of the operands of the pattern and of the result. The compiler chooses the
+    /// registers of the other values itself, so the program around the rule does not decide them.
+    pub fn outer_classes(&self) -> impl Iterator<Item = &[ArchitecturalRegister]> {
+        let outer = |value: &&Value| value.is_input || value.name == RESULT;
+        let values = self.values.iter().filter(outer);
+        values.map(|value| &*value.candidates)
+    }
+
     /// The registers that never change and that can hold each operand of the pattern, by
     /// its name. The compiler puts one there if the replacement of a rewrite names it
     /// (`replacement` and `allows` in `Rules.cpp`), so only if the operand has the same

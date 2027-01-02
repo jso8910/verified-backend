@@ -674,6 +674,10 @@ mod tests {
         let flags = [copy, "  CMP rs=$dst rb=$dst\n"].concat();
         let answer = selected_on(model, slow, &flags);
         assert_eq!(answer.costs, Costs::Worthwhile);
+        // A value in between changes nothing (Q637).
+        let shorter = "select shorter\n  (copy $a)\n  MOV rd=$t rs=$a\n  MOV rd=$dst rs=$t\n";
+        let answer = selected_on(model, slow, shorter);
+        assert!(matches!(answer.costs, Costs::Dearer { .. }), "{answer:?}");
     }
 
     /// Cheaper for small constants, and no way to write the others.

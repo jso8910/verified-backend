@@ -702,6 +702,24 @@ mod tests {
         }
     }
 
+    /// Q640: the same comparison as for the rules of agents. A value in between does not matter, and
+    /// one more register does.
+    #[test]
+    fn a_better_rule_can_have_values_in_between() {
+        let model = model("toymin");
+        let rule = |steps: &str| all_logged(model, &format!("select add\n  (add $a $b)\n{steps}"));
+        let short = "  MOV rd=$t ra=$a\n  ADD rd=$dst ra=$t rb=$b";
+        let two = "  MOV rd=$t ra=$a\n  MOV rd=$u ra=$b\n  ADD rd=$dst ra=$t rb=$u";
+        let long = "  MOV rd=$t ra=$a\n  MOV rd=$u ra=$t\n  MOV rd=$v ra=$u\n  \
+                    ADD rd=$dst ra=$v rb=$b";
+        for (old, new, count) in [(long, short, 1), (two, short, 1), (long, two, 0)] {
+            let old = with_found(rule(old), None);
+            let settings = Settings::new(LIMIT);
+            let chosen = choose(&KnownCases::new(model), &old, &rule(new), &settings).unwrap();
+            assert_eq!((chosen.0.len(), chosen.1), (count, vec![]), "{new}");
+        }
+    }
+
     /// There can be a cheaper way, so the old rule stays, and the output says so.
     #[test]
     fn an_estimate_compares_nothing() {
@@ -723,13 +741,13 @@ mod tests {
         }
     }
 
-    /// The solver has no time to say for which constants the rules are.
+    /// The solver has no time to say whether the new immediate always fits where the old rule is for.
     #[test]
     fn a_rule_without_known_costs_stays_and_is_listed() {
         let model = model_within("toymin", Duration::ZERO);
         let start = "select odd\n  (mul $a #c)\n  if c * 3 == 21\n  ";
         let old = format!("{start}MOV rd=$copy ra=$a\n  SUB rd=$dst ra=$copy rb=$a");
-        let new = format!("{start}SUB rd=$dst ra=$a rb=$a");
+        let new = format!("{start}ADDI rd=$dst ra=$a imm=c * 5");
         let old = with_found(all_logged(model, &old), None);
         let new = all_logged(model, &new);
         let settings = Settings::new(LIMIT);
@@ -740,7 +758,8 @@ mod tests {
             panic!("{not_compared:?}")
         };
         assert!(
-            listed.contains("does not know all costs of `odd`"),
+            listed.contains("does not know all costs of `odd`")
+                && listed.ends_with("of the search"),
             "{listed}"
         );
     }

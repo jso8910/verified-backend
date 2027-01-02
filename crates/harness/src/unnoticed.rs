@@ -163,6 +163,12 @@ mod tests {
         asked_on(model("toymin"), before, removed, new)
     }
 
+    fn riscv() -> &'static TargetModel<'static> {
+        let target = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+        let (machine, abi) = Box::leak(Box::new(target));
+        Box::leak(Box::new(TargetModel::derive(machine, abi).unwrap()))
+    }
+
     /// The rules are never proved here, so they may be wrong. Only what they cost counts.
     fn asked_on(
         model: &'static TargetModel<'static>,
@@ -216,6 +222,73 @@ mod tests {
         let flags = "select flags\n(copy $a)\nMOV rd=$dst rs=$a\nCMP rs=$dst rb=$dst";
         let objections = asked_on(model("toyshort"), &[copy, flags], &["copy"], &[]);
         refused(&objections, "Without `copy`");
+    }
+
+    const COPIED: &str = "select copied\n(add $a $b)\nMOV rd=$t ra=$a\nADD rd=$dst ra=$t rb=$b";
+
+    /// Q637: a value in between is never in the stack pointer, and that does not matter.
+    #[test]
+    fn a_copy_of_a_rule_with_a_value_in_between_covers_it() {
+        let again = COPIED.replace("copied", "again");
+        assert_eq!(asked(&[COPIED, &again], &["copied"], &[]), [""; 0]);
+        refused(&asked(&[COPIED], &[], &[&again]), "for the same cost");
+        // Only the objection about the new rule is left.
+        let replaced = asked(&[COPIED], &["copied"], &[&again]);
+        refused(&replaced, "`again` is new");
+    }
+
+    /// Q641: there can be no free register.
+    #[test]
+    fn a_rule_that_needs_one_more_register_covers_nothing() {
+        let two = "select two\n(add $a $b)\nMOV rd=$t ra=$a\nMOV rd=$u ra=$b\n\
+                   ADD rd=$dst ra=$t rb=$u";
+        let long = "select long\n(add $a $b)\nMOV rd=$t ra=$a\nMOV rd=$u ra=$t\n\
+                    MOV rd=$v ra=$u\nADD rd=$dst ra=$v rb=$b";
+        refused(&asked(&[two, long], &["long"], &[]), "Without `long`");
+        assert_eq!(asked(&[COPIED, long], &["long"], &[]), [""; 0]);
+    }
+
+    /// An optimization of RV32IM wanted to replace these two by one for more masks each, and could
+    /// not, because nothing counted as a replacement.
+    #[test]
+    fn rules_for_more_masks_replace_those_for_one() {
+        // 0xfff needs a shift by 20, and each further bit one less.
+        let bits: Vec<_> = (11..=30)
+            .map(|bits| format!("(m>{})", (1_u32 << bits) - 1))
+            .collect();
+        let shift = format!("21 - ({})", bits.join("+"));
+        let masks = "(and $a #m) 0)\nif (m & (m + 1)) == 0 && m > 2047";
+        for (compare, last) in [
+            ("eq", "SLTIU rd=$dst rs1=$t imm=1"),
+            ("ne", "SLTU rd=$dst rs1=zero rs2=$t"),
+        ] {
+            let old = format!(
+                "select old\n({compare} (and $a 65535) 0)\nSLLI rd=$t rs1=$a imm=16\n{last}"
+            );
+            let new =
+                format!("select new\n({compare} {masks}\nSLLI rd=$t rs1=$a imm={shift}\n{last}");
+            assert_eq!(asked_on(riscv(), &[&old], &["old"], &[&new]), [""; 0]);
+        }
+    }
+
+    /// The same optimization wanted to leave only the constant that no other rule is for. Nothing
+    /// is lost without the old rule, but the new one is no gain (Q514).
+    #[test]
+    fn a_narrower_copy_covers_the_old_rule_but_is_no_gain() {
+        let old = "select branch_addi_bltu\n(branch (ltu $a #c) @l)\nADDI rd=$t1 rs1=$a imm=-c\n\
+                   BLTU rs1=$a rs2=$t1 target=@l";
+        let others = "select branch_sltiu_bne\n(branch (ltu $a #c) @l)\nSLTIU rd=$t1 rs1=$a imm=c\n\
+                      BNE rs1=zero rs2=$t1 target=@l";
+        let new = old.replace("@l)\n", "@l)\nif c == 2048\n");
+        let removed = ["branch_addi_bltu"];
+        // Only the old one is for 2048.
+        let without = asked_on(riscv(), &[old, others], &removed, &[]);
+        refused(&without, "Without `branch_addi_bltu`");
+        let narrower = asked_on(riscv(), &[old, others], &removed, &[&new]);
+        refused(
+            &narrower,
+            "`branch_addi_bltu` is new, and the accepted rules",
+        );
     }
 
     #[test]
