@@ -391,6 +391,8 @@ private:
   struct Match;
   struct Way;
   class Search;
+  class OldSearch;
+  class AnySearch;
 
   static bool loadsWord(const Way &W);
   /// Returns what Do does while there are no registers for other values.

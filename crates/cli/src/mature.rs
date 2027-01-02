@@ -38,7 +38,7 @@ enum Linker {
 impl Mature {
     /// `number` is the ELF machine number of our target.
     pub fn of(machine: &Machine, abi: &Abi, number: u16) -> Result<Self, String> {
-        let installed = PathBuf::from("/usr/bin");
+        let installed = PathBuf::from(std::env::var("VB_MATURE_BIN").unwrap_or("/usr/bin".into()));
         let clang = installed.join("clang");
         let own = Linker::Own(installed);
         let (mut machine, mut abi) = (machine.clone(), abi.clone());

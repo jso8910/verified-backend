@@ -274,6 +274,9 @@ struct Work {
     expected: BTreeMap<PathBuf, Vec<u8>>,
 }
 
+/// For a trial: options for the next rules that are prepared, without `-TRIPLE`.
+pub static TRIAL: Mutex<Vec<String>> = Mutex::new(vec![]);
+
 /// What all programs need with the same rules.
 struct Made {
     which: Which,
@@ -813,8 +816,11 @@ impl<'m> Trials<'m> {
         let rules = format!("-{}-rules={}", tools.triple(), library.display());
         let limit = format!("-{}-test-PostLegalizer-steps-error", tools.triple());
         let options = [Some(rules), self.has_combines.then_some(limit)];
+        let trial = TRIAL.lock().map_err(|error| error.to_string())?.clone();
+        let trial = (trial.into_iter()).map(|option| Some(format!("-{}-{option}", tools.triple())));
         let options: Vec<_> = options
             .into_iter()
+            .chain(trial)
             .flatten()
             .flat_map(|option| ["-mllvm".to_owned(), option])
             .collect();
