@@ -143,6 +143,11 @@ mod tests {
     use std::time::Duration;
 
     use model::TargetModel;
+    use rules::{
+        compiler::{Compiler, Free, Register, Stage, Tree},
+        number::Number,
+        operation::{Binary, Operation},
+    };
 
     use super::*;
     use crate::{
@@ -256,6 +261,45 @@ mod tests {
                     MOV rd=$v ra=$u\nADD rd=$dst ra=$v rb=$b";
         refused(&asked(&[two, long], &["long"], &[]), "Without `long`");
         assert_eq!(asked(&[COPIED, long], &["long"], &[]), [""; 0]);
+    }
+
+    /// Q649: a value in between can share the register of the result, but is never in the stack
+    /// pointer. So `far` needs a free register there, and `move_sp` does not.
+    #[test]
+    fn a_rule_that_needs_a_register_for_the_stack_pointer_covers_nothing() {
+        let when = "if c >= -4096 && c < -2048 && (c & 15) == 0";
+        let own = &*format!(
+            "select move_sp\n(add sp #c) -> sp\n{when}\nADDI rd=sp rs1=sp imm=-2048\n\
+             ADDI rd=sp rs1=sp imm=c + 2048"
+        );
+        let far = &*format!(
+            "select far\n(add $a #c)\n{when}\nADDI rd=$t rs1=$a imm=-2048\n\
+             ADDI rd=$dst rs1=$t imm=c + 2048"
+        );
+        let marked = [far, own].map(|rule| Marked::new(riscv(), rule, LIMIT).ok().unwrap());
+        let set = set_of(&marked);
+        let compiler = Compiler::new(riscv(), &set).unwrap();
+        let sp = riscv().abi.registers.stack_pointer;
+        for (is_used, has_way) in [([false, true], true), ([true, false], false)] {
+            let operands = [
+                Tree::Value(Register::Physical(sp)),
+                Tree::Constant(Number::Literal(-4000)),
+            ];
+            let sum = Tree::operation(Operation::Binary(Binary::Add), operands);
+            let free = Free::Only(vec![], Stage::BeforeExpansion);
+            let found = compiler.select(&is_used, sum, 0, None, Some(sp), &free);
+            assert_eq!(found.unwrap().failed.is_empty(), has_way, "{is_used:?}");
+        }
+
+        let removed = asked_on(riscv(), &[far, own], &["move_sp"], &[]);
+        refused(&removed, "Without `move_sp`");
+        // So it is also a gain as a new rule, but a second one is useless.
+        assert_eq!(asked_on(riscv(), &[far], &[], &[own]), [""; 0]);
+        let again = &*own.replace("move_sp", "again");
+        let useless = asked_on(riscv(), &[far, own], &[], &[again]);
+        refused(&useless, "for the same cost");
+        let copied = asked_on(riscv(), &[far, own, again], &["move_sp"], &[]);
+        assert_eq!(copied, [""; 0]);
     }
 
     /// An optimization of RV32IM wanted to replace these two by one for more masks each, and could

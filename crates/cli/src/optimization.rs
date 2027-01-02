@@ -570,7 +570,8 @@ fn text_of(taken: &TakenRules, (run, part): (&str, &str), search: &str) -> Strin
     let mut lines = vec![];
     match &taken.better {
         None => lines.push(format!(
-            "The search {search} has no better rule for the run {run}, so nothing was written."
+            "The search {search} has no better rule for the run {run} that can be \
+             used wherever the old one can, so nothing was written."
         )),
         Some(better) => {
             lines.push(match taken.was_there {

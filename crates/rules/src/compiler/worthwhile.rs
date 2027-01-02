@@ -138,7 +138,8 @@ impl Compiler<'_> {
     ///   their result in all that it takes for its result (Q637, Q642). The program around the rule
     ///   does not see the registers of other values,
     /// - need no more additional registers, because there can be no free one, for example while the
-    ///   stack pointer moves (Q641), and
+    ///   stack pointer moves (Q641), also not with the result in the stack pointer, if it can be
+    ///   there (Q649), and
     /// - are possible at least as late, because some rules are not possible any more while flags are
     ///   in use or after registers are chosen.
     pub(super) fn usable_instead(&self, index: usize) -> Vec<bool> {
@@ -152,9 +153,13 @@ impl Compiler<'_> {
         };
         // See `Registers::additional`. For a `rewrite` rule, it is 0.
         let additional = |one: &Prepared| one.cost.cost.registers;
-        let is_instead = |other: &Prepared| {
-            other.latest >= own.latest && additional(other) <= additional(own) && is_wide(other)
+        let needs_no_more = |other: &Prepared| {
+            let for_sp = (own.additional_for_sp.iter()).zip(other.additional_for_sp);
+            additional(other) <= additional(own)
+                && for_sp.into_iter().all(|(own, other)| other <= *own)
         };
+        let is_instead =
+            |other: &Prepared| other.latest >= own.latest && needs_no_more(other) && is_wide(other);
         let others = self.rules.iter().enumerate();
         let is_usable = others.map(|(number, other)| number == index || is_instead(other));
         is_usable.collect()

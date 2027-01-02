@@ -235,6 +235,8 @@ struct Prepared<'a> {
     /// See [`Registers::input_classes`] and [`Registers::result_class`].
     inputs: Vec<Vec<ArchitecturalRegister>>,
     result: Option<Vec<ArchitecturalRegister>>,
+    /// The additional registers if the result is the stack pointer. None if it cannot be.
+    additional_for_sp: Option<usize>,
     /// The pattern's operations that commute, by their address. The compiler
     /// numbers them in this order.
     commuting: Vec<*const Node>,
@@ -440,6 +442,7 @@ impl<'a> Prepared<'a> {
         let told = pseudo.iter().flat_map(|pseudo| &pseudo.overlaps);
         let changes = rule.changes(model);
         let is_passed = |register| passed.contains(register);
+        let sp = model.abi.registers.stack_pointer;
         Ok(Self {
             overlaps: registers.overlaps().iter().chain(told).cloned().collect(),
             inputs: registers.input_classes().map(<[_]>::to_vec).collect(),
@@ -457,6 +460,7 @@ impl<'a> Prepared<'a> {
             position: rules.position(rule),
             cost,
             slots,
+            additional_for_sp: registers.additional_with_result_in(sp, model, rule)?,
             pseudo,
             commuting: commuting.map(|node| node as *const Node).collect(),
         })
@@ -962,7 +966,8 @@ impl<'a> Compiler<'a> {
     }
 
     /// Why the compiler never uses a rule for the program that its pattern
-    /// describes, if it does not. If this needs too many steps, nobody hears about it.
+    /// describes, if it does not. If this needs too many steps, or if the rules that
+    /// count give no way at all, nobody hears about it.
     pub fn why_hidden(&self, index: usize) -> Result<Option<String>, String> {
         let prepared = &self.rules[index];
         let (tree, path) = self.own_program(index)?;
@@ -1008,7 +1013,10 @@ impl<'a> Compiler<'a> {
             }
         }
         let found = best(&mut left, &is_used, &tree, path.clone())?;
-        if is_needed(&found) || self.can_reverse(index)? {
+        // No way at all is not a better one. A `rewrite` has none if the rules for its result do not
+        // count (Q643).
+        let has_no_way = found.as_ref().is_some_and(BTreeSet::is_empty);
+        if is_needed(&found) || has_no_way || self.can_reverse(index)? {
             return Ok(None);
         }
         let found: Option<Vec<_>> = found.into_iter().flatten().collect();

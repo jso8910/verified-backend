@@ -333,6 +333,26 @@ impl Registers {
         inputs.map(|value| (&*value.name, &*value.constants))
     }
 
+    /// [`Self::additional`] if the result is in this register. None if it cannot be there. It can be
+    /// more than for any result: a value in between can usually share the register of the result,
+    /// but never the stack pointer.
+    pub fn additional_with_result_in(
+        self,
+        register: ArchitecturalRegister,
+        model: &TargetModel,
+        rule: &Rule,
+    ) -> Result<Option<usize>, String> {
+        if rule.into != Some(register) && !self.result_can_be(register) {
+            return Ok(None);
+        }
+        // What LLVM reserves for a pseudo-instruction does not depend on the result.
+        let registers = match rule.is_pseudo(model) {
+            true => self,
+            false => self.with_result_in(register),
+        };
+        registers.additional(model, rule).map(Some)
+    }
+
     /// How many registers the rule needs at the same time besides its operands, its
     /// result and flags, with one for each fixed register that it overwrites. For a
     /// pseudo-instruction, this is what LLVM reserves.

@@ -1180,6 +1180,26 @@ fn a_rule_hides_another_one_only_where_it_can_be_used() {
     });
 }
 
+/// Q643: a `rewrite` needs the rules for its result. If they do not count, there is no way at all,
+/// and that is not a better one.
+#[test]
+fn a_rewrite_is_only_hidden_by_another_way() {
+    let rewrite = "rewrite second\n(shl $a 1)\n(add $a $a)\n\n";
+    let first = "select first\n(shl $a 1)\nADD rd=$dst ra=$a rb=$a\n\n";
+    // Needs an additional register, so it does not count for the rewrite, which has none.
+    let sum = "select sum\n(add $a $b)\nMOV rd=$t ra=$a\nMOV rd=$u ra=$b\n\
+               ADD rd=$dst ra=$t rb=$u\n\n";
+    toymin().with(|model| {
+        for (rules, is_hidden) in [
+            (vec![sum, rewrite], false),
+            (vec![sum, first, rewrite], true),
+        ] {
+            let rules = RuleSet::parse(model, &rules.concat()).unwrap();
+            assert_eq!(hides_the_second(model, &rules), is_hidden);
+        }
+    });
+}
+
 #[test]
 fn effects_besides_the_result() {
     fails(

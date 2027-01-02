@@ -2,6 +2,7 @@
 use rules::{
     compiler::{Compiler, NoCosts, NotCompared, Side, Sides},
     cost::Cost,
+    stack_pointer::StackPointer,
 };
 
 use super::*;
@@ -10,6 +11,7 @@ use super::*;
 const COSTS: [(&str, u16); 2] = [("AND", 4), ("SRLI", 9)];
 const SHORT_SHIFT: &str = "select short\n(shl $a #c)\nif c >= 0 && c < 4\n\
                            SLLI rd=$dst ra=$a shamt=c\n\n";
+const SHIFTED: &str = "SRLI rd=$t ra=$a shamt=0";
 const LONG_SHIFT: &str = "select long\n(shl $a #c)\nif c < 0 || c >= 4\n\
                           SRLI rd=$dst ra=$a shamt=c & 31\n\n";
 
@@ -226,10 +228,25 @@ fn a_selection_rule_is_compared_with_the_others() {
     let long = "select long\n(add $a $b)\nXOR rd=$t ra=$a rb=$a\nADD rd=$dst ra=$t rb=$b\n\n";
     let double = "select double\n(add $a $b)\nSRLI rd=$dst ra=$a shamt=0\n\n";
     sides(&[ADDITION, double], "double", &[(Some(1), 9, true)]);
-    // `long` has a temporary register, which can never be `sp`. The program around the rule does not
-    // see it, so `long` counts for a rule that can take `sp` (Q637).
-    sides(&[long, double], "double", &[(Some(2), 9, true)]);
+    // The value in between is never in `sp`. So for a result there, `long` needs one more register
+    // than `double`, and does not count for it (Q649).
+    sides(&[long, double], "double", &[(None, 9, false)]);
     sides(&[long, double], "long", &[(Some(9), 2, false)]);
+    // It counts for rules with as many values in between, which can also write `sp` (Q637).
+    let slower = long
+        .replace("long", "slower")
+        .replace("XOR rd=$t ra=$a rb=$a", SHIFTED);
+    sides(&[long, &slower], "slower", &[(Some(2), 10, true)]);
+    let again = long.replace("long", "again");
+    sides(&[long, &again], "again", &[(Some(2), 2, false)]);
+    // And for one whose result is never in `sp`.
+    with(&COSTS, &[long, double].concat(), |model, rules| {
+        let mut rules = rules.clone();
+        rules.rules[1].moves_sp = Some(StackPointer::MustNot);
+        let compiler = Compiler::new(model, &rules).unwrap();
+        let sides = compiler.compare_selection("double").unwrap();
+        assert!(sides.iter().all(Sides::is_dearer), "{sides:?}");
+    });
 }
 
 /// Q527: a rule that changes flags does not count for one that leaves them alone, because it
