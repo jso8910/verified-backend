@@ -557,8 +557,11 @@ pub struct Outcome {
     /// The tokens with their weights.
     pub spent: f64,
     pub second: SecondAttempts,
-    /// How many processes ended with tokens that cannot be right. Only their answers count.
+    /// How many processes ended with tokens that cannot be right. Only their answers count, and
+    /// the estimates for summaries.
     pub wrong_ends: usize,
+    /// After how many processes the count of their agent was not exact.
+    pub uncertain_ends: usize,
     /// How often an agent sent nothing to the LLM for more than 5 minutes.
     pub waits: usize,
     /// What the run would have cost if the cache had always lasted for 1 hour.
@@ -786,6 +789,7 @@ impl<'a> Job<'a> {
             spent: weights.of(tokens),
             second: progress.second_attempts(weights, |name| covered.contains(name)),
             wrong_ends: progress.wrong_ends,
+            uncertain_ends: progress.uncertain_ends,
             waits: progress.waits.count,
             spent_with_one_hour: weights.of(progress.tokens_with_one_hour()),
         })

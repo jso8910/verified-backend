@@ -1145,6 +1145,10 @@ impl<R: Record> Watcher<'_, R> {
                     return Ok(self.is_too_long().or_else(|| self.is_limit_near()));
                 }
             }
+            Message::Shortened { before, after } => {
+                self.counter.shorten(before, after);
+                self.record_tokens()?;
+            }
             Message::RateLimit(limit) => {
                 self.limited_until = self.swarm.pause(self.place, limit)?;
                 if self.limited_until.is_none() {
@@ -1163,7 +1167,10 @@ impl<R: Record> Watcher<'_, R> {
                     counted,
                     reported,
                     is_possible,
-                } = self.counter.correct(ended.tokens);
+                } = match ended.has_helpers {
+                    true => self.counter.correct(ended.tokens),
+                    false => self.counter.correct_answers(ended.tokens),
+                };
                 self.swarm.record(RunnerEvent::Compared {
                     agent: self.name.into(),
                     counted,
@@ -1269,16 +1276,14 @@ impl<R: Record> Watcher<'_, R> {
         )))
     }
 
-    /// Says in the log why the count may be too low, if it may. Nothing is added for it: nobody
+    /// Says in the log why the count is not exact, if it is not. Nothing is added for it: nobody
     /// knows how much is missing.
     fn record_uncertain(&self, has_read_all: bool) -> Result<(), Stop> {
         let mut why = self.unread.clone();
         if self.more_unread > 0 {
             why.push(format!("{} more messages like these", self.more_unread));
         }
-        if !self.counter.is_exact() {
-            why.push("an answer broke off before its exact output arrived".into());
-        }
+        why.extend(self.counter.doubts().into_iter().map(str::to_owned));
         // The last message has the tokens of the whole process.
         if !has_read_all && self.ended.is_none() {
             why.push("the output of the process did not end in time".into());

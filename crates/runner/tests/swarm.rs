@@ -689,6 +689,86 @@ fn an_answer_counts_toward_the_budget_while_it_is_being_written() {
     assert_eq!(outputs(&test), [1, 20, 7]);
 }
 
+/// Claude Code reports the tokens for a summary only at the end, which would be too late.
+#[test]
+fn a_summary_counts_toward_the_limits_at_once() {
+    type Change = fn(&mut Settings);
+    let ways: [(&str, Change); 2] = [
+        ("budget", |settings| settings.budget = 1000.0),
+        ("limit", |settings| settings.entry_limit = 1000.0),
+    ];
+    for (name, change) in ways {
+        let mut test = Test::new(&format!("summary_{name}"), 1);
+        change(&mut test.settings);
+        let mut messages = vec![begun("session")];
+        messages.extend(answer("a", 100, 10));
+        messages.extend([result("a"), shortened(800, 10)]);
+        // The answer costs 150 and the summary 850. Without the estimate, nothing stops it here.
+        let last = ended("interrupted", 300, 20);
+        let script = format!("last='{last}'\n{}hang\n", print(&messages));
+        test.step(FIRST, 0, &script);
+        let outcome = test.start().unwrap();
+        let first = test.pick(|event| match event {
+            RunnerEvent::Tokens { agent, count } if agent == FIRST => Some(count),
+            _ => None,
+        });
+        let totals: Vec<_> = first
+            .iter()
+            .map(|c| (c.total.input, c.total.output))
+            .collect();
+        assert_eq!(
+            totals[..4],
+            [(100, 1), (100, 10), (900, 20), (300, 20)],
+            "{name}"
+        );
+        let estimated: Vec<_> = first.iter().map(|count| count.estimated.input).collect();
+        assert_eq!(estimated[..4], [0, 0, 800, 0], "{name}");
+        assert_eq!(first_count(&test), (300, 20, vec![]), "{name}");
+        assert_eq!((outcome.wrong_ends, outcome.uncertain_ends), (0, 0));
+        assert!(test.failures().is_empty(), "{name}");
+        if name == "budget" {
+            assert!(outcome.is_budget_used);
+            assert_eq!(outcome.spent, 400.0);
+            assert!(test.seen(FIRST, 1, "id").is_none());
+            assert_eq!(test.agents(), [FIRST]);
+            // The stop still stands, although the exact count is lower.
+            assert_eq!(test.resume().unwrap(), outcome);
+        } else {
+            // The exact count is below the limit of the group, so the agent goes on.
+            let arguments = test.arguments(FIRST, 1);
+            assert!(arguments.contains(&"--resume".into()), "{arguments:?}");
+        }
+    }
+}
+
+/// If the process says nothing at its end, or nothing about helper requests, the estimate stays,
+/// also when the run continues.
+#[test]
+fn the_estimate_for_a_summary_stays_without_an_end() {
+    let mut error = ended_as("error_during_execution", 0, 0);
+    error.as_object_mut().unwrap().remove("modelUsage");
+    error["usage"] = json!({"input_tokens": 100, "output_tokens": 10});
+    for (name, last) in [("nothing", String::new()), ("error", error.to_string())] {
+        let mut test = Test::new(&format!("summary_end_{name}"), 1);
+        test.settings.budget = 1000.0;
+        let mut messages = vec![begun("session")];
+        messages.extend(answer("a", 100, 10));
+        messages.extend([result("a"), shortened(800, 10)]);
+        let script = format!("last='{last}'\n{}hang\n", print(&messages));
+        test.step(FIRST, 0, &script);
+        let outcome = test.start().unwrap();
+        assert!(outcome.is_budget_used, "{name}");
+        let ends = (outcome.wrong_ends, outcome.uncertain_ends);
+        assert_eq!((outcome.spent, ends), (1000.0, (0, 1)), "{name}");
+        let why = "the tokens for a summary of the conversation are only an estimate";
+        assert_eq!(first_count(&test), (900, 20, vec![why.into()]), "{name}");
+        assert_eq!(test.resume().unwrap(), outcome, "{name}");
+        // The session goes on with one more answer, and with the second round.
+        let outcome = test.resume_with_budget(Some(1e6)).unwrap();
+        assert_eq!(outcome.spent, 1000.0 + 2.0 * 150.0, "{name}");
+    }
+}
+
 #[test]
 fn all_unfinished_answers_count_together() {
     let mut test = Test::new("live_estimates", 2);
