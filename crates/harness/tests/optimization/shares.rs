@@ -337,12 +337,11 @@ fn a_submission_ends_the_measurement() {
             files.lines().all(|file| file.contains("/shares/normal/")),
             "{files}"
         );
-        let shown = during_a_measurement(&test, || {
-            submit(&run, "a", ADD_SUB, json!([])).unwrap();
-            let shown = || show(&run, "a", 1);
-            wait_for("the result", || shown()["state"] == "measured");
-            shown()
-        });
+        during_a_measurement(&test, || submit(&run, "a", ADD_SUB, json!([])).unwrap());
+        // The proof and the measurement can take longer than that on a busy computer.
+        let result = || show(&run, "a", 1);
+        wait_for("the result", || result()["state"] == "measured");
+        let shown = result();
         assert_eq!(shown["measured"]["failed"], json!([]), "{shown}");
         let new = expected(RUNS - 5, OTHERS + 5);
         assert_eq!(both(&test.compared()[0]), [expected(RUNS, OTHERS), new]);

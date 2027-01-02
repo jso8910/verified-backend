@@ -118,8 +118,10 @@ pub fn during_a_measurement<T: Send>(test: &Test, what: impl FnOnce() -> T + Sen
         scope.spawn(move || send.send(what()));
         let done = done.recv_timeout(Duration::from_secs(10));
         if done.is_err() {
-            test.stand_in.remove("hold-measured");
-            test.stand_in.remove("hold-shares");
+            // Only one of them can be there, and the reason below must not get lost.
+            for hold in ["hold-measured", "hold-shares"] {
+                let _ = fs::remove_file(test.stand_in.place.join(hold));
+            }
         }
         done.expect("the state is locked during a measurement")
     })
