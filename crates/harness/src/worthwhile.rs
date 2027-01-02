@@ -700,8 +700,9 @@ mod tests {
     /// Q650. This depends on a last resort that never wins, see [`WITHOUT_EQUAL`].
     #[test]
     fn a_select_rule_waits_only_if_it_is_dearer_in_both_comparisons() {
-        // 3 cycles, and the last resort costs 2.
-        let longer = "ORI rd=$t ra=$a imm=0\nSFEQI ra=$t imm=c";
+        // 3 cycles, and the last resort costs 2. It needs no register for a value in between.
+        // Otherwise `constant` would count in the first comparison already.
+        let longer = "SFEQI ra=$a imm=c\nSFEQI ra=$a imm=c";
         let longer = EQUAL.replace("SFEQI ra=$a imm=c", longer);
         let [opposite, general, constant] = WITHOUT_EQUAL;
         for (others, waits) in [
