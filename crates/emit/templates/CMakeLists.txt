@@ -32,6 +32,7 @@ add_llvm_target(@ID@CodeGen
   PreLegalizerCombiner.cpp
   RegisterBankInfo.cpp
   RegisterInfo.cpp
+  Roots.cpp
   Rules.cpp
   StepCosts.cpp
   Subtarget.cpp

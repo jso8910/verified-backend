@@ -22,6 +22,7 @@ mod compare;
 mod list;
 mod mark;
 mod named;
+mod operations;
 mod shares;
 mod stored;
 mod time;
@@ -34,6 +35,7 @@ pub use list::{
 };
 pub use mark::{Mark, Purpose};
 pub use named::{Named, named};
+pub use operations::{Function, Operation, operations};
 pub use shares::{NoShares, Share, Shares, Uses};
 pub use time::{Finished, Time, Timed, loads_the_same, marks, uses};
 

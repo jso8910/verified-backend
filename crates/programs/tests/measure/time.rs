@@ -16,14 +16,14 @@ use toy_isas::{asm::Toy, toymixed};
 use super::*;
 
 /// Where the code of [`linked`] is in memory and in the file.
-const CODE: u32 = 0x10000;
+pub const CODE: u32 = 0x10000;
 const CODE_IN_FILE: usize = 0x1000;
 /// The numbers of its sections.
-const TEXT: u16 = 1;
+pub const TEXT: u16 = 1;
 const DATA_SECTION: u16 = 3;
 
 /// The file with these local symbols, each with its section.
-fn with_symbols(mut file: Vec<u8>, symbols: &[(u32, u16, &str)]) -> Vec<u8> {
+pub fn with_symbols(mut file: Vec<u8>, symbols: &[(u32, u16, &str)]) -> Vec<u8> {
     const SECTIONS: usize = 0x2220;
     const SYMBOLS: usize = SECTIONS + 40 * 5;
     const NAMES: usize = SECTIONS + 40 * 7;
@@ -68,7 +68,7 @@ fn marked(file: Vec<u8>, marks: &[(u32, &str)]) -> Vec<u8> {
 }
 
 /// Counts from 3 down to 0, and calculates a square each time.
-fn squares() -> Vec<u8> {
+pub fn squares() -> Vec<u8> {
     let mut file = linked();
     let code = [
         0x0030_0293, // li t0, 3

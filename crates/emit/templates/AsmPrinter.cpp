@@ -183,7 +183,7 @@ bool @ID@AsmPrinter::doFinalization(Module &M) {
 
 /// The symbols are in the section of the function, so the linker removes them with it.
 void @ID@AsmPrinter::emitFunctionBodyStart() {
-  for (const std::string &Name : @ID@::symbolsOfUses(*MF))
+  for (const std::string &Name : @ID@::symbolsOf(*MF))
     OutStreamer->emitLabel(OutContext.createLocalSymbol(Name));
 }
 

@@ -4,6 +4,7 @@
 #include "Operations.h"
 #include "RegisterBankInfo.h"
 #include "RegisterInfo.h"
+#include "Roots.h"
 #include "Rules.h"
 #include "llvm/CodeGen/GlobalISel/GenericMachineInstrs.h"
 #include "llvm/CodeGen/GlobalISel/Utils.h"
@@ -27,6 +28,8 @@ class @ID@InstructionSelector : public InstructionSelector {
   using Node = RuleSelector::Node;
 
   const @ID@RegisterBankInfo &RBI;
+  /// Only for the marks.
+  Roots Marked;
 
 public:
   explicit @ID@InstructionSelector(const @ID@RegisterBankInfo &RBI)
@@ -34,6 +37,13 @@ public:
 
   /// For selectors that TableGen writes.
   void setupGeneratedPerFunctionState(MachineFunction &) override {}
+
+  void setupMF(MachineFunction &MF, GISelValueTracking *VT,
+               CodeGenCoverage *CoverageInfo, ProfileSummaryInfo *PSI,
+               BlockFrequencyInfo *BFI) override {
+    InstructionSelector::setupMF(MF, VT, CoverageInfo, PSI, BFI);
+    Marked.start(MF);
+  }
 
   bool select(MachineInstr &MI) override;
 
@@ -65,12 +75,14 @@ bool @ID@InstructionSelector::selectAccess(GLoadStore &MI,
   Register Value = MI.getReg(0);
   if (auto Place = frameAddress(MRI, MI.getPointerReg())) {
     const TargetInstrInfo &TII = *MF->getSubtarget().getInstrInfo();
-    BuildMI(*MI.getParent(), MI, MI.getDebugLoc(),
-            TII.get(accessOf(MI).FrameOpcode))
-        .addReg(Value, isa<GStore>(MI) ? RegState() : RegState::Define)
-        .addFrameIndex(Place->first)
-        .addImm(Place->second)
-        .cloneMemRefs(MI);
+    MachineInstr *Access =
+        BuildMI(*MI.getParent(), MI, MI.getDebugLoc(),
+                TII.get(accessOf(MI).FrameOpcode))
+            .addReg(Value, isa<GStore>(MI) ? RegState() : RegState::Define)
+            .addFrameIndex(Place->first)
+            .addImm(Place->second)
+            .cloneMemRefs(MI);
+    Marked.originOf(MI).mark(*Access, "");
     return RBI.constrainGenericRegister(Value, GPRRegClass, MRI);
   }
   return Selector.select(OperationReader(Selector, MRI).access(MI),
@@ -86,6 +98,7 @@ bool @ID@InstructionSelector::selectBranch(MachineInstr &MI) {
     Jump->eraseFromParent();
   }
   RuleSelector Selector(MBB, MBB.end(), MI.getDebugLoc());
+  Selector.setOrigin(Marked.originOf(MI));
   Node Condition = OperationReader(Selector, MF->getRegInfo())
                        .condition(MI.getOperand(0).getReg());
   return Selector.branch(Condition, *MI.getOperand(1).getMBB(), *Otherwise);
@@ -117,7 +130,10 @@ bool @ID@InstructionSelector::select(MachineInstr &MI) {
   if (!isPreISelGenericOpcode(MI.getOpcode()))
     return true;
 
-  RuleSelector Selector(*MI.getParent(), MI, MI.getDebugLoc());
+  MachineBasicBlock &MBB = *MI.getParent();
+  MachineInstr *Before = MI.getPrevNode();
+  RuleSelector Selector(MBB, MI, MI.getDebugLoc());
+  Selector.setOrigin(Marked.originOf(MI));
   bool Done = false;
   switch (MI.getOpcode()) {
   case TargetOpcode::G_PHI:
@@ -162,10 +178,11 @@ bool @ID@InstructionSelector::select(MachineInstr &MI) {
     MachineRegisterInfo &MRI = MF->getRegInfo();
     if (auto Place = frameAddress(MRI, Result)) {
       const TargetInstrInfo &TII = *MF->getSubtarget().getInstrInfo();
-      BuildMI(*MI.getParent(), MI, MI.getDebugLoc(), TII.get(P_FRAME_ADDR),
-              Result)
-          .addFrameIndex(Place->first)
-          .addImm(Place->second);
+      MachineInstr *Address = BuildMI(MBB, MI, MI.getDebugLoc(),
+                                      TII.get(P_FRAME_ADDR), Result)
+                                  .addFrameIndex(Place->first)
+                                  .addImm(Place->second);
+      Marked.originOf(MI).mark(*Address, "");
       Done = RBI.constrainGenericRegister(Result, GPRRegClass, MRI);
       break;
     }
@@ -173,9 +190,17 @@ bool @ID@InstructionSelector::select(MachineInstr &MI) {
     Done = N && Selector.select(N, Result);
   }
   }
-  if (Done)
-    MI.eraseFromParent();
-  return Done;
+  if (!Done)
+    return false;
+  // Only the instructions of a branch come after it.
+  MachineBasicBlock::iterator Place = MI, First = MBB.begin();
+  if (Before)
+    First = std::next(MachineBasicBlock::iterator(Before));
+  Marked.finish(MI, MI.getOpcode() == TargetOpcode::G_BRCOND
+                        ? make_range(std::next(Place), MBB.end())
+                        : make_range(First, Place));
+  MI.eraseFromParent();
+  return true;
 }
 
 InstructionSelector *

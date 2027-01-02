@@ -2,7 +2,7 @@
 //
 // A conditional branch stays one pseudo-instruction until BranchRelaxation has
 // run. For LLVM its condition is the opcode, and then the operands except the
-// block.
+// block. If instructions are marked, the mark comes last.
 
 #include "FrameLowering.h"
 #include "Idioms.h"
@@ -11,6 +11,7 @@
 #include "Subtarget.h"
 #include "MCTargetDesc/Forms.h"
 #include "MCTargetDesc/InternalError.h"
+#include "Marks.h"
 #include "Rules.h"
 #include "TargetMachine.h"
 #include "Unsupported.h"
@@ -56,6 +57,9 @@ bool @ID@InstrInfo::analyzeBranch(MachineBasicBlock &MBB,
     TBB = getBranchDestBlock(*Conditional);
     Cond.push_back(MachineOperand::CreateImm(Conditional->getOpcode()));
     append_range(Cond, drop_end(Conditional->explicit_operands()));
+    // LLVM only hands this on to insertBranch.
+    if (const MDNode *Mark = markOf(*Conditional))
+      Cond.push_back(MachineOperand::CreateMetadata(Mark));
   }
   if (Jump)
     (Conditional ? FBB : TBB) = getBranchDestBlock(*Jump);
@@ -84,14 +88,23 @@ unsigned @ID@InstrInfo::insertBranch(MachineBasicBlock &MBB,
                                      ArrayRef<MachineOperand> Cond,
                                      const DebugLoc &DL,
                                      int *BytesAdded) const {
+  MDNode *Mark = nullptr;
+  if (!Cond.empty() && Cond.back().isMetadata()) {
+    Mark = const_cast<MDNode *>(Cond.back().getMetadata());
+    Cond = Cond.drop_back();
+  }
   unsigned Count = 0;
   int Bytes = 0;
   auto Insert = [&](unsigned Opcode, ArrayRef<MachineOperand> Operands,
                     MachineBasicBlock *Target) {
     MachineInstr *MI =
         BuildMI(&MBB, DL, get(Opcode)).add(Operands).addMBB(Target);
-    if (MI->isConditionalBranch())
+    if (MI->isConditionalBranch()) {
       RuleSelector::markUnread(*MI);
+      // The name of the rule in it can be wrong now, but only the root is read again.
+      if (Mark)
+        MI->setPCSections(*MBB.getParent(), Mark);
+    }
     Bytes += getInstSizeInBytes(*MI);
     ++Count;
   };

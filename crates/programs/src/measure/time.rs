@@ -6,7 +6,8 @@
 //!
 //! With the same option, a local symbol `$uses:RULE:COUNT` at the start of a function says in how
 //! many places the compiler used this rule for the function. So each function that is linked
-//! has its own.
+//! has its own. More symbols say which operations the instructions calculate: operations.rs reads
+//! them.
 use std::{
     collections::BTreeMap,
     sync::{Mutex, PoisonError},
@@ -22,7 +23,7 @@ use super::{
     Failure, Measure,
     compare::List,
     list::{self, LEVELS, Rules, built},
-    mark::{Mark, PREFIX},
+    mark::{Mark, PREFIX, with_root},
 };
 use crate::in_parallel;
 
@@ -276,9 +277,15 @@ fn parsed(file: &[u8]) -> Result<ElfFile32<'_>, String> {
 
 /// The mark at each address of a linked program.
 pub fn marks(file: &[u8]) -> Result<BTreeMap<u32, Mark>, String> {
+    let marks = placed(file)?.into_iter();
+    Ok(marks.map(|(address, (mark, _))| (address, mark)).collect())
+}
+
+/// The same, each with the number of its root if it has one.
+pub(super) fn placed(file: &[u8]) -> Result<BTreeMap<u32, (Mark, Option<u32>)>, String> {
     let mut marks = BTreeMap::new();
     for (address, name) in in_code(file, PREFIX)? {
-        if let Some(other) = marks.insert(address, name.parse()?) {
+        if let Some((other, _)) = marks.insert(address, with_root(&name)?) {
             return Err(format!(
                 "the marks {other} and {name} are both at {address:#x}"
             ));
@@ -309,7 +316,7 @@ pub fn uses(file: &[u8]) -> Result<BTreeMap<String, u64>, String> {
 
 /// The symbols whose names start with this, each with its address and the rest of its name. They
 /// must be in code.
-fn in_code(file: &[u8], prefix: &str) -> Result<Vec<(u32, String)>, String> {
+pub(super) fn in_code(file: &[u8], prefix: &str) -> Result<Vec<(u32, String)>, String> {
     let elf = parsed(file)?;
     let mut found = vec![];
     for symbol in elf.symbols() {

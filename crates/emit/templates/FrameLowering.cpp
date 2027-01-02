@@ -445,6 +445,8 @@ bool @ID@RegisterInfo::eliminateFrameIndex(MachineBasicBlock::iterator II,
     Selector.setOrigin(Origin(Purpose::SavedRegister));
   } else if (MFI.isSpillSlotObjectIndex(Index)) {
     Selector.setOrigin(Origin(Purpose::Spill));
+  } else {
+    Selector.setOrigin(Origin::of(MI));
   }
   Offset += MI.getOperand(FIOperandNum + 1).getImm();
   // LLVM's scavenger uses its slots because no register is free. If this needed
