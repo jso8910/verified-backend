@@ -37,6 +37,30 @@ unsigned @ID@InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
   return Size;
 }
 
+/// Target.td marks what changes nothing besides its result, and depends only on its
+/// operands. This limits it to constants. Inputs in virtual registers would not be wrong:
+/// where LLVM repeats an instruction while it allocates registers, `allUsesAvailableAt` in
+/// CalcSpillWeights.cpp first checks that they still have the same value, and
+/// RegisterCoalescer only repeats what `isAsCheapAsAMove` allows. The rules choose the
+/// instructions for an address in the frame only later, so none of them may change more.
+bool @ID@InstrInfo::isReMaterializableImpl(const MachineInstr &MI) const {
+  if (MI.getOpcode() == @ID@::P_FRAME_ADDR &&
+      !@ID@::RuleSelector::additionsChangeNothingElse())
+    return false;
+  return none_of(MI.all_uses(),
+                 [](const MachineOperand &MO) {
+                   return MO.getReg().isVirtual();
+                 }) &&
+         TargetInstrInfo::isReMaterializableImpl(MI);
+}
+
+/// Whether LLVM should rather calculate the result again than copy it.
+bool @ID@InstrInfo::isAsCheapAsAMove(const MachineInstr &MI) const {
+  return isTriviallyReMaterializable(MI) &&
+         (MI.getOpcode() == @ID@::P_FRAME_ADDR ||
+          @ID@::RuleSelector::isCheapConstant(MI.getOpcode()));
+}
+
 MCInst @ID@InstrInfo::getNop() const { return @ID@::nop(); }
 
 bool @ID@InstrInfo::expandPostRAPseudo(MachineInstr &MI) const {

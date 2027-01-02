@@ -13,6 +13,7 @@
 #include "llvm/CodeGen/GlobalISel/IRTranslator.h"
 #include "llvm/CodeGen/GlobalISel/InstructionSelect.h"
 #include "llvm/CodeGen/GlobalISel/Legalizer.h"
+#include "llvm/CodeGen/GlobalISel/Localizer.h"
 #include "llvm/CodeGen/GlobalISel/RegBankSelect.h"
 #include "llvm/CodeGen/MachineBasicBlock.h"
 #include "llvm/CodeGen/MachineFunction.h"
@@ -275,8 +276,14 @@ public:
   }
 
   void addPreLegalizeMachineIR() override {
-    if (getOptLevel() != CodeGenOptLevel::None)
-      addPass(create@ID@PreLegalizerCombinerPass());
+    if (getOptLevel() == CodeGenOptLevel::None)
+      return;
+    addPass(create@ID@PreLegalizerCombinerPass());
+    // AArch64's backend has it at the same place. It can move a constant between the
+    // copies of a call's arguments to their registers. A rule that writes its result to a
+    // fixed register could overwrite an argument there, but never applies:
+    // RuleSelector::canHold refuses it for a result in a virtual register.
+    addPass(new Localizer());
   }
 
   bool addLegalizeMachineIR() override {

@@ -500,6 +500,41 @@ mod tests {
         });
     }
 
+    /// Nothing else notices a name that a trial does not have until LLVM is built for one.
+    #[test]
+    fn a_trial_has_every_name_of_the_table() {
+        with_rules(|model, number, rules| {
+            let trial = Target::new(model, number, rules, "", &folder("names")).unwrap();
+            let words = |text: &str| -> BTreeSet<String> {
+                let code = text.lines().filter(|line| !line.trim().starts_with("//"));
+                let code = code.collect::<Vec<_>>().join("\n");
+                let words = code.split(|c: char| !c.is_alphanumeric() && c != '_');
+                words.map(String::from).collect()
+            };
+            let used = words(&trial.files["Rules.cpp"]);
+            // `constexpr TYPE NAME = ...` or `constexpr TYPE NAME[] = ...`
+            let definitions = trial.table.lines().filter_map(|line| {
+                let (start, _) = line.strip_prefix("constexpr ")?.split_once(" = ")?;
+                start.trim_end_matches("[]").rsplit(' ').next()
+            });
+            // The others are only parts of these.
+            let names: Vec<_> = definitions.filter(|name| used.contains(*name)).collect();
+            for known in ["OperationInfo", "Rules", "AdditionsChangeNothingElse"] {
+                assert!(names.contains(&known), "{names:?}");
+            }
+            for file in [
+                "Trial/RuleTable.h",
+                "Trial/Library.cpp",
+                "Trial/LoadedRules.inc",
+            ] {
+                let found = words(&trial.files[file]);
+                for name in &names {
+                    assert!(found.contains(*name), "{file}: {name}");
+                }
+            }
+        });
+    }
+
     #[test]
     fn llvm_keeps_what_it_knows() {
         with_rules(|model, number, rules| {

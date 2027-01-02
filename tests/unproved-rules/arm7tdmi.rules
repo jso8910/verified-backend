@@ -6,6 +6,14 @@ select constant_small
   (value #c)
   MOV_I rd=$dst imm=c
 
+; The one above is always better. A test prefers this one, to show that LLVM does not
+; calculate a constant again if that changes flags.
+select constant_small_flagged
+  (value #c)
+  MOV_I rd=$s imm=c
+  CMP_R rn=$s rm=$s
+  MOV_I_COND rd=$s -> $dst imm=c cond=eq
+
 select constant_inverted
   (value #c)
   MVN_I rd=$dst imm=~c

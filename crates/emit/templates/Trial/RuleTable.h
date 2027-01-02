@@ -10,12 +10,13 @@
 
 namespace llvm::@ID@ {
 
-/// The arrays of Rules.inc, by the same names.
+/// What Rules.inc defines for Rules.cpp, by the same names.
 struct RuleTable {
   ArrayRef<RuleOpInfo> OperationInfo;
   ArrayRef<std::pair<unsigned, RuleOp>> Opcodes;
   ArrayRef<Rule> Rules;
   ArrayRef<ArrayRef<uint16_t>> RulesByOperation;
+  bool AdditionsChangeNothingElse;
   ArrayRef<Rule> Combines;
   ArrayRef<ArrayRef<uint16_t>> CombinesByOperation;
 };
