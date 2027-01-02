@@ -628,7 +628,7 @@ mod tests {
     /// same is no yes.
     #[test]
     fn a_select_rule_goes_on_if_nobody_knows_the_costs() {
-        // Without temporary registers, so that these rules count for `far`.
+        // No rule needs more additional registers than `far`, so these count for it.
         let times = "(mul $a 0x40000000)";
         let far =
             format!("select far\n(add (add {times} {times}) {times})\nSUB rd=$dst ra=$a rb=$a\n");
