@@ -381,44 +381,51 @@ pub fn check_own_accesses(isa: &str, model: &TargetModel, tools: &Tools) {
     assert!(stores.is_empty(), "{stores:?}");
 }
 
-/// The places are counted by hand. The linker keeps `f` and `g`.
+/// The places are counted by hand. The linker keeps `f`, `g` and `h`.
 pub fn check_uses(isa: &str, model: &TargetModel, tools: &Tools) {
-    // Only this ISA has a `combine` rule.
+    // Only this ISA has a `combine` rule that applies without an option.
     if !rules::has_test_rules(isa) {
         return;
     }
-    // In `g`, the `combine` rule makes an `xor`. Then LLVM sees that nothing needs it.
+    // In `h`, the `combine` rule makes the same `xor` that is there already, and then LLVM sees
+    // that nothing needs either of them.
     let ir = "define i32 @f(i32 %a, i32 %b, ptr %p) {
+          %first = getelementptr i32, ptr %p, i32 1
+          %second = getelementptr i32, ptr %p, i32 2
           %one = and i32 %a, %b
-          store volatile i32 %one, ptr %p
-          %c = load volatile i32, ptr %p
+          store volatile i32 %one, ptr %first
+          %c = load volatile i32, ptr %first
           %two = and i32 %c, %a
-          store volatile i32 %two, ptr %p
-          %three = and i32 %c, %b
-          store volatile i32 %three, ptr %p
+          store volatile i32 %two, ptr %second
+          %d = load volatile i32, ptr %second
+          %three = and i32 %c, %d
+          store volatile i32 %three, ptr %first
           %byte = trunc i32 %c to i8
           %wide = sext i8 %byte to i32
-          store volatile i32 %wide, ptr %p
-          %either = or i32 %c, 77
-          %both = and i32 %c, 77
-          %difference = sub i32 %either, %both
-          ret i32 %difference
+          ret i32 %wide
         }
-        define i32 @g(i32 %a, i32 %b) {
+        define i32 @g(i32 %a) {
           %either = or i32 %a, 77
           %both = and i32 %a, 77
           %difference = sub i32 %either, %both
-          %nothing = and i32 %difference, 0
+          ret i32 %difference
+        }
+        define i32 @h(i32 %a, i32 %b) {
+          %either = or i32 %a, 77
+          %both = and i32 %a, 77
+          %difference = sub i32 %either, %both
+          %other = xor i32 %a, 77
+          %nothing = xor i32 %difference, %other
           %four = and i32 %a, %b
-          %result = or i32 %four, %nothing
-          ret i32 %result
+          %r = or i32 %four, %nothing
+          ret i32 %r
         }
         define i32 @removed(i32 %a, i32 %b) {
           %x = and i32 %a, %b
           %y = or i32 %x, %b
           ret i32 %y
         }";
-    let only_used = [programs::ONLY_USED, "-u", "g"];
+    let only_used = [programs::ONLY_USED, "-u", "g", "-u", "h"];
     let program = linked(
         model,
         tools,
@@ -432,15 +439,16 @@ pub fn check_uses(isa: &str, model: &TargetModel, tools: &Tools) {
     found.remove("copy");
     let expected = [
         ("and", 4),
-        // The 77 of the `xor`.
+        // The 77 in `g`.
         ("constant_small", 1),
-        ("load32", 1),
+        ("load32_offset", 2),
         // The rewrite, and then the two rules for its result.
         ("sext8", 1),
         ("shl_constant", 1),
         ("shrs_constant", 1),
-        ("store32", 4),
+        ("store32_offset", 3),
         (test_rules::USUAL, 2),
+        // Only that of `g` is left.
         ("xor", 1),
     ];
     let expected = expected.map(|(rule, places)| (rule.to_owned(), places));

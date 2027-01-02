@@ -1056,7 +1056,7 @@ With a generated compiler, `scripts/e2e.sh ISA mc` has four tests:
 - **`rule_marks`** compiles `tests/c` and the library at `-O2` and `-Os`, with and without marks. Both must be the same program. Only the one with marks has numbers of uses, and only of rules that the compiler has. Each mark must be at an instruction that its rule has, also in delay slots, and all purposes that every ISA needs must occur.
 - **`marks_of_kinds`** compiles one small function each for copies, a `select`, a branch, a branch that LLVM turns around, and a jump that is too far. On `toyshort`, one more has a rule whose name ends like a purpose. Each instruction must have a mark, except jumps, calls, returns and `nop`s. For the long jump, only the compiler checks this, because there can be words between the instructions.
 - **`marks_of_own_accesses`** compiles a function that stores to its own stack variable, spills values and saves registers. Only its own store may have no purpose.
-- **`uses_of_rules`**, only on `toyshort`, compiles three small functions whose places are counted by hand: a `select` rule that is used four times, a rewrite, a `combine` rule whose result disappears in one of two places, and a function that the linker removes.
+- **`uses_of_rules`**, only on `toyshort`, compiles four small functions whose places are counted by hand: a `select` rule that is used four times, a rewrite, a `combine` rule whose result disappears in one of two places, and a function that the linker removes.
 
 ##### The shares of the rules
 
