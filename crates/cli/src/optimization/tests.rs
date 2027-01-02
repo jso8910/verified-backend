@@ -16,7 +16,6 @@ mod hand_written;
 #[path = "../../../harness/tests/common/measured.rs"]
 mod measured;
 mod practice;
-mod share_times;
 use measured::compiler;
 
 #[test]

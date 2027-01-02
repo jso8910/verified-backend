@@ -1,18 +1,24 @@
 //! How long the shares of the rules take with a real compiler, and what they do to proofs that
 //! run beside them. Prints no number of a single program, and no name of one that works.
 use std::{
+    fs,
+    path::Path,
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     time::{Duration, Instant},
 };
 
+use anyhow::{Error, Result};
 use cli::with_model;
-use harness::{Trials, built_with};
+use harness::{Compiler, Trials, built_with};
+use model::TargetModel;
 use programs::measure::{Finished, Measure, Shares};
 use prover::{Answer, STACK_POINTER_LIMIT, decide_each};
 use rules::{Rule, RuleSet};
 
-use super::*;
-use crate::compare::{build_name, take_folder};
+use super::{
+    compare::{build_name, take_folder},
+    optimization::{ROOT, VISIBLE, programs_of, visible_programs},
+};
 
 /// The rules with which a run on RV32IM has started.
 const START: &str = concat!(
@@ -86,7 +92,7 @@ fn times_of_the_shares() {
         let measure = Measure::new(model.machine, &abi).map_err(fail)?;
         let measure = measure.with_syntax(&model.syntax);
         // As `Measurer::shares`, with the times of its parts.
-        let shares = |is_shown: bool| -> Checked<Duration> {
+        let shares = |is_shown: bool| -> Result<Duration> {
             let start = Instant::now();
             let sides = trials.for_shares(&side, || false).map_err(fail)?;
             let sides = sides.expect("nobody stops it");

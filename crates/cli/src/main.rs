@@ -78,6 +78,8 @@ mod compare;
 mod hidden;
 mod optimization;
 mod run;
+#[cfg(test)]
+mod share_times;
 use run::Options;
 
 const USAGE: &str = "usage: vb list\n       \
