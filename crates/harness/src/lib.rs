@@ -58,7 +58,7 @@ mod unused_name;
 mod worthwhile;
 
 pub use calculations::{Calculations, Job as CalculationJob};
-pub use compiler::{Compiler, Side, Trials, step_limit};
+pub use compiler::{Compiler, Side, TRIAL, Trials, step_limit};
 pub use groups::{Group, groups, is_general_access, is_in_frame};
 pub use measuring::{Measuring, built_with};
 pub use optimization::{

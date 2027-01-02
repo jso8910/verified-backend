@@ -78,12 +78,19 @@ impl Options {
         same_llvm(Path::new(ROOT)).map_err(Error::msg)?;
         let isa = &model.machine.name;
         // Before everything that takes long.
-        let mature = Mature::of(model.machine, model.abi, machine_number).map_err(Error::msg)?;
+        // For the trial: without a mature compiler, all are divided by the first version.
+        let mature = match std::env::var_os("VB_NO_MATURE") {
+            Some(_) => None,
+            None => Some(Mature::of(model.machine, model.abi, machine_number).map_err(Error::msg)?),
+        };
         let mut about = format!(
             "{isa}, our compiler from commit {}.\nMature compiler: {}.\nOptions for all \
              versions besides the level: {OMIT_FRAME_POINTER}.\n\nThe rules:\n\n",
             commit(),
-            mature.description().map_err(Error::msg)?
+            match &mature {
+                Some(mature) => mature.description().map_err(Error::msg)?,
+                None => "none, so all are divided by the first version".into(),
+            }
         );
         let sets = self.versions.iter().map(|(name, folder)| {
             // This measures code, and does not decide whether rules count as proved. So it takes
@@ -116,8 +123,14 @@ impl Options {
         // `false`: at the limit of combining steps, it goes on, as the compiler of a user does.
         let trials = Trials::new(model, folder.join("compiler"), compiler, false);
         let mut measured = vec![];
-        for (version, (name, set)) in (0..).zip(&sets) {
+        let again = sets.first().filter(|_| mature.is_none());
+        for (version, (name, set)) in (0..).zip(sets.iter().chain(again)) {
             eprintln!("{name}: builds the compiler");
+            let less = std::env::var("VB_LESS").unwrap_or("0".into());
+            *harness::TRIAL.lock().expect("nothing panics with it") = vec![
+                format!("test-last-resort={name}"),
+                format!("test-last-resort-less={less}"),
+            ];
             let side = built_with(&trials, (set, version), &mut vec![]).map_err(Error::msg)?;
             if let Some(warning) = side.warning() {
                 about.push_str(&format!("- {name}: {warning}\n"));
@@ -132,12 +145,14 @@ impl Options {
                 &results,
             )?);
         }
-        let rules = mature
-            .rules(&ours, &files.join("mature"))
-            .map_err(Error::msg)?;
-        let results = folder.join("mature.txt");
-        let simulated = (&mature.machine, &mature.abi);
-        measured.push(measure(MATURE, &common, simulated, rules, &results)?);
+        if let Some(mature) = mature {
+            let rules = mature
+                .rules(&ours, &files.join("mature"))
+                .map_err(Error::msg)?;
+            let results = folder.join("mature.txt");
+            let simulated = (&mature.machine, &mature.abi);
+            measured.push(measure(MATURE, &common, simulated, rules, &results)?);
+        }
 
         let names: Vec<_> = self.versions.iter().map(|(name, _)| &**name).collect();
         let table = report(&common.list, &names, &measured, &left_out).map_err(Error::msg)?;
@@ -342,7 +357,7 @@ fn report(
         let [Some(speed), Some(size)] = comparison.totals else {
             return Err("a program without a result counts".into());
         };
-        rows(name, [&speed, &size], 2)
+        rows(name, [&speed, &size], 4)
             .iter()
             .for_each(|row| line(row));
     }
