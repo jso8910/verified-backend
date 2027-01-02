@@ -13,7 +13,7 @@ use rules::{
 use super::{
     ADD, ADDITION, BRANCH, BRANCH_GREATER, CIRCLES, CONSTANT, COPY, EXCLUSIVE, GREATER, LESS, SUB,
     SUBTRACTION, assert_like_known, choice, chosen_with, costs, found, less, literal, node, probes,
-    register, used_by, used_names, with,
+    register, used_by, used_names, with, with_toy,
 };
 
 const OR: Operation = Operation::Binary(Binary::Or);
@@ -397,5 +397,37 @@ fn a_cheaper_branch_is_not_needed() {
                 );
             }
         });
+    }
+}
+
+/// A rule is replaced by one that is cheaper and takes more constants. The opposite condition has
+/// a better rule for one of the new constants, and still wins there.
+#[test]
+fn a_rule_for_more_constants_makes_no_constant_dearer() {
+    let old = "select old\n(select (ne $a #c) $b $c)\nSFEQI ra=$a imm=c\n\
+               CMOV rd=$t ra=$c rb=$b\nORI rd=$u ra=$t imm=0\nORI rd=$v ra=$u imm=0\n\
+               ORI rd=$dst ra=$v imm=0\n\n";
+    let new = "select new\n(select (ne $a #c) $b $c)\nMOVHI rd=$t imm=zext(c + 32768 >> 16, 16)\n\
+               XORI rd=$u ra=$t imm=sext(c, 16)\nSFEQ ra=$a rb=$u\nCMOV rd=$dst ra=$c rb=$b\n\n";
+    let far = "select far\n(select (eq $a 0x10000) $b $c)\nMOVHI rd=$t imm=1\n\
+               SFNE ra=$a rb=$t\nCMOV rd=$dst ra=$c rb=$b\n\n";
+    for (rule, name, cycles) in [(old, "old", 5), (new, "new", 4)] {
+        for rules in [[rule, far].concat(), [far, rule].concat()] {
+            let or1k = (isa_or1k::machine(), isa_or1k::abi::abi());
+            with_toy(or1k, &[], &rules, |model, rules| {
+                // `scripts/compare-costs.sh` has no compiler for this ISA, so `costs` is no help.
+                let compiler = Compiler::new(model, rules).unwrap();
+                let [a, b, c] = registers();
+                let chosen = |constant| {
+                    let differs = Operation::Compare(Comparison::Ne);
+                    let differs = node(differs, &[&a, &Rc::new(literal(constant))]);
+                    let tree = choice(&differs, &b, &c);
+                    let cases = compiler.costs(&[true; 2], &tree, &[], None, everything(0));
+                    used_by(&compiler, &cases.unwrap()[0])
+                };
+                assert_eq!(chosen(5), found(&[name], cycles));
+                assert_eq!(chosen(0x10000), found(&["far"], 3));
+            });
+        }
     }
 }
