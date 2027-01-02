@@ -226,20 +226,7 @@ Decided on 29 December 2026. This is only a measurement, and nothing gets built.
 
 ### Measured: what such steps are worth in LLVM's own backend
 
-vb-advisor measured this on 1 January 2027 with the installed Clang 23.1.7 on RV32IM: the visible half (34 programs in 21 groups), only means. Each number is divided by the same compiler with everything switched on.
-
-| Switched off | Cycles at `-O2` | Bytes at `-Os` |
-|---|---|---|
-| All combining rules, in LLVM's usual way to select instructions | 1.301 | 1.232 |
-| All combining rules, with GlobalISel | 1.090 | 1.049 |
-| All peephole steps that have a switch, usual way | 1.001 | 1.002 |
-| All peephole steps that have a switch, with GlobalISel | 1.001 | 1.005 |
-
-- **Peephole steps bring little there,** and combining rules bring much. This suggests that peephole rules are worth little for us too. It does not answer the question above: our code has other redundancies, and steps without a switch were not measured.
-- **Few combining rules matter.** Of GlobalISel's 266 rules before legalization, 228 change no program when they are switched off alone, and three cost more than 1%. With only ten of them, cycles are 0.3% higher than with all. The ten were chosen with the same programs, so other programs may need others.
-- **Some rules only work together.** One rule turns the condition of a branch around, and another cleans that up. Without the second one, cycles rise by 9.7%, and without both by only 0.1%. So measuring one rule at a time can mislead, also for our rules.
-
-GlobalISel with all rules needs 1.035 times the cycles and 1.048 times the bytes of LLVM's usual way.
+[Peephole steps bring little there, and a few combine rules bring much](llvm-combine-rules.md). This suggests that peephole rules are worth little for us too, but it does not answer the question above.
 
 ## After version 1
 

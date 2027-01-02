@@ -26,6 +26,16 @@ A specialized compiler can make other programs slower, but its rules cannot make
 
 A [profile](docs/decisions.md#test-programs) will choose the kind of work, and [an experiment](docs/next-steps.md#future-experiments) will test the idea. Version 1 is for 32-bit integer CPUs, so work that needs floating-point or vector instructions, such as inference, has to wait.
 
+## A few combine rules do nearly all of the work
+
+**Most of the rules with which LLVM improves code in its RISC-V backend did nothing for our test programs.** We switched them off in Clang 23.1.7 for RV32IM, with GlobalISel:
+
+- Of the 266 combine rules before legalization, 228 changed no program when they were switched off alone.
+- With only ten of these 266, programs needed 0.3% more cycles than with all. Without any combine rules in the backend, they needed 9% more.
+- Rules can depend on each other. Without one of them, programs are 10% slower. If a second one is missing too, nearly nothing changes.
+
+So an efficient backend may need less work than it seems, except for the last 5 to 10% of performance. That is an interpretation, not a result: this is one ISA with about 30 mostly small programs, and the ten rules were chosen with the same programs. Clang's usual way for RISC-V, which doesn't use GlobalISel, needs 30% more cycles without its combines. [All numbers and limits](docs/llvm-combine-rules.md).
+
 ## An ISA that the tool has not seen
 
 A tool that only works for the ISAs that it was built with has not reached the goal. So MicroBlaze is kept back as a test.
