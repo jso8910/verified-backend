@@ -20,7 +20,7 @@ use crate::{
     accepting::{bytes, cycles},
     compiler::{
         Compiler, Failed, SharesOf, Side, Trials, limit_of_library, not_linked, step_limit,
-        unsupported,
+        stopped_function, unsupported,
     },
     log::{
         BrokenFunction, ChangedFiles, ChangedShare, ComparedGroup, ComparedProgram, ComparedRules,
@@ -363,8 +363,17 @@ fn is_limited(side: &Side) -> bool {
 }
 
 /// A function that does not compile. A program that needs it cannot be linked.
-pub fn missing_function((name, error): &(String, String)) -> String {
+fn missing_function((name, error): &(String, String)) -> String {
     format!("the library function {name} does not compile: {error}")
+}
+
+/// Why there is no result although every program has one: a library function failed, and the rules
+/// are not the reason. With the accepted rules too: otherwise, nobody would notice if the others
+/// really break this function.
+pub fn stopped([old, new]: &[Side; 2]) -> Option<String> {
+    let stopped = |side: &Side| stopped_function(side.failed()).map(missing_function);
+    let of_accepted = stopped(old).map(|why| format!("with the accepted rules, {why}"));
+    of_accepted.or_else(|| stopped(new))
 }
 
 fn logged(

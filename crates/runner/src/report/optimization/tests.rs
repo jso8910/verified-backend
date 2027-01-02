@@ -652,7 +652,7 @@ fn waiting_times_leave_out_the_stops_of_the_program() {
 /// The log of `start` is one from before it could say this.
 #[test]
 fn says_whether_agents_saw_the_shares_of_the_rules() {
-    let (with, without) = ("Agents and the orchestrator saw which", "Nobody saw which");
+    let (with, without) = ("Agents and the orchestrator had", "Nobody had");
     for (shows_shares, said, other) in [
         (None, without, with),
         (Some(false), without, with),
@@ -663,10 +663,7 @@ fn says_whether_agents_saw_the_shares_of_the_rules() {
             first["optimizes"]["shows_shares"] = shows_shares.into();
         }
         let text = report(&[first]);
-        has(
-            &text,
-            &[&format!("{said} share of the cycles each rule takes")],
-        );
+        has(&text, &[&format!("{said} `time_shares`")]);
         assert!(!text.contains(other), "{text}");
     }
 }

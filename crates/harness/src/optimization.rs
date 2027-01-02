@@ -40,7 +40,7 @@ use crate::{
     answers::Answers,
     areas::{self, Area, Areas, Decision, Edit, Heard, Owner, Part, Refused},
     calculations::Calculations,
-    compiler::{self, Failed, Trials, WAIT, Which},
+    compiler::{self, Failed, Side, Trials, WAIT, Which},
     costs::{NOT_YET, UNKNOWN},
     in_steps::{
         AllSteps, HIDDEN_STEPS, blocks, fact_list, hide_steps, proved_facts, with_settings,
@@ -51,7 +51,7 @@ use crate::{
         ProgramFailure, ProgramProblem, Progress, Questions, Reason, RoundEndedBy, SearchedAgain,
         StartRule, Version,
     },
-    measuring::{self, Measurer, Measuring},
+    measuring::{self, Measurer, Measuring, stopped},
     origins::{LogOf, ReadLog, Source, full_name, source_of, start_origins},
     proved::{
         Logged, Marked, NotAgain, NotChanged, NotProved, ProvedRule, Rules, View, preview, prove,
@@ -3979,7 +3979,7 @@ impl<'m> Optimization<'m> {
         match self.measure_change((&rules, version), (&after, which), Some(call))? {
             Tried::Later => self.measure_later(),
             Tried::Failed(failed, failures) => self.not_measured(call, failed, failures),
-            Tried::Compared(compared, _) => self.measured(call, Measurement::Compared(compared)),
+            Tried::Compared(compared) => self.measured(call, Measurement::Compared(compared)),
         }
     }
 
@@ -4010,9 +4010,20 @@ impl<'m> Optimization<'m> {
             Err(failed) => return Ok(Tried::Failed(failed, vec![])),
         };
         self.reach(Step::Prepared);
-        let mut compared = match measurer.compare(&sides, version, prepare) {
-            Ok(compared) => compared,
-            Err(none) => return Ok(Tried::Failed(Failed::Tool(none.why), none.failures)),
+        let compared = measurer.compare(&sides, version, prepare);
+        let stopped = stopped(&sides);
+        if stopped.is_some() {
+            // Otherwise, the function would still be missing in the next try. After any other
+            // failure, both sides are complete.
+            sides.iter().for_each(Side::forget);
+        }
+        let mut compared = match (compared, stopped) {
+            (Err(none), _) => return Ok(Tried::Failed(Failed::Tool(none.why), none.failures)),
+            // After a wrong result, nothing is measured again, so this must stay.
+            (Ok(compared), Some(why)) if compared.wrong_results().is_empty() => {
+                return Ok(Tried::Failed(Failed::Tool(why), compared.failures()));
+            }
+            (Ok(compared), _) => compared,
         };
         // Only an agent reads them.
         let wants_shares = call.is_some();
@@ -4026,10 +4037,9 @@ impl<'m> Optimization<'m> {
                 }
             }
         }
-        let failed = sides[0].failed().to_vec();
         drop(sides);
         self.reach(Step::Measured);
-        Ok(Tried::Compared(Box::new(compared), failed))
+        Ok(Tried::Compared(Box::new(compared)))
     }
 
     /// LLVM is being built.
@@ -4085,8 +4095,7 @@ enum Tried {
     Later,
     /// With all programs that failed, whatever the reason.
     Failed(Failed, Vec<ProgramFailure>),
-    /// With the library functions that do not compile with the accepted rules, and the errors.
-    Compared(Box<ComparedRules>, Vec<(String, String)>),
+    Compared(Box<ComparedRules>),
 }
 
 /// What `accept` does next with the submission of this call.

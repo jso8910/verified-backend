@@ -980,7 +980,10 @@ fn a_breakdown_reads_the_log_of_an_optimization() {
     let mut shares = events[0].clone();
     shares["optimizes"]["shows_shares"] = true.into();
     let shares = of(&log_of(&[shares]).concat()).unwrap();
-    has(&shares, &["- Agents and the orchestrator had `time_shares`"]);
+    has(
+        &shares,
+        &["- Agents and the orchestrator had `time_shares`"],
+    );
     assert!(!text.contains(replaced), "{text}");
     let mut again = events[0].clone();
     again["optimizes"]["searched_again"] = json!({
