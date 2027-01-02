@@ -39,7 +39,7 @@ use crate::{
     answers::Answers,
     areas::{self, Area, Areas, Decision, Edit, Heard, Owner, Part, Refused},
     calculations::Calculations,
-    compiler::{self, Failed, Trials, WAIT},
+    compiler::{self, Failed, Trials, WAIT, Which},
     costs::{NOT_YET, UNKNOWN},
     in_steps::{
         AllSteps, HIDDEN_STEPS, blocks, fact_list, hide_steps, proved_facts, with_settings,
@@ -3903,31 +3903,51 @@ impl<'m> Optimization<'m> {
             Ok(after) => set_of(&after),
             Err(why) => return self.not_measured(call, Failed::Tool(why), vec![]),
         };
+        let which = Which::Changed {
+            version,
+            submission: call,
+        };
+        match self.measure_change((&rules, version), (&after, which), Some(call))? {
+            Tried::Later => self.measure_later(),
+            Tried::Failed(failed, failures) => self.not_measured(call, failed, failures),
+            Tried::Compared(compared) => self.measured(call, Measurement::Compared(compared)),
+        }
+    }
+
+    /// The only place that compares the accepted rules of this version with changed ones. `call`
+    /// is the submission that wants the change, if there is one. An error only if the run cannot
+    /// go on.
+    fn measure_change(
+        &self,
+        (rules, version): (&RuleSet, u64),
+        changed: (&RuleSet, Which),
+        call: Option<u64>,
+    ) -> Result<Tried, String> {
         let parts = self.trials.as_ref().zip(self.harness.measurer.as_ref());
         let (trials, measurer) = parts.ok_or("this optimization cannot measure")?;
         let mut notes = vec![];
         let start = Instant::now();
-        let sides = trials.sides((&rules, version), (&after, call), &mut notes);
+        let sides = trials.sides((rules, version), changed, &mut notes);
         let prepare = start.elapsed();
-        self.note_compiler(Some(call), notes)?;
+        self.note_compiler(call, notes)?;
         let sides = match sides {
             Ok(Some(sides)) => sides,
-            Ok(None) => return self.measure_later(),
-            // This was an earlier build, and the one for this submission goes on.
+            Ok(None) => return Ok(Tried::Later),
+            // This was an earlier build, and the one for this change goes on.
             Err(Failed::BuildAgain(why)) => {
-                self.compiler_failed(Some(call), why, None)?;
-                return self.measure_later();
+                self.compiler_failed(call, why, None)?;
+                return Ok(Tried::Later);
             }
-            Err(failed) => return self.not_measured(call, failed, vec![]),
+            Err(failed) => return Ok(Tried::Failed(failed, vec![])),
         };
         self.reach(Step::Prepared);
         let compared = match measurer.compare(&sides, version, prepare) {
             Ok(compared) => compared,
-            Err(none) => return self.not_measured(call, Failed::Tool(none.why), none.failures),
+            Err(none) => return Ok(Tried::Failed(Failed::Tool(none.why), none.failures)),
         };
         drop(sides);
         self.reach(Step::Measured);
-        self.measured(call, Measurement::Compared(Box::new(compared)))
+        Ok(Tried::Compared(Box::new(compared)))
     }
 
     /// LLVM is being built.
@@ -3946,10 +3966,7 @@ impl<'m> Optimization<'m> {
     ) -> Result<(), String> {
         let (result, why) = match failed {
             Failed::Build(why) => (Measurement::NotBuilt, why),
-            Failed::Agent(why)
-            | Failed::Tool(why)
-            | Failed::BuildAgain(why)
-            | Failed::WrongResult { why, .. } => (Measurement::ToolFailed { failures }, why),
+            failed => (Measurement::ToolFailed { failures }, failed.why()),
         };
         self.compiler_failed(Some(call), why, None)?;
         let is_problem = matches!(result, Measurement::ToolFailed { .. });
@@ -3970,6 +3987,15 @@ impl<'m> Optimization<'m> {
         self.log(&mut state, Happened::Measured { submission, result })?;
         Ok(())
     }
+}
+
+/// What came out of one try to measure a change of the rules.
+enum Tried {
+    /// LLVM is being built.
+    Later,
+    /// With all programs that failed, whatever the reason.
+    Failed(Failed, Vec<ProgramFailure>),
+    Compared(Box<ComparedRules>),
 }
 
 /// What `accept` does next with the submission of this call.

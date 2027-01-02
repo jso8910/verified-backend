@@ -170,6 +170,18 @@ pub enum Failed {
     },
 }
 
+impl Failed {
+    pub fn why(self) -> String {
+        match self {
+            Self::Agent(why)
+            | Self::Tool(why)
+            | Self::Build(why)
+            | Self::BuildAgain(why)
+            | Self::WrongResult { why, .. } => why,
+        }
+    }
+}
+
 /// Everything without a kind of its own is no mistake of the agent.
 impl From<String> for Failed {
     fn from(why: String) -> Self {
@@ -249,6 +261,16 @@ pub enum Which {
     Accepted(u64),
     /// Those of this version, changed as the submission with this number wants it.
     Changed { version: u64, submission: u64 },
+    /// Those of this version without the rules of one operation, which the tool tries by itself
+    /// before the agents start. The number is the place of the operation in the list of that
+    /// version. It is no submission, so none can ever get a compiler that was made for this.
+    Without { version: u64, operation: usize },
+}
+
+impl Which {
+    fn is_accepted(self) -> bool {
+        matches!(self, Self::Accepted(_))
+    }
 }
 
 #[derive(Default)]
@@ -262,7 +284,7 @@ struct Work {
     /// Why the last build for the rules of the run failed, until the log and an agent hear
     /// about it.
     unreported: Option<String>,
-    /// The same for each submission, until its measurement hears about it.
+    /// The same for each change of them, until its measurement hears about it.
     broken: BTreeMap<Which, String>,
     /// All for the last build. A measurement that uses one of them has a second [`Arc`].
     made: Vec<Arc<Made>>,
@@ -350,12 +372,10 @@ impl Work {
         self.made.iter().any(|made| Arc::strong_count(made) > 1)
     }
 
-    /// Forgets what was made for other rules, unless a measurement uses it. For a submission,
-    /// that of the accepted rules stays, because both are needed.
+    /// Forgets what was made for other rules, unless a measurement uses it. For a change of the
+    /// accepted rules, that of these stays, because both are needed.
     fn make_room(&mut self, which: Which) {
-        let is_other_side = |made: &Made| {
-            matches!(which, Which::Changed { .. }) && matches!(made.which, Which::Accepted(_))
-        };
+        let is_other_side = |made: &Made| !which.is_accepted() && made.which.is_accepted();
         self.made
             .retain(|made| is_other_side(made) || Arc::strong_count(made) > 1);
     }
@@ -469,19 +489,15 @@ impl<'m> Trials<'m> {
     }
 
     /// Prepares both sides of a measurement for one build of LLVM: the rules `old` of the run
-    /// with this version, and `new`, which are the same with this submission. None as for
-    /// [`Self::accepted`]. [`Failed::Build`] is always about the submission.
-    pub fn sides(
+    /// with this version, and `new`, which are the same with the change `changed`. None as for
+    /// [`Self::accepted`]. [`Failed::Build`] is always about the change.
+    pub(crate) fn sides(
         &self,
         old: (&RuleSet, u64),
-        (new, submission): (&RuleSet, u64),
+        (new, changed): (&RuleSet, Which),
         notes: &mut Vec<CompilerNote>,
     ) -> Result<Option<[Side; 2]>, Failed> {
         let version = old.1;
-        let changed = Which::Changed {
-            version,
-            submission,
-        };
         let mut work = self.work();
         let has_ended = self.end_build(&mut work)?;
         // Before anything starts another build.
@@ -507,8 +523,7 @@ impl<'m> Trials<'m> {
             })
         };
         // A build keeps the pseudo-instructions of the one before, and adds what is new. So
-        // the accepted rules come first, and after a build for the submission, both can use
-        // it.
+        // the accepted rules come first, and after a build for the change, both can use it.
         if accepted(&mut work, notes)?.is_none() {
             return Ok(None);
         }
@@ -534,6 +549,12 @@ impl<'m> Trials<'m> {
         }
         let tools = self.tools(made.folder.join("measured"))?;
         Ok(Side { made, tools })
+    }
+
+    /// The next question for these rules makes everything again, unless another build is needed.
+    /// This is for a library function that failed although the rules are not the reason.
+    pub(crate) fn forget(&self, which: Which) {
+        self.work().made.retain(|made| made.which != which);
     }
 
     /// The rules of this side without and with marks, for the shares of the rules. Both have
@@ -667,7 +688,7 @@ impl<'m> Trials<'m> {
         let log = String::from_utf8_lossy(&log[log.len().saturating_sub(4000)..]);
         let why = format!("{status}: {log}");
         match &mut work.tried {
-            Some((which @ Which::Changed { .. }, _)) => {
+            Some((which, _)) if !which.is_accepted() => {
                 work.broken.insert(*which, why);
             }
             tried => {
@@ -1000,7 +1021,7 @@ pub fn limit_of_library(failed: &[(String, String)]) -> bool {
 }
 
 /// Errors that the rules are the reason for, without paths.
-fn about_the_rules(errors: &str) -> Option<String> {
+pub fn about_the_rules(errors: &str) -> Option<String> {
     let limit =
         || step_limit(errors).map(|steps| format!("{}: {steps}", answer("program at the limit")));
     unsupported(errors).or_else(limit)
@@ -1506,7 +1527,15 @@ mod tests {
         let mut branch = RuleSet::parse(model, BRANCH).unwrap();
         branch.rules[0].moves_sp = Some(StackPointer::May);
         let builds = || trials.work().builds;
-        let sides = || trials.sides((&none, 0), (&branch, 1), &mut vec![]).unwrap();
+        let changed = Which::Changed {
+            version: 0,
+            submission: 1,
+        };
+        let sides = || {
+            trials
+                .sides((&none, 0), (&branch, changed), &mut vec![])
+                .unwrap()
+        };
         fn wait<T>(mut get: impl FnMut() -> Option<T>) -> T {
             let start = Instant::now();
             loop {
