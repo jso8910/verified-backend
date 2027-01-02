@@ -632,9 +632,10 @@ Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-o
 2. It reads the visible half of the benchmark, `tests/visible-half.txt`. Each line is the name of a group, as in `tests/benchmark.txt`, and `#` starts a comment. **Without this file, the command stops.** It checks that exactly one group of each pair is there. If not, the error says only how many pairs are wrong, because the missing names are the hidden ones. For a wrong line, it has only the number of the line. **It cannot see that the file has the hidden half instead of the visible one,** because that also has one group of each pair. Only the command that writes the file can exclude this (Q402).
 3. It takes the programs in these groups that are neither too short nor too long, and all of `tests/c`. It leaves out those that cannot work on this ISA, prints why, and writes it into the first line of the log.
 4. It proves all rules of `RUN` again, and builds a compiler with them. It refuses to start if a required entry is open, or if a program fails at `-O2` or `-Os`. The error names all of them.
-5. It starts [the orchestrator](#leading-an-optimization), which starts agents, and at the end an agent that writes the final report. The agents hear that rules come from the search if the log of `RUN` has one.
-6. It prints [the report](#the-report-of-an-optimization), also if the budget is used up. After Ctrl-C or an error, it prints only the reason, and `--continue` goes on. With the same options, `--continue` prints the report of an optimization that has ended again, and starts nobody.
-7. Before the report, it writes [the final rules](#the-final-rules-of-an-optimization).
+5. It [tries the rules without those of one operation at a time](#removing-rules-of-the-start), and removes those without which the programs get better.
+6. It starts [the orchestrator](#leading-an-optimization), which starts agents, and at the end an agent that writes the final report. The agents hear that rules come from the search if the log of `RUN` has one.
+7. It prints [the report](#the-report-of-an-optimization), also if the budget is used up. After Ctrl-C or an error, it prints only the reason, and `--continue` goes on. With the same options, `--continue` prints the report of an optimization that has ended again, and starts nobody.
+8. Before the report, it writes [the final rules](#the-final-rules-of-an-optimization).
 
 The log and all other files are in the folder `NAME`, inside the folder of `RUN`. Another optimization of `RUN` starts with the rules of `RUN` again, and sees nothing of the first one.
 
@@ -689,7 +690,31 @@ The hash of LLVM is from when `vb` was built, but LLVM is built from what is in 
 
 The client, its version and the usage of the account are checked first. Once agents have worked, `--continue` also refuses another version, model, effort level or cache time.
 
-**How to test.** `cargo test -p cli --bin vb optimization`, without LLVM. It has a complete practice with `claude.sh` and a stand-in for LLVM: one round with two agents, Ctrl-C after a change was accepted, `--continue`, the final report, and `--continue` once more. Then it gives the files to `vb generate` and `vb breakdown`, deletes them, and writes them again with `vb final-rules` from a log without the end. `cargo test -p cli --bin vb -- --ignored a_real_practice --nocapture` does the same on the server, with the real compiler and the visible half of the benchmark, and prints the report.
+**How to test.** `cargo test -p cli --bin vb optimization`, without LLVM. It has a complete practice with `claude.sh` and a stand-in for LLVM: Ctrl-C while the tool tries the rules of the start, `--continue`, one round with two agents, Ctrl-C after a change was accepted, `--continue`, the final report, and `--continue` once more. Then it gives the files to `vb generate` and `vb breakdown`, deletes them, and writes them again with `vb final-rules` from a log without the end. `cargo test -p cli --bin vb -- --ignored a_real_practice --nocapture` does the same on the server, with the real compiler and the visible half of the benchmark, and prints the report.
+
+##### Removing rules of the start
+
+**State: built, and tested only with a stand-in for the compiler.** Agents do not hear of it yet, and the report only counts it in its totals. Nobody knows how long it takes with a real compiler.
+
+**What it does.** LLVM can replace some operations by others, and then the programs are sometimes better without our rules for them. So before the first agent begins, the tool measures the rules without those of one such operation at a time ([decided](decisions.md#runs-of-the-optimization-harness), Q644 and Q654 to Q656). It knows no names of rules or operations. `crates/harness/src/optimization/start_rules.rs` does this:
+
+1. It takes each operation of [the work list](work-list.md) that has rules and no required entry. `combine` rules belong to no operation.
+2. If a required entry would be open without these rules, it does not measure them, and the log names the entry. Another optional entry may get open, and the log names it too.
+3. It measures the visible half without them. They can go only if the mean of the cycles at `-O2` and that of the bytes at `-Os` both get better, and every program still works.
+4. It removes the operation with the largest gain: more cycles saved, then more bytes saved, then the order of the work list. Then it tries all others again, until nothing gets better.
+
+**A wrong result is no reason to stop.** The rules stay, and the log, the report and `vb breakdown` name the program.
+
+**If the tool itself fails,** this says nothing about the rules: a program was killed or reached a limit of time or memory outside of the simulator, or the solver had no answer in time. It tries once more, and then the command stops with an error that names the operation. `--continue` goes on there.
+
+**Options:**
+
+- `--keep-start-rules` leaves all this out. The first line of the log says so, and with `--continue`, the option must fit the start or be missing. With `--from`, the tool never does it, with or without the option.
+- `--removals-at-once` is how many measurements run at the same time, 1 or 2, and usually 2. The result is the same. **The tool does not look at the memory,** so whoever starts the command chooses 1 if there is not enough. `--continue` may have another number.
+
+**After Ctrl-C,** the measurements that run then still end. `--continue` measures nothing again that is in the log. A log from before this was built never starts it.
+
+**How to test.** `cargo test -p harness --test optimization start_rules`, and the practice of `vb run optimization` below.
 
 ##### The final rules of an optimization
 
@@ -830,6 +855,8 @@ The comparison uses the answers about the stack pointer: if the result of the ol
 | Event | When |
 |---|---|
 | `optimizes` | The first line. The run, its rules with their proofs, the versions, what every program needs with these rules, and what was not checked. After `--from`, also the stopped optimization, and which rules are from it. After `--search-again`, also the old and the new rule, the reason, and both versions of the prover. |
+| `tried_without` | The tool has tried the rules of the start [without those of one operation](#removing-rules-of-the-start): its entries and rules, which other entries get open, and the numbers, or why it did not measure. If it removes them, `changed` names this line. |
+| `start_rules_tried` | Nothing gets better any more without the rules of an operation, so agents can begin. |
 | `areas_set`, `began`, `took_over`, `round_ended` | The caller or the orchestrator does this. `round_ended` says which of the two. |
 | `process_stopped` | The process of an agent has stopped. The answers to its calls before this line count as not arrived. |
 | `note_written` | An agent wrote a note. The line of the call has the text. |
@@ -846,7 +873,7 @@ The comparison uses the answers about the stack pointer: if the result of the ol
 | `report_began`, `report_written` | An agent begins to write the final report, or has handed it in. |
 | `heard` | An agent has got its news up to this line, or up to this question of the line. |
 
-All but the first are inside of `optimization`. An accepted submission has the line `changed` of the selection harness.
+All but the first are inside of `optimization`. An accepted submission has the line `changed` of the selection harness, and so does a removal by the tool.
 
 **After a restart,** everything follows from the log, except proofs. A submission that was being checked or proved is checked again, and one that was proved is proved again. Until then, the agent sees that it is being proved, and the news that it is proved waits, together with all later news. If this version of the tool cannot read the rules or areas in the log, the optimization does not continue, says which line it is, and changes nothing. The old order stays. The orchestrator gets all open questions again, and an agent gets the news that it may not have seen.
 
