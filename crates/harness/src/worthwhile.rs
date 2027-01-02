@@ -644,7 +644,16 @@ mod tests {
         };
         for file in files.split_whitespace() {
             let isa = std::path::Path::new(file).file_stem().unwrap();
-            let model = model(isa.to_str().unwrap());
+            let target = match isa.to_str().unwrap() {
+                "rv32im" => (isa_riscv::machine(), isa_riscv::abi::ilp32()),
+                "arm7tdmi" => (isa_arm::machine(), isa_arm::abi::aapcs32()),
+                "or1k" => (isa_or1k::machine(), isa_or1k::abi::abi()),
+                "lanai" => (isa_lanai::machine(), isa_lanai::abi::abi()),
+                other => panic!("{other}"),
+            };
+            let (machine, abi) = Box::leak(Box::new(target));
+            let model: &'static TargetModel =
+                Box::leak(Box::new(TargetModel::derive(machine, abi).unwrap()));
             let path = format!("{}/../../{file}", env!("CARGO_MANIFEST_DIR"));
             let rules = RuleSet::parse(model, &std::fs::read_to_string(path).unwrap()).unwrap();
             let (selecting, _) = rules.split_combines();
