@@ -1131,3 +1131,16 @@ fn the_time_for_a_question_can_run_out() {
         assert!(error.contains("must be whole seconds"), "{error}");
     }
 }
+
+#[test]
+fn trial_warnings() {
+    for isa in [
+        "toymin", "toyflags", "toymixed", "toyshort", "rv32im", "arm7tdmi", "or1k", "lanai",
+    ] {
+        with_model(isa, |model, _| {
+            println!("ISA {isa}: {}", list(model, &text(isa)).warnings.len());
+            Ok(())
+        })
+        .unwrap();
+    }
+}

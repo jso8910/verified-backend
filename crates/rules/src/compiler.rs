@@ -1015,6 +1015,14 @@ impl<'a> Compiler<'a> {
             selector.search.most_steps = *left;
             let outcome = selector.run(tree, prepared.rule.into, path);
             *left = left.saturating_sub(selector.search.steps);
+            if std::env::var_os("VB_TRIAL_RULES").is_some() {
+                println!(
+                    "WARNSTEPS {} {} {}",
+                    MAX_STEPS_FOR_WARNING - *left,
+                    selector.search.gave_up.is_some(),
+                    prepared.rule.name
+                );
+            }
             let outcome = match outcome {
                 // Nobody knows, so there is nothing to warn about.
                 Err(_) if selector.search.gave_up.is_some() => return Ok(None),
