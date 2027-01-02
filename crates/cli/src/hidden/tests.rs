@@ -204,6 +204,8 @@ impl Place {
             .args(limit)
             .arg(env::current_exe().unwrap())
             .args(["--exact", &test, "--ignored", "--nocapture"])
+            // Otherwise, it writes a line of its own into the output after 60 seconds.
+            .arg("--test-threads=1")
             .env(FOLDER, &self.folder)
             .env(SETS, sets)
             .env("VB_EMBENCH", self.folder.join("embench"))
