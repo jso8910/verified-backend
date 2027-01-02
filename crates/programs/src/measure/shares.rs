@@ -11,6 +11,16 @@ pub struct Share {
     pub groups: usize,
 }
 
+/// In how many places of the compiled programs a rule was used, which says nothing about how
+/// often they ran. Programs without a group do not count here either.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Uses {
+    /// In all programs together. A library function counts in each program that has it.
+    pub places: u64,
+    /// In how many groups at least one of the places is.
+    pub groups: usize,
+}
+
 /// The shares of all cycles at `-O2`. Each is the mean over the groups, and for each group the
 /// mean over its programs (Q430). So every group counts the same, however long its programs run
 /// and however many it has. A program without a group does not count.
@@ -29,6 +39,8 @@ pub struct Shares {
     /// Of the instructions with any [`super::Purpose`]: what the program did not ask for, such
     /// as copies and spills (Q586).
     pub with_purpose: Share,
+    /// For each rule with at least one place.
+    pub uses: BTreeMap<String, Uses>,
     /// How many groups there are.
     pub groups: usize,
 }
@@ -82,22 +94,42 @@ impl Shares {
             });
             shares.collect()
         };
+        let mut uses: BTreeMap<String, Uses> = BTreeMap::new();
+        for group in &groups {
+            let mut places: BTreeMap<&String, u64> = BTreeMap::new();
+            for (name, count) in group.iter().flat_map(|parts| &parts.uses) {
+                *places.entry(name).or_default() += count;
+            }
+            for (name, places) in places {
+                let uses = uses.entry(name.clone()).or_default();
+                uses.places += places;
+                uses.groups += 1;
+            }
+        }
         Ok(Self {
             rules: named(|parts| &parts.rules),
             no_rule: share(&groups, |parts| parts.no_rule),
             rewrites: named(|parts| &parts.rewrites),
             with_purpose: share(&groups, |parts| parts.with_purpose),
+            uses,
             groups: groups.len(),
         })
     }
+
+    /// Every rule that has a number here. Some come several times.
+    pub fn names(&self) -> impl Iterator<Item = &String> {
+        let marked = self.rules.keys().chain(self.rewrites.keys());
+        marked.chain(self.uses.keys())
+    }
 }
 
-/// The parts of the cycles of one program.
+/// The parts of the cycles of one program, and its uses of rules.
 struct Parts {
     rules: BTreeMap<String, f64>,
     no_rule: f64,
     rewrites: BTreeMap<String, f64>,
     with_purpose: f64,
+    uses: BTreeMap<String, u64>,
 }
 
 impl Parts {
@@ -119,6 +151,7 @@ impl Parts {
             no_rule: part(time.unmarked),
             rewrites: named(time.rewrites()),
             with_purpose: part(time.with_purpose()),
+            uses: time.uses.clone(),
         })
     }
 }

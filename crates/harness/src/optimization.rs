@@ -2690,7 +2690,9 @@ impl<'m> Optimization<'m> {
                 let known = known.cloned();
                 is_combine(view.rule).then(|| known.unwrap_or_else(|| NOT_YET.into()))
             });
-            let share = shares.as_ref().ok().map(|known| known.of(&view));
+            let known = shares.as_ref().ok();
+            let share = known.map(|known| known.of(&view));
+            let uses = known.map(|known| known.uses_of(&view));
             let mut rule = current(view);
             if !is_author {
                 rule.text = plain;
@@ -2698,6 +2700,7 @@ impl<'m> Optimization<'m> {
             Some(ListedRule {
                 cost,
                 share,
+                uses,
                 rule,
                 is_in,
             })

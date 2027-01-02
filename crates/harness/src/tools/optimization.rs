@@ -727,6 +727,9 @@ pub struct ListedRule {
     /// known.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub share: Option<String>,
+    /// In how many places the compiler uses it. Only together with the share.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uses: Option<String>,
     /// Not for the orchestrator.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub is_in: Option<PatternIsIn>,

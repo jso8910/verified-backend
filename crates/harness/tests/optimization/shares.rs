@@ -16,7 +16,7 @@ use super::{
 const NAMES: [&str; 6] = ["first", "second", "third", "fourth", "program.c", "group/"];
 
 const UNKNOWN: &str = "It is not known yet which share";
-const FAILED: &str = "There are no shares now";
+const FAILED: &str = "There are no shares and no numbers of uses now";
 
 fn test(name: &str) -> Test {
     let mut test = Test::new(&format!("shares-{name}"));
@@ -53,15 +53,26 @@ fn are_known(run: &Optimization) -> bool {
     !lines_of(&answer).is_empty()
 }
 
+/// What `list_rules` says about this rule.
+fn listed(run: &Optimization, rule: &str) -> Option<Value> {
+    let answer = ask(run, "a", "list_rules", json!({ "others": true })).unwrap();
+    let mut rules = answer["rules"].as_array().unwrap().iter();
+    rules.find(|found| found["id"]["name"] == rule).cloned()
+}
+
+fn uses_of(run: &Optimization, rule: &str) -> String {
+    let listed = listed(run, rule).unwrap();
+    listed["uses"].as_str().unwrap().to_owned()
+}
+
 /// What both tools say about this rule, which must be the same.
 fn share_of(run: &Optimization, rule: &str) -> Option<String> {
     let start = format!("{rule}: ");
     let lines = lines_of(&shares(run));
     let line = lines.iter().find_map(|line| line.strip_prefix(&start));
-    let listed = ask(run, "a", "list_rules", json!({ "others": true })).unwrap();
-    let mut rules = listed["rules"].as_array().unwrap().iter();
-    let found = rules.find(|listed| listed["id"]["name"] == rule);
-    assert_eq!(found.and_then(|found| found["share"].as_str()), line);
+    let listed = listed(run, rule);
+    let share = listed.as_ref().and_then(|listed| listed["share"].as_str());
+    assert_eq!(share, line);
     line.map(str::to_owned)
 }
 
@@ -72,7 +83,9 @@ fn has_no_numbers(run: &Optimization, why: &str) {
     assert!(measured.starts_with(why), "{answer}");
     assert_eq!(answer, json!({ "measured": measured, "left_out": 0 }));
     let listed = ask(run, "a", "list_rules", json!({ "others": true })).unwrap();
-    assert!(!listed.to_string().contains("\"share\""), "{listed}");
+    for field in ["\"share\"", "\"uses\""] {
+        assert!(!listed.to_string().contains(field), "{listed}");
+    }
     assert!(listed["note"].as_str().unwrap().contains(why), "{listed}");
 }
 
@@ -159,11 +172,50 @@ fn every_cycle_belongs_to_a_rule_or_to_none() {
     assert_eq!(shares(&run), answer);
 }
 
+/// The program without a group does not count, and a rule can have a share without a place.
+#[test]
+fn a_rule_has_the_places_where_it_is_used() {
+    let test = test("uses");
+    let marks: [&[(usize, &str)]; 3] = [
+        &[(0, "$uses:add:2"), (5, "$uses:add:1"), (1, "xor")],
+        &[(0, "$uses:add:4"), (0, "$uses:sub:1")],
+        &[(0, "$uses:add:100"), (0, "$uses:shl:1")],
+    ];
+    for (index, marks) in marks.into_iter().enumerate() {
+        let file = format!("with/add-{index}-O2");
+        test.stand_in.write(&file, program(RUNS, OTHERS, 0));
+        let file = format!("marked/{file}");
+        test.stand_in.write(&file, marked(RUNS, OTHERS, 0, marks));
+    }
+    let run = start(&test);
+    has_no_numbers(&run, UNKNOWN);
+    work_until_nothing_is_left(&run);
+    assert_eq!(uses_of(&run, "add"), "7 places in 2 of 2 groups");
+    assert_eq!(uses_of(&run, "sub"), "1 place in 1 of 2 groups");
+    for rule in ["shl", "xor"] {
+        assert_eq!(uses_of(&run, rule), "0 places in 0 of 2 groups");
+    }
+    assert_eq!(
+        share_of(&run, "xor").unwrap(),
+        "5.0% of the cycles, in 1 of 2 groups"
+    );
+    let listed = ask(&run, "a", "list_rules", json!({ "others": true })).unwrap();
+    let note = listed["note"].as_str().unwrap();
+    assert!(note.contains("`uses` counts the places"), "{note}");
+    assert_eq!(test.failures(), [""; 0]);
+}
+
 /// A rule with the name of an old one, and one that is gone.
 #[test]
 fn an_old_share_is_never_that_of_a_new_rule() {
     let test = test("old");
-    let first = marked(RUNS, OTHERS, 0, &[(0, "shl_constant"), (1, "add")]);
+    let marks = [
+        (0, "shl_constant"),
+        (1, "add"),
+        (0, "$uses:add:3"),
+        (0, "$uses:shl_constant:5"),
+    ];
+    let first = marked(RUNS, OTHERS, 0, &marks);
     test.stand_in.write("marked/program", first);
     let marks = [(0, "shl_constant"), (1, "add_sub")];
     let second = marked(RUNS - 5, OTHERS + 5, 0, &marks);
@@ -191,8 +243,10 @@ fn an_old_share_is_never_that_of_a_new_rule() {
     let new = "not known yet, because the rule is newer than the measurement";
     for rule in ["shl_constant", "add_sub"] {
         assert_eq!(share_of(&run, rule).unwrap(), new);
+        assert_eq!(uses_of(&run, rule), new);
     }
     assert_eq!(share_of(&run, "add").unwrap(), tenth);
+    assert_eq!(uses_of(&run, "add"), "6 places in 2 of 2 groups");
     let answer = shares(&run);
     let age = "Measured before the last accepted change";
     assert_eq!(answer["measured"], age);
@@ -388,7 +442,8 @@ fn other_accepted_rules_end_the_measurement() {
 #[test]
 fn a_failure_because_of_the_rules_hides_older_shares() {
     let test = test("failed-rules");
-    let wrong = marked(RUNS - 5, OTHERS + 5, 0, &[(0, "nobody")]);
+    // It wrote no instruction.
+    let wrong = marked(RUNS - 5, OTHERS + 5, 0, &[(0, "$uses:nobody:1")]);
     test.stand_in.write("marked/with/add_sub", wrong);
     let run = start(&test);
     submit(&run, "a", ADD_SUB, json!([])).unwrap();
@@ -873,17 +928,20 @@ fn the_final_report_hears_of_no_missing_tool() {
     let test = test("reporter");
     let run = start(&test);
     work_until_nothing_is_left(&run);
-    let note = |run: &Optimization, agent: &str| {
-        let listed = ask(run, agent, "list_rules", json!({ "others": true }));
+    let note = |run: &Optimization, agent: &str, arguments: Value| {
+        let listed = ask(run, agent, "list_rules", arguments);
         let note = listed.unwrap()["note"].clone();
         note.as_str().unwrap().to_owned()
     };
-    assert!(note(&run, "a").contains("time_shares"));
+    let heard = note(&run, "a", json!({ "others": true }));
+    assert!(heard.contains("time_shares"));
     call(&run, "o", "end_run", json!({ "note": "n" })).unwrap();
     run.begin_report("r").unwrap();
-    let age = "Measured with the rules that are accepted now";
-    let listed = ask(&run, "r", "list_rules", json!({})).unwrap();
-    assert_eq!(listed["note"], age);
+    let tool = ". `time_shares` shows all rules, starting with the largest share";
+    assert_eq!(note(&run, "r", json!({})), heard.replace(tool, ""));
+    assert!(!note(&run, "r", json!({})).contains("time_shares"));
+    assert!(heard.starts_with("Measured with the rules that are accepted now. "));
+    assert!(heard.contains(". `uses` counts the places"), "{heard}");
 }
 
 /// The name in the note leads to the next part. The parts together are the whole list.
@@ -994,7 +1052,9 @@ fn nobody_hears_of_it_if_it_is_switched_off() {
         assert_eq!(unknown, other.replace("nonsense", "time_shares"));
         assert!(!other.contains("time_shares"), "{other}");
         let listed = ask(&run, agent, "list_rules", json!({})).unwrap();
-        assert!(!listed.to_string().contains("share"), "{listed}");
+        for word in ["share", "\"uses\"", "`uses`"] {
+            assert!(!listed.to_string().contains(word), "{listed}");
+        }
     }
     assert!(!has_measured(&test));
 }

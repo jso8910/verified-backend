@@ -107,6 +107,7 @@ pub fn time(marks: &[(&str, u64)], unmarked: u64) -> Time {
         cycles: marked.values().sum::<u64>() + unmarked,
         marked,
         unmarked,
+        uses: BTreeMap::new(),
     }
 }
 
@@ -240,6 +241,60 @@ fn wrong_marks_are_errors() {
 }
 
 /// The last four bytes of `movi32` can look like another instruction.
+/// The functions of a file are linked together, and each has its own numbers. These count
+/// places, so it does not matter that the code at two of them never runs.
+#[test]
+fn uses_are_added_up_over_the_functions() {
+    let file = with_symbols(
+        marked(squares(), &[(8, "mul")]),
+        &[
+            (CODE, TEXT, "$uses:add:2"),
+            (CODE, TEXT, "$uses:mul.2.copy:1"),
+            (CODE + 24, TEXT, "$uses:add:3"),
+            // The same function again, from another file.
+            (CODE + 28, TEXT, "$uses:add:3"),
+        ],
+    );
+    let found = time_of(&file, recording()).unwrap();
+    let uses = [("add", 8), ("mul.2.copy", 1)];
+    let uses = uses.map(|(name, count)| (name.to_owned(), count));
+    assert_eq!(found.uses, BTreeMap::from(uses));
+    // They are no marks.
+    let without = time(&[("mul", 9)], 14);
+    assert_eq!(
+        found,
+        Time {
+            uses: found.uses.clone(),
+            ..without
+        }
+    );
+}
+
+#[test]
+fn wrong_numbers_of_uses_are_errors() {
+    for text in [
+        "",
+        "add",
+        "add:",
+        ":1",
+        "add:0",
+        "add:-1",
+        "add:+1",
+        "add:01",
+        "add:1:2",
+        "add:x",
+        "add:4294967296",
+    ] {
+        let name = format!("$uses:{text}");
+        let file = with_symbols(squares(), &[(CODE, TEXT, &name)]);
+        let error = format!("the number of uses {text:?} is wrong");
+        assert_eq!(time_of(&file, recording()), Err(error));
+    }
+    let file = with_symbols(squares(), &[(CODE, 0, "$uses:add:1")]);
+    let error = "the mark add:1 at 0x10000 is not in code";
+    assert_eq!(time_of(&file, recording()), Err(error.into()));
+}
+
 #[test]
 fn a_mark_inside_a_long_instruction_is_an_error() {
     let (toy, abi) = (Toy::new(toymixed::machine()), toymixed::abi());

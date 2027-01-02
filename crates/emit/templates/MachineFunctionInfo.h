@@ -5,6 +5,8 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/CodeGen/MachineFunction.h"
 #include "llvm/CodeGen/Register.h"
+#include <map>
+#include <string>
 
 namespace llvm {
 
@@ -22,6 +24,10 @@ struct @ID@MachineFunctionInfo : MachineFunctionInfo {
   SmallPtrSet<const MachineBasicBlock *, 8> RestoreBlocks;
   /// Whether an error about long jumps was reported, so that nobody sees the code.
   bool GaveUpLongJumps = false;
+
+  /// In how many places each rule was used, by its name. Only Marks.cpp reads and changes
+  /// this, and it is empty without the option there.
+  std::map<std::string, unsigned> Uses;
 
   @ID@MachineFunctionInfo(const Function &F, const TargetSubtargetInfo *STI) {}
 

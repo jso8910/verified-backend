@@ -103,9 +103,8 @@ fn times_of_the_shares() {
                 let of_rules: u64 = time.rules().values().sum();
                 assert_eq!(of_rules + time.unmarked, time.cycles);
             }
-            let names = shares.rules.keys().chain(shares.rewrites.keys());
             let is_rule = |name: &String| set.rules.iter().any(|rule| rule.name == *name);
-            let others: Vec<_> = names.filter(|name| !is_rule(name)).collect();
+            let others: Vec<_> = shares.names().filter(|name| !is_rule(name)).collect();
             assert!(others.is_empty(), "no accepted rules: {others:?}");
             let of_rules: f64 = shares.rules.values().map(|share| share.of_cycles).sum();
             let (no_rule, purpose) = (shares.no_rule.of_cycles, shares.with_purpose.of_cycles);
