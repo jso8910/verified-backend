@@ -58,7 +58,7 @@ pub(super) struct Known {
 
 /// Why a measurement gave no shares.
 enum End {
-    /// A submission waits, or the run stops. This is no failure.
+    /// A submission waits, the accepted rules have changed, or the run stops. This is no failure.
     Stopped,
     /// LLVM is being built.
     Later,
@@ -213,8 +213,8 @@ fn percent(share: f64) -> String {
 
 impl<'m> Optimization<'m> {
     /// Measures the shares of the accepted rules, if they are wanted and nobody has done it for
-    /// these rules. Stops as soon as a submission waits. Says whether it has done anything. An
-    /// error only if the run cannot go on.
+    /// these rules. Stops as soon as a submission waits or other rules are accepted. Says whether
+    /// it has done anything. An error only if the run cannot go on.
     pub(super) fn measure_shares(
         &self,
         is_stopped: &(impl Fn() -> bool + Sync),
@@ -275,7 +275,9 @@ impl<'m> Optimization<'m> {
         // While the side exists, no build of LLVM can start, so nobody may wait for it.
         let waits = || {
             self.state().map_or(true, |state| {
-                state.why_ended().is_some() || state.own.is_any_waiting(state.rules.version())
+                let now = state.rules.version();
+                // The shares of older rules would be measured again at once.
+                now != version || state.why_ended().is_some() || state.own.is_any_waiting(now)
             })
         };
         let must_stop = || is_stopped() || waits();

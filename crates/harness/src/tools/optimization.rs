@@ -248,6 +248,9 @@ pub struct RunOverview {
     pub submissions_left_out: usize,
     pub reports: Vec<ReportOf>,
     pub reports_left_out: usize,
+    /// Not in an overview of one agent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub removed_before_the_agents: Option<RemovedAtStart>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -664,12 +667,42 @@ pub enum PatternIsIn {
     NoArea,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ListedRules {
     pub rules: Vec<ListedRule>,
     /// How many come after these, and are not shown because the answer would be too long.
     pub left_out: usize,
     pub note: String,
+    /// Only those that fit what was asked for, and not again in a later part of the list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub removed_before_the_agents: Option<RemovedAtStart>,
+}
+
+/// The rules of the start that the tool removed by itself (Q644). It names no program.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct RemovedAtStart {
+    /// In the order in which they were removed.
+    pub operations: Vec<RemovedRules>,
+    /// How many are not shown because the answer would be too long.
+    #[serde(skip_serializing_if = "is_0")]
+    pub left_out: usize,
+    pub note: &'static str,
+}
+
+fn is_0(count: &usize) -> bool {
+    *count == 0
+}
+
+/// All rules for one operation. The means are about the programs without them, divided by those
+/// with them, at the moment when they were removed.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct RemovedRules {
+    pub operation: String,
+    pub rules: Vec<String>,
+    #[serde(rename = "cycles_at_O2")]
+    pub cycles_at_o2: Option<f64>,
+    #[serde(rename = "bytes_at_Os")]
+    pub bytes_at_os: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

@@ -1,4 +1,5 @@
-//! A complete practice of `vb run optimization` with the scripted client, so without an LLM: one
+//! A complete practice of `vb run optimization` with the scripted client, so without an LLM:
+//! Ctrl-C while the tool tries the rules of the start, `--continue`, one
 //! round with two agents, Ctrl-C after a change was accepted, `--continue`, the final report,
 //! and `--continue` once more. The runner is in another process, because of Ctrl-C. Another
 //! practice has checks that never end.
@@ -28,6 +29,11 @@ const PLACE: &str = "run/practice";
 const FOLDER: &str = "VB_TEST_PRACTICE";
 const MORE: &str = "VB_TEST_MORE";
 const IS_REAL: &str = "VB_TEST_IS_REAL";
+
+/// The rule of the start that the tool removes.
+const BAD: &str = "lts";
+/// If the folder of all runs has this file, the stand-in of the next process gets it.
+const HOLD: &str = "hold-without-eq";
 
 /// Programs compare with constants, and the hand-written rules put each one into a register.
 const RULES: &str = "\
@@ -88,6 +94,11 @@ fn work<'m>(
         let (stand_in, measuring) = measured::measuring(model, &own);
         let faster = measured::program(measured::RUNS - 1, measured::OTHERS, 0);
         stand_in.write("with/ltu_constant", faster);
+        let slower = measured::program(measured::RUNS + 1, measured::OTHERS, 0);
+        stand_in.write(&format!("with/{BAD}"), slower);
+        if fs::remove_file(logs.join(HOLD)).is_ok() {
+            stand_in.write(HOLD, "");
+        }
         let builtins = stand_in.compiler.source.join(BUILTINS);
         fs::create_dir_all(&builtins).unwrap();
         fs::write(builtins.join("a.c"), "1").unwrap();
@@ -205,8 +216,9 @@ fn checks_that_never_end_do_not_stop_an_optimization() {
     let write = format!("{waits}call write_notes '{note}'\n");
     practice.step(&agent, 0, &[&write, &submit(SLOW)]);
 
-    // No limit that matters here, and a log from before there was one.
-    let mut runner = practice.start("--check-seconds 5000");
+    // No limit that matters here, and a log from before there was one. Only the start says that
+    // the tool removes no rules.
+    let mut runner = practice.start("--check-seconds 5000 --keep-start-rules");
     let is_submission = |event: &Event| {
         matches!(
             event,
@@ -330,7 +342,34 @@ hang
         ],
     );
 
-    let mut runner = practice.start("");
+    let is_agent = |event: &Event| matches!(event, Event::Runner(RunnerEvent::Agent { .. }));
+    let is_change = |event: &Event| matches!(event, Event::Changed(_));
+    let is_tried = |event: &Event| {
+        matches!(
+            event,
+            Event::Optimization(OptimizationEvent::TriedWithout(_))
+        )
+    };
+    let mut more = "";
+    if !is_real {
+        fs::write(practice.logs.join(HOLD), "").unwrap();
+        let mut runner = practice.start(more);
+        let own = practice.logs.join(format!("process-{}", runner.id()));
+        let stand_in = own.join("stand-in");
+        while !stand_in.join("measuring").exists() {
+            assert_eq!(runner.try_wait().unwrap(), None, "it has ended too early");
+            thread::sleep(Duration::from_millis(50));
+        }
+        interrupt(&runner);
+        fs::remove_file(stand_in.join(HOLD)).unwrap();
+        // The measurements that run now still end.
+        assert!(status(&mut runner).success());
+        let error = practice.text("error", "report");
+        assert_eq!(error, "stopped by Ctrl-C. Use --continue to resume the run");
+        assert_eq!(practice.count(is_agent), 0);
+        more = "--continue";
+    }
+    let mut runner = practice.start(more);
     // Building the real compiler and measuring all programs take long.
     while !practice.steps().join("accepted").exists() {
         assert_eq!(runner.try_wait().unwrap(), None, "it has ended too early");
@@ -340,8 +379,12 @@ hang
     assert!(status_of_stopped(&mut runner).success());
     let error = practice.text("error", "report");
     assert_eq!(error, "stopped by Ctrl-C. Use --continue to resume the run");
-    let is_agent = |event: &Event| matches!(event, Event::Runner(RunnerEvent::Agent { .. }));
     assert_eq!(practice.count(is_agent), 3);
+    let changes = practice.count(is_change);
+    if !is_real {
+        // All three, and the other two again after the first change. Ctrl-C loses none of them.
+        assert_eq!((practice.count(is_tried), changes), (5, 2));
+    }
 
     practice.step(&orchestrator, 1, &[WAIT_FOR_ALL, &end_run()]);
     practice.step(&improves, 1, &[&ends]);
@@ -380,7 +423,6 @@ hang
     ] {
         assert!(report.contains(expected), "{expected} is missing");
     }
-    let is_change = |event: &Event| matches!(event, Event::Changed(_));
     let is_report = |event: &Event| {
         matches!(
             event,
@@ -389,7 +431,7 @@ hang
     };
     assert_eq!(
         (practice.count(is_agent), practice.count(is_change)),
-        (4, 1)
+        (4, changes)
     );
 
     // Nobody starts again after the end.

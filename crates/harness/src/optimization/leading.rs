@@ -527,9 +527,12 @@ impl<'m> Optimization<'m> {
         let questions = own.shown_questions(self.model);
         let (all_submissions, all_reports) = (submissions.len(), reports.len());
         let all_questions = questions.len();
-        // All three together have one limit. The questions come after the submissions, because
+        // All lists together have one limit. The questions come after the submissions, because
         // they are news too.
         let mut used = 0;
+        let removed = agent
+            .is_none()
+            .then(|| own.start_rules.removed(|_| true, most, &mut used));
         let submissions = submissions.into_iter().rev();
         let mut submissions = fitting_beside(submissions, most, &mut used);
         submissions.reverse();
@@ -559,6 +562,7 @@ impl<'m> Optimization<'m> {
             submissions,
             reports_left_out: all_reports - reports.len(),
             reports,
+            removed_before_the_agents: removed.flatten(),
         })))
     }
 }

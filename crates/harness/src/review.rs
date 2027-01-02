@@ -247,7 +247,7 @@ pub fn differences(before: &WorkList, after: &WorkList) -> Vec<EntryChange> {
 }
 
 /// The entries of an ISA are always the same ones, in the same order.
-fn pairs<'a>(
+pub fn pairs<'a>(
     before: &'a WorkList,
     after: &'a WorkList,
 ) -> impl Iterator<Item = (&'a Entry, &'a Entry)> {

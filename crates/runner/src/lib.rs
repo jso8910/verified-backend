@@ -47,7 +47,7 @@ pub mod messages;
 pub mod process;
 pub mod tokens;
 
-pub use optimize::{Ended, Optimizing, how_ended, optimize, optimize_until_end};
+pub use optimize::{Ended, Optimizing, how_ended, optimize, optimize_until_end, try_start_rules};
 
 pub use process::Effort;
 use process::{CacheTime, Files};

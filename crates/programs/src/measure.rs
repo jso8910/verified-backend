@@ -35,7 +35,7 @@ pub use list::{
 pub use mark::{Mark, Purpose};
 pub use named::{Named, named};
 pub use shares::{NoShares, Share, Shares};
-pub use time::{Time, Timed, loads_the_same, marks};
+pub use time::{Finished, Time, Timed, loads_the_same, marks};
 
 /// What most of the time of a group of programs goes to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
