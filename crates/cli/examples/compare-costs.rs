@@ -41,6 +41,10 @@ const THREADS: usize = 6;
 /// So many steps are allowed to compare the searches at a limit.
 const FEW_STEPS: [usize; 3] = [5, 20, 80];
 
+/// So many steps are enough for every expression of the tests. If the search did not remember
+/// answers inside circles, those of `circles.rs` would need more.
+const ENOUGH_STEPS: usize = 20_000;
+
 /// The only rules whose result may be the stack pointer, see [`SPECIAL`].
 const FOR_SP: [&str; 2] = ["copy_select", "copy_sp"];
 
@@ -406,6 +410,7 @@ fn main() -> Result<()> {
             })?;
             let functions: usize = sets.iter().map(|(_, functions)| functions.len()).sum();
             let steps = all.iter().map(|compared| compared.steps).max();
+            let steps = steps.context("no cases")?;
             let wrong: Vec<_> = all.iter().flat_map(|compared| &compared.wrong).collect();
             for (index, most) in FEW_STEPS.iter().enumerate() {
                 let sum = |which: usize| -> usize {
@@ -425,10 +430,14 @@ fn main() -> Result<()> {
             println!(
                 "{functions} expressions with {} sets of rules, in at most {} steps: {} differ",
                 sets.len(),
-                steps.context("no cases")?,
+                steps,
                 wrong.len()
             );
             ensure!(wrong.is_empty(), "the searches differ");
+            ensure!(
+                steps <= ENOUGH_STEPS,
+                "a search needs more than {ENOUGH_STEPS} steps"
+            );
         }
         _ => bail!("expected `target` or `run`, and files"),
     }

@@ -3,6 +3,7 @@
 //! The rules here are never proved, and most are wrong: only their patterns and the costs of
 //! their instructions count. Each rule has an instruction of its own, so that a test can
 //! choose what it costs.
+mod circles;
 #[path = "../common/mod.rs"]
 mod common;
 mod every_way;

@@ -6,6 +6,7 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StableHashing.h"
 #include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/ADT/SmallSet.h"
 #include "llvm/ADT/Twine.h"
 #include "llvm/CodeGen/GlobalISel/Utils.h"
 #include "llvm/CodeGen/MachineFunction.h"
@@ -874,10 +875,12 @@ enum PartTy : unsigned {
   LabelPart,
   /// How many rewrites there are around it, if the limit for them matters.
   RewritesPart,
+  /// An operation that is open around it, if one of them matters, see Search::descriptionHere.
+  OpenPart,
 };
 
 int64_t partOf(PartTy Kind, int64_t Value = 0) {
-  static_assert(RewritesPart < 16);
+  static_assert(OpenPart < 16);
   return Value * 16 + Kind;
 }
 
@@ -892,15 +895,10 @@ int64_t partOf(Register Reg, SmallVectorImpl<Register> &Registers) {
 
 /// Ways that did not count only because of what is around an operation.
 struct LeftOut {
-  /// The outermost open operation that one of them came back to.
-  size_t BackTo = SIZE_MAX;
   /// Whether one needed more rewrites inside each other than the limit.
   bool IsLimited = false;
 
-  void add(const LeftOut &Other) {
-    BackTo = std::min(BackTo, Other.BackTo);
-    IsLimited |= Other.IsLimited;
-  }
+  void add(const LeftOut &Other) { IsLimited |= Other.IsLimited; }
 };
 
 /// What the search depended on since it started for the innermost operation.
@@ -908,6 +906,8 @@ struct Looked {
   LeftOut Left;
   /// The most rewrites that were inside each other.
   unsigned Rewrites = 0;
+  /// The places in Search::Open of the operations that a way came back to.
+  SmallSet<size_t, 8> BackTo;
 };
 
 auto orderOf(const Cost &Sum) {
@@ -1042,12 +1042,16 @@ class RuleSelector::Search {
     Description Parts;
   };
 
-  /// An answer that does not depend on what is around the operation.
+  /// An answer, which depends on nothing else than its description.
   struct Known {
     const Way *Best;
     LeftOut Left;
+    /// Whether any way was left out because of the limit for rewrites.
+    bool IsLimited;
     /// How many more rewrites were inside each other while looking for it.
     unsigned Rewrites;
+    /// The numbers of the open operations that a way came back to, see numberOf.
+    SmallVector<unsigned, 0> BackTo;
     /// Which registers are still free.
     SmallVector<Register, 0> Free;
   };
@@ -1058,6 +1062,8 @@ class RuleSelector::Search {
     /// Whether its last resorts count too. Otherwise it is a last resort itself, and only
     /// rules for it count, see apply.
     bool IsWhole;
+    /// See numberOf.
+    std::optional<unsigned> Number = std::nullopt;
   };
 
   /// The outermost one first.
@@ -1065,6 +1071,10 @@ class RuleSelector::Search {
   Looked Look;
   using Answers = std::unordered_map<Description, Known, HashOfDescription>;
   Answers Remembered;
+  /// The number of each operation that was open, see numberOf.
+  std::unordered_map<Description, unsigned, HashOfDescription> Numbers;
+  /// Whether an answer is remembered only for the same open operations.
+  bool HasCircles = false;
   /// How many rewrites are being followed inside each other, and at most.
   unsigned Rewrites = 0;
   unsigned MostRewrites = MaxRewrites;
@@ -1116,7 +1126,10 @@ private:
   const Way *make(Way W);
   Found cheapest(Node N, Register Result);
   std::optional<Found> recall(Question &Q);
-  std::optional<LeftOut> leadsBack(const Question &Q, bool IsWhole) const;
+  std::optional<Found> recall(const Description &Parts);
+  Description descriptionHere(const Question &Q);
+  unsigned numberOf(OpenOperation &Operation);
+  bool leadsBack(const Question &Q, bool IsWhole);
   Found compare(const Question &Q);
   Found orElse(Found First, ArrayRef<Register> Before,
                function_ref<Found(LeftOut)> Next);
@@ -1281,50 +1294,107 @@ RuleSelector::Search::Found RuleSelector::Search::cheapest(Node N,
   if (!IsRandom)
     if (std::optional<Found> Answer = recall(Q))
       return *Answer;
-  Looked Outside = std::exchange(Look, Looked{{}, Rewrites});
+  Looked Outside = std::exchange(Look, Looked{{}, Rewrites, {}});
   SaveAndRestore Deeper(Depth, Depth + 1);
   IsTooDeep |= Depth > MaxDepth;
   Found Answer = compare(Q);
   Looked Inside = std::exchange(Look, Outside);
   Look.Left.add(Inside.Left);
   Look.Rewrites = std::max(Look.Rewrites, Inside.Rewrites);
-  // Otherwise, there can be a better way when the outer operation is not open.
-  if (!IsRandom && Inside.Left.BackTo >= Open.size()) {
-    if (Inside.Left.IsLimited)
-      Q.Parts.front() = partOf(RewritesPart, Rewrites);
-    // What came back only came back to the operation itself.
-    Remembered[std::move(Q.Parts)] = {
-        Answer.Best,
-        {SIZE_MAX, Answer.Left.IsLimited},
-        Inside.Rewrites - Rewrites,
-        SmallVector<Register, 0>(ArrayRef(Selector.Free))};
+  SmallVector<unsigned, 0> BackTo;
+  for (size_t Place : Inside.BackTo) {
+    // What came back to the operation itself does not matter outside of it.
+    if (Place >= Open.size())
+      continue;
+    Look.BackTo.insert(Place);
+    BackTo.push_back(numberOf(Open[Place]));
   }
+  if (IsRandom)
+    return Answer;
+  if (!BackTo.empty()) {
+    // At a limit, the answer also depends on how many steps are left.
+    if (isOver())
+      return Answer;
+    // There can be a better way where not all of these are open.
+    Q.Parts = descriptionHere(Q);
+    HasCircles = true;
+  } else if (Inside.Left.IsLimited) {
+    Q.Parts.front() = partOf(RewritesPart, Rewrites);
+  }
+  Remembered[std::move(Q.Parts)] = {
+      Answer.Best,
+      Answer.Left,
+      Inside.Left.IsLimited,
+      Inside.Rewrites - Rewrites,
+      std::move(BackTo),
+      SmallVector<Register, 0>(ArrayRef(Selector.Free))};
   return Answer;
 }
 
 /// The best way from before, if it is the best one here too.
 std::optional<RuleSelector::Search::Found>
 RuleSelector::Search::recall(Question &Q) {
-  for (bool IsLimited : {false, true}) {
-    int64_t Before = Q.Parts.front();
-    if (IsLimited)
-      Q.Parts.front() = partOf(RewritesPart, Rewrites);
-    auto Place = Remembered.find(Q.Parts);
-    Q.Parts.front() = Before;
-    if (Place == Remembered.end())
-      continue;
-    const Known &K = Place->second;
-    unsigned Most = Rewrites + K.Rewrites;
-    if (!IsLimited && Most > MostRewrites)
-      continue;
-    // If this way leads back to an open operation, it is only not cheaper than the rest of
-    // it alone.
-    Look.Left.IsLimited |= IsLimited;
-    Look.Rewrites = std::max(Look.Rewrites, Most);
-    Selector.Free.assign(K.Free.begin(), K.Free.end());
-    return Found{K.Best, K.Left};
+  if (std::optional<Found> Answer = recall(Q.Parts))
+    return Answer;
+  int64_t Before = std::exchange(Q.Parts.front(), partOf(RewritesPart, Rewrites));
+  std::optional<Found> Answer = recall(Q.Parts);
+  Q.Parts.front() = Before;
+  if (Answer || !HasCircles)
+    return Answer;
+  return recall(descriptionHere(Q));
+}
+
+/// The same for one of the descriptions under which an answer can be remembered.
+std::optional<RuleSelector::Search::Found>
+RuleSelector::Search::recall(const Description &Parts) {
+  auto Place = Remembered.find(Parts);
+  if (Place == Remembered.end())
+    return std::nullopt;
+  const Known &K = Place->second;
+  unsigned Most = Rewrites + K.Rewrites;
+  // All others are for exactly so many rewrites around the operation.
+  if (Parts.front() == partOf(RewritesPart, -1) && Most > MostRewrites)
+    return std::nullopt;
+  // If this way leads back to another open operation, it is only not cheaper than the rest of
+  // it alone.
+  Look.Left.IsLimited |= K.IsLimited;
+  Look.Rewrites = std::max(Look.Rewrites, Most);
+  if (!K.BackTo.empty())
+    for (auto [Place, Operation] : enumerate(Open))
+      if (is_contained(K.BackTo, numberOf(Operation)))
+        Look.BackTo.insert(Place);
+  Selector.Free.assign(K.Free.begin(), K.Free.end());
+  return Found{K.Best, K.Left};
+}
+
+/// The description for an answer that counts only where the same operations are open, each in
+/// the same way, and as many rewrites are inside each other.
+///
+/// The answer depends on nothing else. leadsBack asks only whether an operation is open, and not
+/// in which order they were opened. The rest of the description has what the selector may do and
+/// which registers are free. SavesRegisters and MostRewrites stay the same as long as answers
+/// are remembered, and random choices are never remembered. That leaves the limits of steps and
+/// depth, and an answer that was found after one of them is not remembered.
+Description RuleSelector::Search::descriptionHere(const Question &Q) {
+  SmallVector<unsigned, 16> Numbers;
+  for (OpenOperation &Operation : Open)
+    Numbers.push_back(numberOf(Operation));
+  sort(Numbers);
+  Description Parts = Q.Parts;
+  Parts.front() = partOf(RewritesPart, Rewrites);
+  for (unsigned Number : Numbers)
+    Parts.push_back(partOf(OpenPart, Number));
+  return Parts;
+}
+
+/// The number of an open operation. Each operation has two, because it can be open as a whole
+/// or not.
+unsigned RuleSelector::Search::numberOf(OpenOperation &Operation) {
+  if (!Operation.Number) {
+    auto Place = Numbers.try_emplace(*Operation.Parts, Numbers.size()).first;
+    Operation.Number = 2 * Place->second + Operation.IsWhole;
   }
-  return std::nullopt;
+  return *Operation.Number;
 }
 
 /// Whether an operation is open already, so that a way with it does not count. Costs are never
@@ -1335,21 +1405,21 @@ RuleSelector::Search::recall(Question &Q) {
 /// for a way with a last resort of the whole operation. So an operation can be open twice: once
 /// with rules alone, and inside of that once as a whole. Never more often, so the search ends:
 /// only rewrites make new operations, and their number inside each other has a limit.
-std::optional<LeftOut>
-RuleSelector::Search::leadsBack(const Question &Q, bool IsWhole) const {
+bool RuleSelector::Search::leadsBack(const Question &Q, bool IsWhole) {
   auto *Same = find_if(Open, [&](const OpenOperation &Other) {
     return (Other.IsWhole || !IsWhole) && *Other.Parts == Q.Parts;
   });
   if (Same == Open.end())
-    return std::nullopt;
-  return LeftOut{size_t(Same - Open.begin())};
+    return false;
+  Look.BackTo.insert(Same - Open.begin());
+  return true;
 }
 
 /// Looks for the best way to write an operation, with rules and with its last resorts.
 RuleSelector::Search::Found
 RuleSelector::Search::compare(const Question &Q) {
-  if (std::optional<LeftOut> Back = leadsBack(Q, /*IsWhole=*/true))
-    return leaveOut(*Back);
+  if (leadsBack(Q, /*IsWhole=*/true))
+    return {};
   Open.push_back({&Q.Parts, /*IsWhole=*/true});
   SmallVector<Register, 16> Before = Selector.Free;
   Found Answer = byRules(Q);
@@ -1543,9 +1613,7 @@ RuleSelector::Search::byRules(const Question &Q) {
 RuleSelector::Search::Found
 RuleSelector::Search::apply(const Question &Q, LeftOut Left) {
   Found Answer;
-  if (std::optional<LeftOut> Back = leadsBack(Q, /*IsWhole=*/false)) {
-    Answer = leaveOut(*Back);
-  } else {
+  if (!leadsBack(Q, /*IsWhole=*/false)) {
     Open.push_back({&Q.Parts, /*IsWhole=*/false});
     Answer = byRules(Q);
     Open.pop_back();
@@ -1740,7 +1808,7 @@ RuleSelector::Search::Found
 RuleSelector::Search::follow(const Rule &R, Match M, Register Result) {
   if (Rewrites >= MostRewrites) {
     HasTooManyRewrites = true;
-    return leaveOut({SIZE_MAX, true});
+    return leaveOut({/*IsLimited=*/true});
   }
   SaveAndRestore Depth(Rewrites, Rewrites + 1);
   Way W;
@@ -1771,6 +1839,7 @@ const RuleSelector::Way *RuleSelector::Search::bestBranch(Node Branch,
 /// Forgets everything, for another search for the same expression.
 void RuleSelector::Search::restart(unsigned NewMostRewrites) {
   Remembered.clear();
+  HasCircles = false;
   Look = {};
   Steps = 0;
   IsTooDeep = false;

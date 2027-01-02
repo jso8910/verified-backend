@@ -3,7 +3,11 @@
 //! The [`Selector`] tries every rule that applies, with the cheapest way for each value
 //! that the rule needs, and takes the cheapest of these ways. docs/decisions.md, "Choosing
 //! by the cost of whole expressions", has the order and what counts.
-use std::{cmp::Reverse, collections::HashMap, rc::Rc};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeSet, HashMap},
+    rc::Rc,
+};
 
 use isa_spec::isa_specification::ArchitecturalRegister;
 
@@ -56,6 +60,10 @@ pub(super) struct Search {
     looked: Looked,
     /// The best ways, see [`Selector::cheapest`].
     remembered: HashMap<Question, Remembered>,
+    /// See [`Self::number_of`].
+    numbers: HashMap<(Rc<Described>, bool), usize>,
+    /// Whether an answer is remembered only for the same open operations.
+    has_circles: bool,
     pub(super) steps: usize,
     /// How many operations the search is inside of.
     depth: usize,
@@ -73,6 +81,8 @@ struct Open {
     /// Whether its last resorts count too. Otherwise it is a last resort itself, and only rules
     /// for it count, see [`Selector::apply`].
     is_whole: bool,
+    /// See [`Search::number_of`].
+    number: Option<usize>,
 }
 
 /// The parts of the program that an expression has, by their address, and whether something
@@ -84,10 +94,8 @@ struct Open {
 pub(super) struct Program(HashMap<*const Tree, (bool, Register)>);
 
 /// Ways that did not count only because of what is around an operation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct LeftOut {
-    /// The outermost open operation that one of them came back to.
-    back_to: usize,
     /// Whether one needed more rewrites inside each other than the limit.
     is_limited: bool,
     /// Whether one needed a branch after register allocation.
@@ -99,6 +107,8 @@ struct LeftOut {
 #[derive(Default)]
 struct Looked {
     left_out: LeftOut,
+    /// The places in [`Search::open`] of the operations that a way came back to.
+    back_to: BTreeSet<usize>,
     /// The most rewrites that were inside each other.
     rewrites: usize,
 }
@@ -139,13 +149,16 @@ impl Searched {
     }
 }
 
-/// A question about an operation, whose answer does not depend on what is around it.
+/// A question about an operation, with everything around it that the answer depends on.
 #[derive(PartialEq, Eq, Hash)]
 struct Question {
     operation: Rc<Described>,
     conditions: Vec<Kept>,
     /// How many rewrites it is inside of, if the limit for them mattered.
     rewrites: Option<usize>,
+    /// The numbers of all open operations in rising order, if a way came back to one of them.
+    /// Otherwise empty. See [`Selector::question_here`].
+    open: Vec<usize>,
 }
 
 /// An operation and everything that decides which ways there are, without anything that
@@ -191,12 +204,16 @@ enum Part {
 /// The answer to one [`Question`].
 struct Remembered {
     cases: Vec<Known>,
+    /// Whether a way was left out because of the limit for rewrites.
+    is_limited: bool,
+    /// The numbers of the open operations that a way came back to, see [`Search::number_of`].
+    back_to: Vec<usize>,
     /// How many more rewrites were inside each other while looking for them.
     rewrites: usize,
 }
 
 struct Known {
-    /// None if the question has no unknown constant. Then it is the path of whoever asks.
+    /// None if the cases do not depend on unknown constants. Then it is the path of whoever asks.
     path: Option<Path>,
     /// Whether there is a way. Otherwise, only [`Searched::left_out`] counts.
     is_done: bool,
@@ -281,6 +298,17 @@ impl Search {
 
     pub(super) fn open_count(&self) -> usize {
         self.open.len()
+    }
+
+    /// The number of the operation that is open at this place. Each operation has two, because
+    /// it can be open as a whole or not.
+    fn number_of(&mut self, place: usize) -> usize {
+        let open = &mut self.open[place];
+        let next = self.numbers.len();
+        *open.number.get_or_insert_with(|| {
+            let key = (open.operation.clone(), open.is_whole);
+            *self.numbers.entry(key).or_insert(next)
+        })
     }
 
     /// The order of a way with this state.
@@ -461,19 +489,8 @@ impl Program {
     }
 }
 
-impl Default for LeftOut {
-    fn default() -> Self {
-        Self {
-            back_to: usize::MAX,
-            is_limited: false,
-            needs_late_branch: false,
-        }
-    }
-}
-
 impl LeftOut {
     fn add(&mut self, other: Self) {
-        self.back_to = self.back_to.min(other.back_to);
         self.is_limited |= other.is_limited;
         self.needs_late_branch |= other.needs_late_branch;
     }
@@ -482,6 +499,7 @@ impl LeftOut {
 impl Looked {
     fn add(&mut self, other: &Self) {
         self.left_out.add(other.left_out);
+        self.back_to.extend(&other.back_to);
         self.rewrites = self.rewrites.max(other.rewrites);
     }
 }
@@ -621,25 +639,29 @@ impl State {
 }
 
 impl Remembered {
-    /// `has_unknown` says whether the question has unknown constants.
-    fn new(outcome: &Outcome, has_unknown: bool, rewrites: usize) -> Self {
-        let known = |state: &State, is_done| {
-            let mut searched = state.searched;
-            // What came back only came back to the operation itself.
-            searched.left_out.back_to = usize::MAX;
-            Known {
-                path: has_unknown.then(|| state.path.clone()),
-                is_done,
-                free: state.free.clone(),
-                used: state.used.clone(),
-                searched,
-            }
+    /// `has_paths` says whether the cases can depend on unknown constants. `looked` is what the
+    /// search depended on, inside of so many rewrites.
+    fn new(
+        outcome: &Outcome,
+        has_paths: bool,
+        looked: &Looked,
+        rewrites: usize,
+        back_to: Vec<usize>,
+    ) -> Self {
+        let known = |state: &State, is_done| Known {
+            path: has_paths.then(|| state.path.clone()),
+            is_done,
+            free: state.free.clone(),
+            used: state.used.clone(),
+            searched: state.searched,
         };
         let done = outcome.done.iter().map(|state| known(state, true));
         let failed = outcome.failed.iter().map(|state| known(state, false));
         Self {
             cases: done.chain(failed).collect(),
-            rewrites,
+            is_limited: looked.left_out.is_limited,
+            back_to,
+            rewrites: looked.rewrites - rewrites,
         }
     }
 
@@ -752,13 +774,19 @@ impl Selector<'_> {
         let next = self.describe(&root, result, &state);
         let has_unknown = root.has_unknown();
         let mut question = Question::new(&next, has_unknown, &state);
-        for rewrites in [None, Some(self.rewrites.len())] {
-            question.rewrites = rewrites;
-            // The instructions of what is remembered are not known, see `write`.
-            if !self.mode.counts_values
-                && let Some(outcome) = self.recall(&question, &state)
-            {
-                return self.after(&state, outcome);
+        // The instructions of what is remembered are not known, see `write`.
+        if !self.mode.counts_values {
+            for rewrites in [None, Some(self.rewrites.len())] {
+                question.rewrites = rewrites;
+                if let Some(outcome) = self.recall(&question, &state) {
+                    return self.after(&state, outcome);
+                }
+            }
+            if self.search.has_circles {
+                let question = self.question_here(&next, &state);
+                if let Some(outcome) = self.recall(&question, &state) {
+                    return self.after(&state, outcome);
+                }
             }
         }
         let looked = Looked {
@@ -778,18 +806,47 @@ impl Selector<'_> {
             false => self.compare(&next, &root, result, state.clone().fresh(), None)?,
         };
         self.search.depth -= 1;
-        let looked = std::mem::replace(&mut self.search.looked, outside);
+        let mut looked = std::mem::replace(&mut self.search.looked, outside);
+        // What came back to the operation itself does not matter outside of it.
+        looked.back_to.split_off(&self.search.open.len());
         self.search.looked.add(&looked);
-        // Otherwise, there can be a better way when the outer operation is not open. Values
-        // are only counted with the real instructions, which are not remembered.
-        if looked.left_out.back_to >= self.search.open.len() && !self.mode.counts_values {
+        // Values are only counted with the real instructions, which are not remembered.
+        if !self.mode.counts_values {
             let depth = self.rewrites.len();
-            question.rewrites = looked.left_out.is_limited.then_some(depth);
-            let rewrites = looked.rewrites - depth;
-            let remembered = Remembered::new(&outcome, has_unknown, rewrites);
+            let is_in_circle = !looked.back_to.is_empty();
+            if is_in_circle {
+                // There can be a better way where not all of these are open.
+                question = self.question_here(&next, &state);
+                self.search.has_circles = true;
+            } else {
+                question.rewrites = looked.left_out.is_limited.then_some(depth);
+            }
+            let places = looked.back_to.iter();
+            let back_to = places.map(|place| self.search.number_of(*place)).collect();
+            let has_paths = has_unknown || is_in_circle;
+            let remembered = Remembered::new(&outcome, has_paths, &looked, depth, back_to);
             self.search.remembered.insert(question, remembered);
         }
         self.after(&state, outcome)
+    }
+
+    /// The same question, but only for where the same operations are open, each in the same way,
+    /// and as many rewrites are inside each other.
+    ///
+    /// The answer depends on nothing else. [`Self::not_open`] asks only whether an operation is
+    /// open, and not in which order they were opened. What a [`Search`] looks for never changes
+    /// while it has the same answers, and [`Search::named`] counts the open operations. An open
+    /// operation can have unknown constants also if this one has none, so all conditions count.
+    /// At a limit of the steps or the depth, the search has no answer, and remembers none.
+    fn question_here(&mut self, operation: &Rc<Described>, state: &State) -> Question {
+        let places = 0..self.search.open.len();
+        let mut open: Vec<_> = places.map(|place| self.search.number_of(place)).collect();
+        open.sort_unstable();
+        Question {
+            rewrites: Some(self.rewrites.len()),
+            open,
+            ..Question::new(operation, true, state)
+        }
     }
 
     /// Searches first, and then follows only the best ways to get their instructions, as the
@@ -827,13 +884,27 @@ impl Selector<'_> {
         if question.rewrites.is_none() && rewrites > search.most_rewrites {
             return None;
         }
-        // If one of these ways leads back to an open operation, it is only not cheaper than the
-        // rest of it alone.
+        let is_back = |open: &Open| {
+            open.number
+                .is_some_and(|open| known.back_to.contains(&open))
+        };
+        let places = search.open.iter().enumerate();
+        let back_to = places.filter_map(|(place, open)| is_back(open).then_some(place));
+        let back_to: BTreeSet<_> = back_to.collect();
+        // A new search would note that rewrites lead back, and nobody has done so yet. The
+        // operations can have been open in another order before.
+        let is_inside = |rewrite: usize| back_to.iter().any(|place| rewrite > *place);
+        if self.endless.is_none() && self.rewrites.iter().any(|rewrite| is_inside(rewrite.open)) {
+            return None;
+        }
+        // If one of these ways leads back to another open operation, it is only not cheaper than
+        // the rest of it alone.
         search.looked.add(&Looked {
             left_out: LeftOut {
-                is_limited: question.rewrites.is_some(),
+                is_limited: known.is_limited,
                 ..LeftOut::default()
             },
+            back_to,
             rewrites,
         });
         Some(known.outcome(state))
@@ -865,15 +936,11 @@ impl Selector<'_> {
             let [yes, no] = self.split_all(state.path.clone(), &same)?;
             if let Some(path) = yes {
                 self.note_circle(place, &path);
-                let left_out = LeftOut {
-                    back_to: place,
-                    ..LeftOut::default()
-                };
-                let state = State {
+                self.search.looked.back_to.insert(place);
+                back.push(State {
                     path,
                     ..state.clone()
-                };
-                back.push(self.leave_out(state, left_out));
+                });
             }
             left = no.map(|path| State { path, ..state });
         }
@@ -902,6 +969,7 @@ impl Selector<'_> {
         self.search.open.push(Open {
             operation: next.clone(),
             is_whole: true,
+            number: None,
         });
         let mut outcome = match only {
             Some(None) => Outcome::none(state.clone()),
@@ -1035,6 +1103,7 @@ impl Selector<'_> {
             self.search.open.push(Open {
                 operation,
                 is_whole: false,
+                number: None,
             });
             outcome = self.cheapest_rule(root, result, state, None)?;
             self.search.open.pop();
@@ -1236,6 +1305,7 @@ impl Question {
                 false => vec![],
             },
             rewrites: None,
+            open: vec![],
         }
     }
 }
