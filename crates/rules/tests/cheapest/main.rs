@@ -3,11 +3,13 @@
 //! The rules here are never proved, and most are wrong: only their patterns and the costs of
 //! their instructions count. Each rule has an instruction of its own, so that a test can
 //! choose what it costs.
+mod circles;
 #[path = "../common/mod.rs"]
 mod common;
 mod every_way;
 #[path = "../../../../tests/expressions.rs"]
 mod expressions;
+mod last_resort;
 mod overwritten;
 mod sides;
 
@@ -175,10 +177,14 @@ fn chosen_at_limit(
 }
 
 fn used_by(compiler: &Compiler, case: &Case) -> Option<(Vec<String>, u32)> {
+    Some((used_names(compiler, case.used.iter()), case.cost?.cycles))
+}
+
+/// A branch around a copy is "-".
+fn used_names(compiler: &Compiler, used: impl Iterator<Item = Option<usize>>) -> Vec<String> {
     let names: Vec<_> = compiler.rules().map(|rule| rule.name.clone()).collect();
-    let used = case.used.iter();
-    let used = used.map(|rule| rule.map_or("-".into(), |rule| names[rule].clone()));
-    Some((used.collect(), case.cost?.cycles))
+    used.map(|rule| rule.map_or("-".into(), |rule| names[rule].clone()))
+        .collect()
 }
 
 fn found(names: &[&str], cycles: u32) -> Option<(Vec<String>, u32)> {
@@ -400,8 +406,8 @@ fn an_operand_with_two_uses_counts_once() {
     });
 }
 
-/// Without a rule of its own, a `select` costs its values, the branch and a copy. It never
-/// wins against a rule, however much that costs.
+/// Without a rule of its own, a `select` costs its values, the branch and a copy. A rule that
+/// costs more does not win against that (Q651).
 #[test]
 fn a_select_by_branch_is_the_last_resort() {
     let parts = "select parts\n(select (ltu $a $b) $x $y)\nXOR rd=$t ra=$a rb=$b\n\
@@ -423,7 +429,7 @@ fn a_select_by_branch_is_the_last_resort() {
         &[ADDITION, COPY, BRANCH, parts].concat(),
         |model, rules| {
             let chosen = chosen(model, rules, tree.clone());
-            assert_eq!(chosen, found(&["add", "parts"], 301));
+            assert_eq!(chosen, found(&["add", "-"], 13));
         },
     );
 }
@@ -454,8 +460,8 @@ fn choice(condition: &Rc<Tree>, a: &Rc<Tree>, b: &Rc<Tree>) -> Rc<Tree> {
     node(Operation::Select, &[condition, a, b])
 }
 
-/// A comparison and a `select` lead to each other. The branch would be cheaper than the rule
-/// for the comparison. It does not count for either, wherever the search starts.
+/// A comparison and a `select` lead to each other. The branch is cheaper than the rule for the
+/// comparison, so it wins for both, wherever the search starts.
 #[test]
 fn a_circle_does_not_change_a_last_resort() {
     let [x, y] = [0, 1].map(|number| Rc::new(register(number)));
@@ -467,9 +473,9 @@ fn a_circle_does_not_change_a_last_resort() {
         let comparison = || less(&x, operand);
         let select = || choice(&comparison(), &one, &zero);
         for (rules, cost) in [
-            ([&circle, LESS].concat(), 10),
-            ([LESS, &circle].concat(), 10),
             // Two values, the branch and the copy.
+            ([&circle, LESS].concat(), 4),
+            ([LESS, &circle].concat(), 4),
             (circle.clone(), 4),
         ] {
             with(&[("AND", 10)], &rules, |model, rules| {
@@ -617,14 +623,20 @@ fn a_rewrite_takes_no_way_away() {
 /// the rules lead in circles and some operations have no instructions.
 #[test]
 fn the_place_of_an_operation_changes_nothing() {
+    assert!(place_changes_nothing(&CIRCLES, &[]) > 1000);
+}
+
+/// Checks this with some of the `rules` and all `others`. Returns how many expressions it asked for.
+fn place_changes_nothing(rules: &[&str], others: &[&str]) -> usize {
     let probes = probes();
     let always = [&*probes, EXCLUSIVE, CONSTANT, COPY, BRANCH, SUBTRACTION];
+    let always = [&always, others].concat();
     let mut circles = 0;
     for seed in 0..60 {
         let mut rng = StdRng::seed_from_u64(seed);
         let costs = ["AND", "OR", "XOR", "MOV", "BLTU", "LUI", "SUB"]
             .map(|name| (name, rng.random_range(0..9)));
-        let some = CIRCLES.iter().filter(|_| rng.random_bool(0.5));
+        let some = rules.iter().filter(|_| rng.random_bool(0.5));
         let rules = some.chain(&always).copied().collect::<String>();
         let text = &rules;
         with(&costs, text, |model, rules| {
@@ -659,7 +671,7 @@ fn the_place_of_an_operation_changes_nothing() {
             }
         });
     }
-    assert!(circles > 1000);
+    circles
 }
 
 /// Rules only for [`assert_like_known`]: each one has a way for one constant.
@@ -911,8 +923,19 @@ fn a_rewrite_leads_back_to_a_constant_in_a_register() {
     let tree = choice(&less(&Rc::new(register(0)), &zero), &one, &three);
     with(&[("LUI", 3), ("BLTU", 8)], &rules, |model, rules| {
         let chosen = chosen_with(model, rules, &tree, &[]);
-        let names = ["constant", "constant", "-", "constant", "add"];
-        assert_eq!(chosen, found(&names, 15));
+        // The branch without `shifted`. The search still looks at all rewrites before it.
+        assert_eq!(chosen, found(&["constant", "constant", "-"], 11));
+    });
+    // Here the best way goes through `shifted`, because 3 is dear.
+    let small = CONSTANT.replace("constant\n", "small\n");
+    let small = small.replace("#c)\n", "#c)\nif c >= 0 && c < 2\n");
+    let large = CONSTANT.replace("rd=$dst imm=0", "rd=$t imm=0\nADDI rd=$dst ra=$t imm=0");
+    let sum = "select add_constant\n(add $a #c)\nXORI rd=$dst ra=$a imm=c\n\n";
+    let circle = [FROM_SELECT, TURN, shifted, BRANCH, BRANCH_GREATER].concat();
+    let rules = [&circle, COPY, &small, &large, sum].concat();
+    with(&[("ADDI", 9), ("BLTU", 8)], &rules, |model, rules| {
+        let chosen = chosen_with(model, rules, &tree, &[]);
+        assert_eq!(chosen, found(&["small", "small", "-", "add_constant"], 6));
     });
 }
 

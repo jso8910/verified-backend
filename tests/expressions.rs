@@ -409,34 +409,27 @@ pub fn all_expected(compiler: &Compiler, tree: &Rc<Tree>, shared: &[Rc<Tree>]) -
 
 /// Checks the answer of the compiler with a limit of `most` steps. `all` are its answers with
 /// [`all_options`] and the usual limit. See [`check_limited`].
-pub fn check_limited_steps(
-    most: usize,
-    limited: Printed,
-    all: [Printed; 1 + FEW_REWRITES.len()],
-) -> bool {
+pub fn check_limited_steps(most: usize, limited: Printed, all: [Printed; 1 + FEW_REWRITES.len()]) {
     let is_over = all.map(|search| search.steps > most);
     assert_eq!(
         limited.steps > most,
         is_over[0],
         "with {most} steps: {limited:?}\n{all:?}"
     );
-    check_limited(limited, all, is_over)
+    check_limited(limited, all, is_over);
 }
 
 /// Checks the answer of the compiler with a limit. `all` are the answers without this limit of
 /// the first search and of those with few rewrites, and `is_over` says which of these four
 /// searches reach it. If the first one does not, the answer must be the same after the same
 /// steps. Otherwise, it must be the cheapest one of all searches: those that end have their
-/// usual answer, and the others at most a cheaper one than these.
-///
-/// Returns whether the answer costs less than the one without a limit. This is only possible
-/// if a rule for an operation costs more than its last resort: a search that ends early does
-/// not know yet that there is such a rule, and that the last resort may not be used.
+/// usual answer, and the others at most a cheaper one than these. It never costs less than the
+/// answer without a limit.
 pub fn check_limited(
     limited: Printed,
     all: [Printed; 1 + FEW_REWRITES.len()],
     is_over: [bool; 1 + FEW_REWRITES.len()],
-) -> bool {
+) {
     let what = format!("{limited:?}\n{all:?}\n{is_over:?}");
     let [usual, few @ ..] = all;
     let [is_over, few_over @ ..] = is_over;
@@ -447,7 +440,7 @@ pub fn check_limited(
             "{what}"
         );
         assert_eq!(limited.again, None, "{what}");
-        return false;
+        return;
     }
     if let Some(index) = limited.again
         && !few_over[index]
@@ -459,8 +452,8 @@ pub fn check_limited(
     for best in ended.filter_map(|(other, _)| numbers(other.way)) {
         assert!(found.is_some_and(|found| found <= best), "{what}");
     }
-    found.is_some_and(|found| {
+    if let Some(found) = found {
         let usual = numbers(usual.way).expect("a way that the complete search finds too");
-        found < usual
-    })
+        assert!(usual <= found, "{what}");
+    }
 }

@@ -137,9 +137,8 @@ impl Compiler<'_> {
     /// wherever it can, and then all of them, like in the real compiler (Q650). Each list has the
     /// rule itself. There is only one if both are the same.
     ///
-    /// Fewer rules can have a cheaper way than more, because a last resort never wins against a
-    /// rule. And only the first list shows what is left where the others cannot be used. So a rule
-    /// is only useless if both lists say so.
+    /// Only the first list shows what is left where the others cannot be used. So a rule is only
+    /// useless if both lists say so.
     pub(super) fn compared_with(&self, index: usize) -> Vec<Vec<bool>> {
         let mut lists = vec![self.usable_instead(index), vec![true; self.rules.len()]];
         lists.dedup();

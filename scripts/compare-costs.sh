@@ -2,7 +2,8 @@
 # Asks a generated compiler all questions of `cargo test -p rules --test cheapest` about the
 # cheapest way, and compares its answers with those of the work list. The rules there are
 # mostly wrong, and each set has other costs, so this compares only the two searches.
-# Also compiles four expressions that reach a limit of the search.
+# Also compiles four expressions that reach a limit of the search, and one that writes the stack
+# pointer.
 #
 #   scripts/compare-costs.sh OUT      needs one LLVM build, for toymin and Lanai
 #
@@ -10,7 +11,7 @@
 # VB_ASKED  a file with other questions, which `write_question` of these tests has written
 set -euo pipefail
 cd "$(dirname "$0")/.."
-[[ $# == 1 && $1 != -* ]] || { sed -n '7p' "$0" >&2; exit 2; }
+[[ $# == 1 && $1 != -* ]] || { sed -n '8p' "$0" >&2; exit 2; }
 [[ ${VB_HEAVY-} ]] || exec scripts/heavy.sh scripts/compare-costs.sh "$@"
 ulimit -c 0
 mkdir -p "$1"

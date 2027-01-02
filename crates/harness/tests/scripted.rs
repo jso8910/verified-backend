@@ -49,6 +49,9 @@ const OR: &str = "select or\n  (or $a $b)\n  OR rd=$dst rs1=$a rs2=$b";
 const WRONG: &str = "select or\n  (or $a $b)\n  XOR rd=$dst ra=$a rb=$b";
 const EQ: &str = "select eq\n  (eq $a $b)\n  XOR rd=$t ra=$a rb=$b\n  SLTIU rd=$dst ra=$t imm=1";
 const CONSTANT: &str = "select constant\n  (value #c)\n  LUI rd=$high imm=zext(c >> 16, 16)\n  ORI rd=$dst ra=$high imm=c & 0xffff";
+/// Together with `SUB` and `XOR`, this covers `abs`. Without one of them, `abs` breaks.
+const ABS: &str = "rewrite abs\n  (abs $a)\n  (sub (xor $a (shrs $a 31)) (shrs $a 31))\n\n\
+                   select sign\n  (shrs $a 31)\n  SRAI rd=$dst ra=$a shamt=31";
 const RUN: &str = "run";
 
 type Target = &'static TargetModel<'static>;
@@ -2628,27 +2631,30 @@ fn an_agent_changes_only_rules_for_its_own_entries() {
     let model = model("toymin");
     let run = start(model, &folder("own"));
     assert!(!submit(&run, "nobody", &[ADD]).is_done);
-    run.assign("a", &["`eq`".into(), "`sub`".into()]).unwrap();
+    let own = ["`abs`", "`shrs`", "`sub`"].map(String::from);
+    run.assign("a", &own).unwrap();
     let others = ["a constant", "storing a register near `r13`"].map(String::from);
     run.assign("b", &others).unwrap();
     add(&run, "b", &[CONSTANT]);
     assert!(run.assign("c", &["`subtract`".into()]).is_err());
 
-    // The compiler calculates `ne` from `eq` and `xor`, and does not need `add` for it.
-    let alone = submit(&run, "a", &[EQ]);
-    let reason = "`ne` would break: ";
+    let sub = add(&run, "a", &[SUB]);
+    assert!(sub.for_others.is_empty());
+    // The compiler calculates `abs` from `sub` and `xor`, and does not need `add` for it.
+    let alone = submit(&run, "a", &[ABS]);
+    let reason = "`abs` would break: ";
     assert!(
         !alone.is_done && alone.refused[0].starts_with(reason),
         "{alone:?}"
     );
-    let both = submit(&run, "a", &[EQ, XOR, ADD]);
+    let both = submit(&run, "a", &[ABS, XOR, ADD]);
     let reason = "the rule `add` is for none of your entries";
     assert!(
         !both.is_done && both.refused[0].starts_with(reason),
         "{both:?}"
     );
     assert_eq!(both.refused.len(), 1);
-    let both = add(&run, "a", &[EQ, XOR]);
+    let both = add(&run, "a", &[ABS, XOR]);
     let filled: Vec<_> = both
         .for_others
         .iter()
@@ -2657,17 +2663,16 @@ fn an_agent_changes_only_rules_for_its_own_entries() {
     assert_eq!(filled, [("xor", &["`xor`".to_owned()][..])]);
 
     // It is not a rule for one of its own entries now, not even together with others.
-    let xor = id("xor", &both);
+    let (xor, sub) = (id("xor", &both), id("sub", &sub));
     for changed in [
         change(&run, "a", "remove_rule", json!({ "rule": xor })),
-        replace(&run, "a", &[&xor], &[XOR, SUB]),
+        replace(&run, "a", &[&xor, &sub], &[XOR, SUB]),
     ] {
         assert_eq!(
             changed.refused,
             ["the rule `xor` is for none of your entries"]
         );
     }
-    assert!(add(&run, "a", &[SUB]).for_others.is_empty());
 
     // A frame entry has the same operation as the general one.
     let store = "select store32\n  (store32 (add $a #c) $v)\n  SW rs=$v imm=c ra=$a";
@@ -2681,7 +2686,7 @@ fn an_agent_changes_only_rules_for_its_own_entries() {
 
     // An agent has only the entries that it got last.
     run.assign("a", &["`or`".into()]).unwrap();
-    assert!(!change(&run, "a", "remove_rule", json!({ "rule": id("eq", &both) })).is_done);
+    assert!(!remove(&run, &id("abs", &both)).is_done);
 }
 
 #[test]
@@ -2939,8 +2944,8 @@ fn refusals_say_what_to_do_next() {
 fn a_refusal_names_all_problems() {
     let folder = folder("all_problems");
     let run = start(model("toymin"), &folder);
-    run.assign("a", &["`add`".into(), "`sub`".into(), "`eq`".into()])
-        .unwrap();
+    let own = ["`add`", "`sub`", "`abs`", "`shrs`"].map(String::from);
+    run.assign("a", &own).unwrap();
     run.assign("b", &["`xor`".into(), "a constant".into()])
         .unwrap();
     let old = add(&run, "a", &[ADD, SUB]).number.unwrap();
@@ -2970,11 +2975,11 @@ fn a_refusal_names_all_problems() {
     assert_eq!(last, [Reason::Names, Reason::NotYours]);
 
     // Also together with an entry that would break. The rule that would prevent it is needed.
-    let breaks = submit(&run, "a", &[EQ, &or, ADD]);
+    let breaks = submit(&run, "a", &[ABS, &or, ADD]);
     let has = |part: &str| breaks.refused.iter().any(|text| text.contains(part));
     assert_eq!(breaks.refused.len(), 3, "{breaks:?}");
-    assert!(has("`ne` would break") && has(&format!("`or` {same}")) && has("named `add`"));
-    let needed = submit(&run, "a", &[EQ, XOR, ADD]);
+    assert!(has("`abs` would break") && has(&format!("`or` {same}")) && has("named `add`"));
+    let needed = submit(&run, "a", &[ABS, XOR, ADD]);
     assert_eq!(needed.refused, [own("add")]);
 
     // With a wrong rule, or a rule to replace that does not exist.
@@ -3714,8 +3719,8 @@ fn the_log_has_the_reason_of_every_refusal() {
     submit(&["; nothing"], &[], &[Format]);
     submit(&[SUB, WRONG], &[], &[Wrong]);
     submit(&[CONSTANT], &[], &[]);
-    // The compiler calculates `ne` from `eq` and `xor`.
-    submit(&[EQ], &[], &[Breaks]);
+    // The compiler calculates `abs` from `sub` and `xor`.
+    submit(&[ABS], &[], &[Breaks]);
     expect("b", "submit_rule", json!({ "rules": SUB }), &[NotYours]);
 
     submit(&[ADD], &[], &[]);

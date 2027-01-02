@@ -1212,14 +1212,29 @@ fn check_estimates(model: &TargetModel, tools: &Tools) {
     let input = tools.write("estimates.ll", &source("estimates", body));
     let triple = &model.names.triple;
     // The first search follows 3 rewrites inside each other, and the last new one 2.
-    let mut options = vec![format!("-{triple}-test-cost-rewrites=3")];
+    let [with_2, mut options] =
+        [2, 3].map(|most| vec![format!("-{triple}-test-cost-rewrites={most}")]);
     let without = after_pass(model, tools, &input, &options);
     options.extend(apply_cheaper(model, &["smaller"]));
     assert_ne!(after_pass(model, tools, &input, &options), without);
-
-    // Enough for the last search, but not for the first.
-    options.push(format!("-{triple}-test-cost-steps=120"));
     options.push(format!("-{triple}-test-costs"));
+
+    // The steps of the search with 2 rewrites are enough for the last search, but not for the
+    // first. A fixed number would be too high as soon as the first search needs fewer steps.
+    let most_steps = |options: &[String]| -> u32 {
+        let run = run_pass(model, tools, &input, options);
+        assert!(run.success, "{}", run.errors);
+        let searches = run.errors.lines().filter_map(|line| {
+            let (steps, _) = line
+                .strip_prefix("costs estimates in ")?
+                .split_once(" steps")?;
+            Some(steps.parse::<u32>().unwrap())
+        });
+        searches.max().unwrap()
+    };
+    let limit = most_steps(&[&with_2[..], &options[1..]].concat());
+    assert!(most_steps(&options) > limit);
+    options.push(format!("-{triple}-test-cost-steps={limit}"));
     let run = run_pass(model, tools, &input, &options);
     assert!(run.success, "{}", run.errors);
     let found = " steps and with 2 rewrites: ";

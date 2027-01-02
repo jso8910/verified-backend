@@ -276,14 +276,12 @@ const KINDS: [&str; 3] = ["forward", "backward", "over_branches"];
 /// Branches at their limits whose rules share a pseudo-instruction, but have different
 /// sizes, and some whose opposite has another pseudo-instruction. Each store is one short
 /// instruction, so every distance occurs.
-fn check_sharing(numbers: &RuleNumbers, tools: &Tools) {
+fn check_sharing(model: &TargetModel, numbers: &RuleNumbers, tools: &Tools) {
     let [short, long] = SHARING.map(|rule| numbers.of(rule).0);
     assert_eq!(short, long);
     let [plain, other] = NOT_SHARING.map(|rule| numbers.of(rule).0);
     assert_ne!(plain, other);
 
-    let mut ir = "@memory = global i32 0\n".to_owned();
-    let mut cases = vec![];
     let store = "  store volatile i32 %x, ptr %p\n";
     // LLVM can turn these around too, and all are between the first one and its target.
     let others = (0..8).map(|i| {
@@ -294,7 +292,9 @@ fn check_sharing(numbers: &RuleNumbers, tools: &Tools) {
         )
     });
     let others: String = others.collect();
-    for number in [80, 81] {
+    for (number, rules) in [(80, SHARING), (81, NOT_SHARING)] {
+        let mut ir = "@memory = global i32 0\n".to_owned();
+        let mut cases = vec![];
         for comparison in ["eq", "ne"] {
             for count in 80..150 {
                 let condition = format!(
@@ -320,40 +320,43 @@ fn check_sharing(numbers: &RuleNumbers, tools: &Tools) {
                              near:\n{between}{stores}  ret i32 2\nfar:\n  ret i32 1\n}}\n"
                         ),
                     };
-                    cases.push((name, kind, number, comparison));
+                    cases.push((name, kind, comparison));
                 }
             }
         }
-    }
-    for level in ["-O0", "-O2"] {
-        let file = format!("sharing{level}.ll");
-        let arguments = [level, "-verify-machineinstrs"];
-        let program = run::compile(tools, &file, &ir, &arguments, &[]);
-        let memory = program.symbol("memory").unwrap();
-        let mut caller = program.caller();
-        for (name, kind, number, comparison) in &cases {
-            // The sum is 5, then something else, and then a number that the longer rule
-            // compares with before the right one.
-            for sum in [5, 87, 1] {
-                let branches = (sum == 5) == (*comparison == "eq");
-                // This loop would never end.
-                if branches && *kind == "backward" {
-                    continue;
+        // The opposite of the second rule and a jump would cost less. Here, LLVM must start with
+        // this rule too.
+        let prefer = format!("-{}-test-preferred-rule={}", model.names.triple, rules[1]);
+        for level in ["-O0", "-O2"] {
+            let file = format!("sharing{number}{level}.ll");
+            let arguments = [level, "-verify-machineinstrs", &prefer];
+            let program = run::compile(tools, &file, &ir, &arguments, &[]);
+            let memory = program.symbol("memory").unwrap();
+            let mut caller = program.caller();
+            for (name, kind, comparison) in &cases {
+                // The sum is 5, then something else, and then a number that the longer rule
+                // compares with before the right one.
+                for sum in [5, 87, 1] {
+                    let branches = (sum == 5) == (*comparison == "eq");
+                    // This loop would never end.
+                    if branches && *kind == "backward" {
+                        continue;
+                    }
+                    let x = (sum - number) as u32;
+                    let found = run::call(&program, &mut caller, name, &[x, memory, 9]);
+                    let expected = if branches { 1 } else { 2 };
+                    assert_eq!(found[0], expected, "{level}: {name}, sum {sum}");
                 }
-                let x = (sum - number) as u32;
-                let found = run::call(&program, &mut caller, name, &[x, memory, 9]);
-                let expected = if branches { 1 } else { 2 };
-                assert_eq!(found[0], expected, "{level}: {name}, sum {sum}");
             }
-        }
-        let run = tools.llc(
-            &[level, "-stop-after=branch-relaxation", "-o", "-"],
-            &tools.path(&file),
-        );
-        run.succeeded();
-        let used = numbers.all_in(&run.output);
-        for rule in SHARING.iter().chain(&NOT_SHARING) {
-            assert!(used.contains(rule), "{level}: {rule} is not used");
+            let run = tools.llc(
+                &[level, "-stop-after=branch-relaxation", &prefer, "-o", "-"],
+                &tools.path(&file),
+            );
+            run.succeeded();
+            let used = numbers.all_in(&run.output);
+            for rule in &rules {
+                assert!(used.contains(rule), "{level}: {rule} is not used");
+            }
         }
     }
 }
@@ -621,7 +624,7 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
         check_copies(RuleNumbers::get(isa, model), tools);
     }
     if rules::has_test_rules(isa) {
-        check_sharing(RuleNumbers::get(isa, model), tools);
+        check_sharing(model, RuleNumbers::get(isa, model), tools);
     }
     let mut rng = StdRng::seed_from_u64(0);
     let constants: Vec<u32> = (0..80).map(|_| rng.random()).collect();

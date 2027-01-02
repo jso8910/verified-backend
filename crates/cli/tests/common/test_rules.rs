@@ -37,7 +37,8 @@ pub const LIKE_A_PURPOSE: &str = "test_branch_plain.copy";
 
 /// Branches after a sum with 80 or 81, which no hand-written rule needs. The `xor` with `$b`
 /// on both sides changes nothing. The rules save it, so even the longest one is cheaper
-/// than separate instructions, and the compiler takes it.
+/// than separate instructions. But the opposite of a long one and a jump cost less, so the
+/// compiler starts with a long one only if a test prefers it.
 ///
 /// The first two share a pseudo-instruction, but the second one is longer, so it reaches less
 /// far. The last two are also opposites, but need an additional register only once, so they
@@ -109,6 +110,28 @@ select test_only_inside
   (or (abds $a $b) (abds $c $d))
   OR rd=$a -> $dst rs=$c
 ";
+
+/// The only rule for a comparison whose result is a value. It is right, and much slower than it has
+/// to be. So the opposite comparison is cheaper by a branch than by this rule and `xor`. The
+/// constant only keeps it away from other code: it does not change the sign.
+#[allow(dead_code)]
+pub const SLOW_SIGN: &str = "test_slow_sign";
+const SLOW_SIGNS: &str = "
+select test_slow_sign
+  (lts (xor $a 345) 0)
+  MOV rd=$b rs=$a
+  MOV rd=$c rs=$b
+  MOV rd=$d rs=$c
+  MOV rd=$e rs=$d
+  MOV rd=$f rs=$e
+  SRLI rd=$f -> $dst shamt=31
+";
+
+/// Right, and much slower than comparing with the constant, so it wins only if a test prefers it.
+/// This compiler has no rule for the values of the comparisons, which then need branches of their
+/// own. Each can need the rule again, until the constant is 200. So `200 + n` needs `2^(n + 1) - 1`
+/// branches, but only `n + 1` inside each other.
+pub const THROUGH_BRANCHES: &str = "test_branch_through_branches";
 
 /// Writes a small constant to the register of the first argument. So it fits only where the
 /// result is there. A test prefers it.
@@ -653,12 +676,18 @@ pub fn all_rules(model: &TargetModel) -> (RuleSet, Vec<Query>) {
          MOVI rd=$z imm=0\n  ADD rd=$t -> $r rs=$x\n  ADD rd=$r -> $s rs=$y\n  \
          ADD rd=$s -> $u rs=$z\n  SW rs=$v imm=0 rb=$u\n\
          select {TO_ARGUMENT}\n  (value #c) -> r0\n  MOVI rd=r0 imm=c\n\
+         rewrite {THROUGH_BRANCHES}\n  (branch (ltu $a #c) @l)\n  \
+         if c > 200 && c <= 210\n  \
+         (branch (ne (or (ltu $a #(c - 1)) (ltu (add $a -1) #(c - 1))) 0) @l)\n\
          rewrite test_rewritten_constant\n  (value #c)\n  if c == {REWRITTEN}\n  (value 7)\n"
     );
     set.rules.extend(
-        RuleSet::parse(model, &(text + BRANCHES + AVERAGES + ONLY_INSIDE))
-            .unwrap()
-            .rules,
+        RuleSet::parse(
+            model,
+            &(text + BRANCHES + AVERAGES + ONLY_INSIDE + SLOW_SIGNS),
+        )
+        .unwrap()
+        .rules,
     );
     for (index, (pattern, condition, sum)) in NESTED.into_iter().enumerate() {
         let mark = nested_mark(index);

@@ -174,8 +174,9 @@ fn an_agent_can_use_every_tool() {
 /// Each refusal says what is wrong or what to do, and nothing is added.
 #[test]
 fn a_refusal_says_why() {
-    const EQ: &str =
-        "select eq\n  (eq $a $b)\n  XOR rd=$t ra=$a rb=$b\n  SLTIU rd=$dst ra=$t imm=1";
+    const ABS: &str = "rewrite abs\n  (abs $a)\n  (sub (xor $a (shrs $a 31)) (shrs $a 31))\n\n\
+                       select sign\n  (shrs $a 31)\n  SRAI rd=$dst ra=$a shamt=31\n\n\
+                       select sub\n  (sub $a $b)\n  SUB rd=$dst ra=$a rb=$b";
     const XOR: &str = "select xor\n  (xor $a $b)\n  XOR rd=$dst ra=$a rb=$b";
     const CONSTANT: &str = "select constant\n  (value #c)\n  LUI rd=$high \
          imm=zext(c >> 16, 16)\n  ORI rd=$dst ra=$high imm=c & 0xffff";
@@ -202,13 +203,13 @@ fn a_refusal_says_why() {
             assert_eq!(run.rules().unwrap().trim(), "");
             assert_eq!(submit(CONSTANT).unwrap()["is_done"], true);
 
-            // The compiler makes `ne` from `eq`, `xor` and a constant, so `eq` needs `xor`.
-            let alone = submit(EQ).unwrap();
+            // The compiler makes `abs` from `sub` and `xor`, so the rewrite needs `xor`.
+            let alone = submit(ABS).unwrap();
             assert_eq!(alone["is_done"], false);
             let reason = alone["refused"][0].as_str().unwrap();
-            assert!(reason.starts_with("`ne` would break: "), "{reason}");
+            assert!(reason.starts_with("`abs` would break: "), "{reason}");
             assert_eq!(run.rules().unwrap().trim(), CONSTANT);
-            let both = submit(&[EQ, XOR].join("\n\n")).unwrap();
+            let both = submit(&[ABS, XOR].join("\n\n")).unwrap();
             assert_eq!(both["is_done"], true, "{both}");
             assert_eq!(both["refused"], json!([]));
 

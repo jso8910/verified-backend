@@ -214,15 +214,12 @@ pub(crate) mod tests {
         leaked((isa_or1k::machine(), isa_or1k::abi::abi()))
     }
 
-    /// Q650: 2 cycles for each constant that fits.
+    /// 2 cycles for each constant that fits.
     pub(crate) const EQUAL: &str = "select equal\n(select (ne $a #c) $b $c)\nSFEQI ra=$a imm=c\n\
                                     CMOV rd=$dst ra=$c rb=$b";
     /// What is left without [`EQUAL`]. The constant has a value in between, so it does not count
-    /// where the result can be the stack pointer (Q649). Without it, the last resort is the opposite
-    /// condition, for 2 cycles too. Beside it, the rule for two registers wins, for 4 cycles.
-    ///
-    /// **Tests with these rules depend on a last resort that never wins against a rule.** Q337 b
-    /// changes that.
+    /// where the result can be the stack pointer (Q649). The last resort is the opposite condition,
+    /// for 2 cycles too. It also wins against the rule for two registers, for 4 cycles (Q651).
     pub(crate) const WITHOUT_EQUAL: [&str; 3] = [
         "select opposite\n(select (eq $a #c) $b $c)\nSFNEI ra=$a imm=c\nCMOV rd=$dst ra=$c rb=$b",
         "select general\n(select (ne $a $b) $c $d)\nSFEQ ra=$b rb=$a\nCMOV rd=$dst ra=$d rb=$c",
@@ -359,22 +356,24 @@ pub(crate) mod tests {
         assert_eq!(copied, [""; 0]);
     }
 
-    /// Q650. This depends on a last resort that never wins, see [`WITHOUT_EQUAL`].
+    /// Q651: a last resort counts like a rule, whichever other rules are there, see
+    /// [`WITHOUT_EQUAL`].
     #[test]
-    fn a_rule_that_is_needed_beside_all_rules_stays() {
+    fn a_last_resort_can_take_the_place_of_a_rule() {
         let [opposite, general, constant] = WITHOUT_EQUAL;
-        let rules = [EQUAL, opposite, general, constant];
+        for others in [&[opposite, general, constant][..], &[opposite, constant]] {
+            let rules = [&[EQUAL], others].concat();
+            assert_eq!(asked_on(or1k(), &rules, &["equal"], &[]), [""; 0]);
+            let useless = asked_on(or1k(), others, &[], &[EQUAL]);
+            refused(&useless, "for the same cost");
+        }
+        // Without it, the rule for two registers is dearer.
+        let rules = [EQUAL, general, constant];
         refused(
             &asked_on(or1k(), &rules, &["equal"], &[]),
             "Without `equal`",
         );
-        // For the same reason, it is a gain as a new rule.
-        assert_eq!(asked_on(or1k(), &WITHOUT_EQUAL, &[], &[EQUAL]), [""; 0]);
-        // Without the rule for two registers, the last resort is left beside all rules too.
-        let rules = [EQUAL, opposite, constant];
-        assert_eq!(asked_on(or1k(), &rules, &["equal"], &[]), [""; 0]);
-        let useless = asked_on(or1k(), &[opposite, constant], &[], &[EQUAL]);
-        refused(&useless, "for the same cost");
+        assert_eq!(asked_on(or1k(), &rules[1..], &[], &[EQUAL]), [""; 0]);
     }
 
     /// The agent hears about the costs, and that one answer is missing.
