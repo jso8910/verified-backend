@@ -424,7 +424,7 @@ fn command_in_another_process() {
                 left_out.push("dibbler: an invented reason".into());
             }
         }
-        assert_eq!(left_out.len(), 1);
+        assert_eq!(left_out.len(), names.matches("bilby").count());
         Ok((list, left_out))
     };
     let compiler = |_: &Path| {
