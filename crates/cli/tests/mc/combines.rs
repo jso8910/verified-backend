@@ -1219,7 +1219,8 @@ fn check_estimates(model: &TargetModel, tools: &Tools) {
     assert_ne!(after_pass(model, tools, &input, &options), without);
     options.push(format!("-{triple}-test-costs"));
 
-    // Enough for the last search, but not for the first.
+    // The steps of the search with 2 rewrites are enough for the last search, but not for the
+    // first. A fixed number would be too high as soon as the first search needs fewer steps.
     let most_steps = |options: &[String]| -> u32 {
         let run = run_pass(model, tools, &input, options);
         assert!(run.success, "{}", run.errors);
