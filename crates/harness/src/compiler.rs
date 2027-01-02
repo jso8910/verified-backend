@@ -312,7 +312,7 @@ struct Made {
     failed: Vec<(String, String)>,
     /// See [`Target::warning`].
     warning: Option<String>,
-    /// See [`Trials::forget`].
+    /// See [`Side::forget`].
     is_forgotten: AtomicBool,
 }
 
@@ -344,6 +344,13 @@ impl Side {
     /// program is the same: the rules, the compiler and the library functions.
     pub fn folder(&self) -> &Path {
         &self.made.folder
+    }
+
+    /// The next question for these rules makes everything again, unless another build is needed.
+    /// This is for a failure that the rules are not the reason for: a library function that
+    /// failed would stay as it is. Another measurement can go on with this side.
+    pub fn forget(&self) {
+        self.made.is_forgotten.store(true, Ordering::Relaxed);
     }
 
     pub fn warning(&self) -> Option<&str> {
@@ -554,16 +561,6 @@ impl<'m> Trials<'m> {
         }
         let tools = self.tools(made.folder.join("measured"))?;
         Ok(Side { made, tools })
-    }
-
-    /// The next question for these rules makes everything again, unless another build is needed.
-    /// This is for a failure that the rules are not the reason for: a library function that
-    /// failed would stay as it is. Another measurement can go on with what it uses.
-    pub(crate) fn forget(&self, which: Which) {
-        let work = self.work();
-        for made in work.made.iter().filter(|made| made.which == which) {
-            made.is_forgotten.store(true, Ordering::Relaxed);
-        }
     }
 
     /// The rules of this side without and with marks, for the shares of the rules. Both have
@@ -1566,7 +1563,7 @@ mod tests {
             assert_eq!(builds(), 1, "a build began although the last one is in use");
         }
         // Another measurement gets a new side, and this one keeps its own files.
-        trials.forget(Which::Accepted(0));
+        side.forget();
         let new = wait(|| trials.accepted((&none, 0), &mut vec![]).unwrap());
         assert_ne!(new.folder(), side.folder());
         assert_eq!(builds(), 1);

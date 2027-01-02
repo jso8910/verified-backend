@@ -19,8 +19,8 @@ use rules::RuleSet;
 use crate::{
     accepting::{bytes, cycles},
     compiler::{
-        Compiler, Failed, SharesOf, Side, Trials, limit_of_library, not_linked, step_limit,
-        unsupported,
+        Compiler, Failed, SharesOf, Side, Trials, about_the_rules, limit_of_library, not_linked,
+        step_limit, unsupported,
     },
     log::{
         BrokenFunction, ChangedFiles, ComparedGroup, ComparedProgram, ComparedRules, CompilerNote,
@@ -354,8 +354,22 @@ fn is_limited(side: &Side) -> bool {
 }
 
 /// A function that does not compile. A program that needs it cannot be linked.
-pub fn missing_function((name, error): &(String, String)) -> String {
+fn missing_function((name, error): &(String, String)) -> String {
     format!("the library function {name} does not compile: {error}")
+}
+
+/// The first library function that failed although the rules are not the reason, for example
+/// because there was not enough memory. With the accepted rules too: otherwise, nobody would
+/// notice if the others really break this function. The result for a program has this already.
+pub fn stopped_function([old, new]: &[Side; 2]) -> Option<String> {
+    let stopped = |side: &Side| {
+        let mut failed = side.failed().iter();
+        failed
+            .find(|(_, why)| about_the_rules(why).is_none())
+            .map(missing_function)
+    };
+    let of_accepted = stopped(old).map(|why| format!("with the accepted rules, {why}"));
+    of_accepted.or_else(|| stopped(new))
 }
 
 fn logged(

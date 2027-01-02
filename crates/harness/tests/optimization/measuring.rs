@@ -6,7 +6,10 @@ use harness::log::{ComparedRules, Measurement, ProgramProblem, ProgramResult};
 use isa_spec::cost::CostTable;
 use toy_isas::toymin;
 
-use super::{accepting::accept_and_work, *};
+use super::{
+    accepting::{accept_and_work, together},
+    *,
+};
 
 #[path = "../common/measured.rs"]
 mod measured;
@@ -844,6 +847,176 @@ fn a_killed_library_function_gives_no_result() {
         panic!("no numbers");
     };
     assert_eq!(compared.broken_functions, []);
+}
+
+const NO_MEMORY: &str = "LLVM ERROR: out of memory";
+
+/// Replaces a rule, so that the stand-in knows the programs with this submission.
+fn submit_without_shl(run: &Optimization) {
+    let old = id(run, "a", "shl_constant");
+    submit(run, "a", ADD_SUB, json!([old])).unwrap();
+}
+
+/// Q664: with the accepted rules, this function failed once without memory, and the submission
+/// really breaks it. The agent sees only the later result.
+#[test]
+fn a_library_function_without_memory_hides_no_broken_one() {
+    let test = Test::new("library-accepted");
+    // No program needs it, so the optimization starts.
+    test.stand_in.write("library-once", NO_MEMORY);
+    test.stand_in.write("library-lost-without-shl_constant", "");
+    let run = test.start();
+    submit_without_shl(&run);
+    let shown = finish(&run, "a", 1);
+    assert_eq!(shown["state"], "measured", "{shown}");
+    let failures = test.failures();
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    for part in ["with the accepted rules, the library function", NO_MEMORY] {
+        assert!(failures[0].contains(part), "{failures:?}");
+    }
+    let compared = test.compared();
+    assert_eq!((compared.len(), compared[0].broken_functions.len()), (1, 1));
+    let answer = accept_and_work(&run, "a", 1).unwrap();
+    assert_eq!(answer["is_accepted"], false, "{answer}");
+    assert_eq!(reasons(&test.folder).0, [Reason::LostFunction]);
+}
+
+/// Before, this submission was refused because of the function.
+#[test]
+fn a_library_function_without_memory_is_measured_again() {
+    let test = Test::new("library-submission");
+    let run = test.start();
+    test.stand_in
+        .write("library-once-without-shl_constant", NO_MEMORY);
+    submit_without_shl(&run);
+    assert_eq!(finish(&run, "a", 1)["state"], "measured");
+    let failures = test.failures();
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert!(failures[0].starts_with("the library function"));
+    let compared = test.compared();
+    assert_eq!(
+        (compared.len(), &compared[0].broken_functions),
+        (1, &vec![])
+    );
+}
+
+/// The agent hears that its rules are not the reason, and the next submission gets new functions
+/// for both sides.
+#[test]
+fn a_library_function_that_fails_twice_gives_no_result() {
+    for (name, is_at_start) in [("both", true), ("submission", false)] {
+        let test = Test::new(&format!("library-twice-{name}"));
+        let write = || test.stand_in.write("internal-error-library", NO_MEMORY);
+        if is_at_start {
+            write();
+        }
+        let run = test.start();
+        write();
+        submit(&run, "a", ADD_SUB, json!([])).unwrap();
+        let shown = finish(&run, "a", 1);
+        assert_eq!(shown["state"], "not_measured", "{name}: {shown}");
+        let why = shown["not_measured"].as_str().unwrap();
+        assert!(why.contains("Your rules are not the reason"), "{why}");
+        assert!(!shown.to_string().contains("memory"), "{shown}");
+        let failures = test.failures();
+        assert_eq!(failures.len(), 2, "{name}: {failures:?}");
+        assert!(failures.iter().all(|why| why.contains(NO_MEMORY)));
+        assert!(matches!(
+            test.results()[..],
+            [(_, Measurement::ToolFailed { .. })]
+        ));
+        test.stand_in.remove("internal-error-library");
+        submit(&run, "a", DOUBLE, json!([])).unwrap();
+        assert_eq!(finish(&run, "a", 2)["state"], "measured", "{name}");
+        assert_eq!(test.failures().len(), 2, "{name}");
+        let (_, Measurement::Compared(compared)) = test.results().remove(1) else {
+            panic!("no numbers");
+        };
+        assert_eq!(compared.broken_functions, []);
+        let is_note = |note: &String| note.contains("library function");
+        assert!(!compared.notes.iter().any(is_note), "{:?}", compared.notes);
+    }
+}
+
+/// Q450: another measurement could hide it. The next submission gets new functions anyway.
+#[test]
+fn a_wrong_result_stays_if_a_library_function_has_no_memory() {
+    let test = Test::new("library-and-wrong");
+    test.stand_in
+        .write("with/or_or-1-O2", program(RUNS, OTHERS, 3));
+    test.stand_in.write("library-once", NO_MEMORY);
+    let run = test.start();
+    submit(&run, "a", OR_SAME, json!([])).unwrap();
+    assert_eq!(finish(&run, "a", 1)["state"], "measured");
+    assert_eq!(
+        test.compared()[0].wrong_results(),
+        ["second at -O2 with the submission"]
+    );
+    submit(&run, "a", DOUBLE, json!([])).unwrap();
+    assert_eq!(finish(&run, "a", 2)["state"], "measured");
+    assert_eq!(test.compared().len(), 2);
+    assert_eq!(test.failures(), [""; 0]);
+}
+
+/// Then it can come twice more. A result of an older program, which only has a note about such
+/// a function, still counts.
+#[test]
+fn a_restart_after_a_library_function_without_memory() {
+    let test = Test::new("library-restart");
+    let run = test.start();
+    submit(&run, "a", ADD_SUB, json!([])).unwrap();
+    test.stand_in.write("internal-error-library", NO_MEMORY);
+    wait_for("the first failure", || {
+        run.work().unwrap();
+        !test.failures().is_empty()
+    });
+    assert_eq!(test.results().len(), 0);
+    drop(run);
+    test.stand_in.remove("internal-error-library");
+    let run = test.resume();
+    assert_eq!(finish(&run, "a", 1)["state"], "measured");
+    assert_eq!(test.failures().len(), 1);
+    drop(run);
+
+    let text = fs::read_to_string(log(&test.folder)).unwrap();
+    let all = text.lines().map(|line| {
+        let mut line: Value = serde_json::from_str(line).unwrap();
+        let notes = line.pointer_mut("/event/optimization/measured/result/compared/notes");
+        if let Some(notes) = notes {
+            *notes = json!([format!(
+                "the library function f does not compile: {NO_MEMORY}"
+            )]);
+        }
+        format!("{line}\n")
+    });
+    fs::write(log(&test.folder), all.collect::<String>()).unwrap();
+    assert_eq!(test.compared()[0].notes.len(), 1);
+    let run = test.resume();
+    assert_eq!(finish(&run, "a", 1)["state"], "measured");
+    let answer = accept_and_work(&run, "a", 1).unwrap();
+    assert_eq!(answer["is_accepted"], true, "{answer}");
+    assert_eq!((test.results().len(), test.failures().len()), (1, 1));
+}
+
+/// `accept` waits for the new result, and not for the failure before it.
+#[test]
+fn accepting_measures_again_after_a_library_function_without_memory() {
+    let test = Test::new("library-accept");
+    let run = test.start();
+    for (number, rule) in [(1, DOUBLE), (2, SMALLER)] {
+        submit(&run, "a", rule, json!([])).unwrap();
+        assert_eq!(finish(&run, "a", number)["state"], "measured");
+    }
+    together(&test, "double+smaller", 5, 0);
+    let answer = accept_and_work(&run, "a", 1).unwrap();
+    assert_eq!(answer["is_accepted"], true, "{answer}");
+    drop(run);
+    // So the accepted rules are made again.
+    test.stand_in.write("library-once", NO_MEMORY);
+    let run = test.resume();
+    let answer = accept_and_work(&run, "a", 2).unwrap();
+    assert_eq!(answer["is_accepted"], true, "{answer}");
+    assert_eq!(test.failures().len(), 1);
 }
 
 /// LLVM keeps the register classes of all earlier submissions. No rule for this ISA needs a new
