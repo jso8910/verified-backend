@@ -175,9 +175,9 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-[Q665 to Q668](questions.md) are open: two details of the six runs of Q645, which must be answered before they start, whether Sonnet and Opus get a third run, when the budget counts shortened conversations, and how the refusal of Q647 names ideas, which #184 waits for. [The one measurement of these runs on the hidden half](decisions.md#test-programs) waits for the designer's own message after the sixth run.
+No question is open. [The one measurement of the hidden half](#the-measurement-of-the-hidden-half) is ordered.
 
-Q402 to Q532, Q534 to Q577 and Q579 to Q661 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q664.
+Q402 to Q532, Q534 to Q577 and Q579 to Q668 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q669.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
@@ -1076,6 +1076,12 @@ From the designer, in the chat of the coordinator, recorded on 1 January 2027, 2
 >
 > This is only for these six runs, not for the Opus run of Q648 or for measuring the hidden half.
 
+### The measurement of the hidden half
+
+From the designer, in the chat of the coordinator, recorded on 2 January 2027, 0:32:
+
+> The comparison of the three models is over, with no third run. Measure the hidden half once now for the final rules of all six runs, compared with the 650 starting rules, as decided in Q627 to Q630. Show only the means, never single programs.
+
 ## 4. Decisions
 
 In the order in which the designer made them, since this work began:
@@ -1476,6 +1482,8 @@ In the order in which the designer made them, since this work began:
   - Three ideas go on the list of [future work](next-steps.md#future-experiments): runs on ARM, an experiment with signal processing, and compilers for restricted ISAs. Nothing of it is built or started.
 - 1 January 2027, 22:52, passed on by vb-advisor ("ok sounds good."): Q663 a, with [another wording](decisions.md#details-of-the-optimization-harness) of the sentence about comparisons in both prompts.
 - 1 January 2027, 23:52, passed on by vb-advisor ("sounds good."): Q664 a, [library functions that fail because of the tool](decisions.md#details-of-the-optimization-harness) are treated like programs. Not built yet.
+- 2 January 2027, 0:30, from the designer in the chat of the coordinator: Q666 a, no third run for Sonnet and Opus, and [the order to measure the hidden half once](#the-measurement-of-the-hidden-half).
+- 2 January 2027, 0:31, passed on by vb-advisor ("good on all qs"): Q665 1a and 2a, [the six runs of Q645](decisions.md#runs-of-the-optimization-harness) all have the table of Q646 and alternate. Q666 a again. Q667 a, [the budget counts a shortened conversation at once](decisions.md#the-runner). Q668 a, [the refusal of an early end](decisions.md#runs-of-the-optimization-harness) names the notes of each area and how to read them.
 
 ## 5. Merged pull requests
 
@@ -1618,6 +1626,7 @@ Committed directly to main:
 - 1 January 2027, 20:38: [#182](https://github.com/jso8910/verified-backend/pull/182), `8e2b333`: [#177](https://github.com/jso8910/verified-backend/pull/177), [#180](https://github.com/jso8910/verified-backend/pull/180) and [#181](https://github.com/jso8910/verified-backend/pull/181) together. Shares of the cycles (switched off), contradicted rules in later runs, a limit for the search for circles, flags that a function must restore, and `vb hidden-half`. The complete tests passed, except two tests that ran out of time on the busy server: one passed alone, and one was corrected without a higher limit and then passed. The generated files are the same as before for all eight ISAs, so `mc` ran only on RV32IM. Not tested: `vb hidden-half` with real programs of a hidden group. No other agent has reviewed the small correction of the test yet.
   - **A test rule and a rule of LLVM undid each other** in `random_mixes` on toyshort, up to the limit of steps. No program was wrong. Main can do the same with a small program. Only the test rule `distribute` changed, and its form with two registers is no longer tested.
   - **Tests:** the complete `cargo test`, and `mc` on OpenRISC, ARM and toyshort, all on `7c241d6`. Then the tests that the two later corrections affect, on all eight ISAs for the last one, and the protected test on `d493abf`. `mc` on the other five ISAs runs after the merge.
+- 2 January 2027, 0:15: [#179](https://github.com/jso8910/verified-backend/pull/179), `eed9f78`. `vb better-rules` takes better rules of a new search into a finished run. A rule is now compared in two ways before it replaces another one or is removed (Q649, Q650): with the rules that can replace it everywhere, and with all rules, like the real compiler. Two reviews, the second one strict. The tests of `harness`, `runner` and `cli` passed on the server, and the protected test and all tests of the runner here. The generated compiler is the same, so `mc` did not run again. **Not used on a real run yet:** a new rule that fits more constants can still beat a cheaper last resort, which the next change of the compiler corrects.
 
 ## 6. Problems
 
