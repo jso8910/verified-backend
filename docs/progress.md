@@ -175,7 +175,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-[Q665 and Q666](questions.md) are open: two details of the six runs of Q645, which must be answered before they start, and whether Sonnet and Opus get a third run. [The one measurement of these runs on the hidden half](decisions.md#test-programs) waits for the designer's own message after the sixth run.
+[Q665 to Q667](questions.md) are open: two details of the six runs of Q645, which must be answered before they start, whether Sonnet and Opus get a third run, and when the budget counts shortened conversations. [The one measurement of these runs on the hidden half](decisions.md#test-programs) waits for the designer's own message after the sixth run.
 
 Q402 to Q532, Q534 to Q577 and Q579 to Q661 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q664.
 

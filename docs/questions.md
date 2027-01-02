@@ -6,9 +6,9 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-The next question is Q667.
+The next question is Q668.
 
-**Q665 must be answered before the six runs of Q645 start.** Nothing waits for it before that. Q666 blocks nothing, but no run of the comparison may start after 3 January, 12:00.
+**Q665 must be answered before the six runs of Q645 start.** Nothing waits for it before that. Q667 must be answered before the next run with Sonnet or Opus. Q666 blocks nothing, but no run of the comparison may start after 3 January, 12:00.
 
 ## Q665: Two details of the six runs of Q645
 
@@ -33,8 +33,16 @@ b) First the three with it, then the three without.
 | Sonnet 5.6 | -5.78% (-5.78, -5.78) | -4.71% (-4.49, -4.93) | $26.88 |
 | Opus 5.6 | -5.41% (-7.14, -3.64) | -5.32% (-6.39, -4.24) | $95.57 |
 
-Most of the difference between the two runs of Opus has one cause: Opus 2 kept three bad `select` rules of the start. Removing them brought 3.8% fewer cycles in Opus 1. [The tool will soon remove such rules itself](decisions.md#runs-of-the-optimization-harness), before the agents start (Q644).
+Most of the difference between the two runs of Opus probably has one cause: Opus 2 kept three bad `select` rules of the start. Removing them brought 3.8% fewer cycles in Opus 1. [The tool will soon remove such rules itself](decisions.md#runs-of-the-optimization-harness), before the agents start (Q644).
 
 a) **(recommended)** No third run. It would mostly test again whether an agent finds these three rules, and soon that no longer depends on the agent. Sonnet was as good for about a quarter of the price, and more even. Which model finds better new rules is a question for runs after Q644, such as those planned in Q648.
-b) One more run each, with the same version and limits: at most $24 and $48, and about three hours. Three runs are still few, but one unusual run then counts less.
+b) One more run each, with the same version and limits: at most $24 and $48, and about three hours. Because of Q667, each can cost about 2% more. Three runs are still few, but one unusual run then counts less.
 c) Only a third run of Opus, at most $48, because only its two runs differ much.
+
+## Q667: When does the budget count a shortened conversation?
+
+With Sonnet and Opus, Claude Code replaces a long conversation by a summary. It reports the tokens for this only when the agent ends, so the runner notices them late. In Opus 2 these were 28 summaries with 1.51 million weighted tokens, 12% of the budget. The last agent had five of them, and the run ended at 101.7%: $48.81 instead of at most $48. In Sonnet 2 they were 0.52 million. Haiku is not affected, because its conversations end before (0 summaries in Haiku 2).
+
+a) **(recommended)** The runner estimates these tokens as soon as the summary is there, and replaces the estimate by the exact number when the agent ends. Claude Code's message names the length before and after. The estimate takes the full price for reading, so it is rather too high. Runs then stop a little earlier, and nearly never above the limit. An agent's own limit counts them in time too.
+b) As now, and each order for a run says that it can cost about 2% more.
+c) The reserve for the report gets larger by the same amount. The total then holds more often, but agents still go above their own limits.
