@@ -1061,6 +1061,21 @@ Given on 1 January 2027, about 13:35, in the coordinator's chat. [The plan](deci
 
 Shortened on the same day, at about 18:40: two runs for each model, so six in total. [The decision](decisions.md#runs-of-the-optimization-harness) has the details.
 
+### The six runs with and without "where the time goes"
+
+From the designer, in the chat of the coordinator, recorded on 1 January 2027, 23:56:
+
+> I give my OK in advance for the six Haiku 5.5 runs of Q645 on RV32IM: three with "where the time goes" and three without, at most $1.20 each, $7.20 in total.
+>
+> Start them without asking me again once all of this is true:
+> - #179, #183, the removal of bad start rules, the last resort by cost, and Q646/Q647 are merged, with their reviews and complete tests passed.
+> - The first tries of the new tools without an LLM and the start with the fake client worked.
+> - The prompts contain only texts that I approved, or that you were allowed to settle yourself. I don't need to read the final prompts before these six runs. Save them, so that I can read them later.
+>
+> Run them one after the other. If a result is wrong, a proof contradicts itself, or the tool fails, stop and tell me. If one of these conditions isn't met, or something needs a new decision, wait for me.
+>
+> This is only for these six runs, not for the Opus run of Q648 or for measuring the hidden half.
+
 ## 4. Decisions
 
 In the order in which the designer made them, since this work began:
