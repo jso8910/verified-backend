@@ -175,9 +175,9 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-[Q669](questions.md) is open: may the compiler stop if branches for a `select` are too deep inside each other? [The one measurement of the hidden half](harnesses.md#the-same-runs-on-the-hidden-half) is done.
+No question is open. [The one measurement of the hidden half](harnesses.md#the-same-runs-on-the-hidden-half) is done.
 
-Q402 to Q532, Q534 to Q577 and Q579 to Q668 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q670.
+Q402 to Q532, Q534 to Q577 and Q579 to Q669 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q670.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
@@ -1484,6 +1484,7 @@ In the order in which the designer made them, since this work began:
 - 1 January 2027, 23:52, passed on by vb-advisor ("sounds good."): Q664 a, [library functions that fail because of the tool](decisions.md#details-of-the-optimization-harness) are treated like programs. Not built yet.
 - 2 January 2027, 0:30, from the designer in the chat of the coordinator: Q666 a, no third run for Sonnet and Opus, and [the order to measure the hidden half once](#the-measurement-of-the-hidden-half).
 - 2 January 2027, 0:31, passed on by vb-advisor ("good on all qs"): Q665 1a and 2a, [the six runs of Q645](decisions.md#runs-of-the-optimization-harness) all have the table of Q646 and alternate. Q666 a again. Q667 a, [the budget counts a shortened conversation at once](decisions.md#the-runner). Q668 a, [the refusal of an early end](decisions.md#runs-of-the-optimization-harness) names the notes of each area and how to read them.
+- 2 January 2027, 0:41, passed on by vb-advisor: Q669 a ("yes sounds good"), [at most 1,000 branches for a `select` inside each other](decisions.md#choosing-by-the-cost-of-whole-expressions). And [Sonnet instead of Opus for planned runs](decisions.md#runs-of-the-optimization-harness) ("also let's replace opus runs with sonnet. / we may want to consider reevaluating later (eg seeing if opus can perhaps pull a tiny bit extra performance) but for now this is what we should do"). This changes the one run of Q648, and starts no run.
 
 ## 5. Merged pull requests
 
