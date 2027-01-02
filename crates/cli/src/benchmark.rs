@@ -50,9 +50,9 @@ pub fn names_program(text: &str) -> Result<bool, String> {
     Ok(programs.any(|program| text.has_words(program.suite) || text.has_words(program.name)))
 }
 
-/// The programs of a suite in the list, sorted.
-fn programs(suite: &str) -> Result<Vec<&'static str>, String> {
-    let groups = read(LIST)?;
+/// The programs of a suite in `list`, sorted.
+fn programs<'a>(list: &'a str, suite: &str) -> Result<Vec<&'a str>, String> {
+    let groups = read(list)?;
     let programs = groups.into_iter().flat_map(|group| group.programs);
     let programs = programs.filter(|program| program.suite == suite);
     let mut names: Vec<_> = programs.map(|program| program.name).collect();
@@ -60,16 +60,17 @@ fn programs(suite: &str) -> Result<Vec<&'static str>, String> {
     Ok(names)
 }
 
-/// Checks that the list has exactly the programs of a suite that were downloaded.
-pub fn check_programs(suite: &str, present: &[&str]) -> Result<(), String> {
+/// Checks that `list` has exactly the programs of a suite that were downloaded. This is about both
+/// halves, so the error does not say which programs are hidden.
+pub fn check_programs(list: &str, suite: &str, present: &[&str]) -> Result<(), String> {
     let mut present = present.to_vec();
     present.sort();
-    let listed = programs(suite)?;
+    let listed = programs(list, suite)?;
     if listed == present {
         return Ok(());
     }
     Err(format!(
-        "tests/benchmark.txt has other programs of {suite}: {listed:?} instead of {present:?}"
+        "the list of the benchmark has other programs of {suite}: {listed:?} instead of {present:?}"
     ))
 }
 
@@ -183,6 +184,16 @@ pub fn pairs<'a>(groups: &[Group<'a>]) -> Result<Vec<Pair<'a>>, String> {
 /// **No error has a name or a line of the file,** only numbers (Q451). The missing groups are the
 /// hidden ones, and nobody knows what a wrong file has.
 pub fn visible<'a>(list: &'a str, names: &str) -> Result<Vec<Group<'a>>, String> {
+    half(list, names, true)
+}
+
+/// The same for **the hidden groups:** the other one of each pair. Only `vb hidden-half` may call
+/// this. Nobody may see the result, or anything about a single group or program in it.
+pub fn hidden<'a>(list: &'a str, names: &str) -> Result<Vec<Group<'a>>, String> {
+    half(list, names, false)
+}
+
+fn half<'a>(list: &'a str, names: &str, is_visible: bool) -> Result<Vec<Group<'a>>, String> {
     let mut groups = read(list)?;
     let pairs = pairs(&groups)?;
     let lines = (1..).zip(names.lines().map(str::trim_end));
@@ -214,7 +225,9 @@ pub fn visible<'a>(list: &'a str, names: &str) -> Result<Vec<Group<'a>>, String>
         group
             .programs
             .retain(|program| why_not_measured(program).is_none());
-        chosen.contains(group.name) && !group.programs.is_empty()
+        let is_counted = pairs.iter().flatten().any(|name| *name == group.name);
+        let is_chosen = is_counted && chosen.contains(group.name) == is_visible;
+        is_chosen && !group.programs.is_empty()
     });
     Ok(groups)
 }
@@ -251,14 +264,20 @@ fn only_the_visible_groups_are_measured() {
         integer: c\n  Embench c 10000 200000001 15000\n\
         floating point: d\n  Embench d 10000 200000001 15000\n\
         integer: tiny\n  Embench tiny 1 2 1\n";
-    let found = |names: &str| {
-        let groups = visible(list, names)?;
+    let found_by = |half: fn(&'static str, &str) -> _, names: &str| {
+        let groups: Vec<Group> = half(list, names)?;
         let names = groups.iter().map(|group| {
             let programs = group.programs.iter().map(|program| program.name);
             (group.name, programs.collect::<Vec<_>>())
         });
         Ok::<_, String>(names.collect::<Vec<_>>())
     };
+    let found = |names: &str| found_by(visible, names);
+    let other = |names: &str| found_by(hidden, names);
+    assert_eq!(other("d\na\n"), Ok(vec![("b, too", vec!["b"])]));
+    assert_eq!(other("b, too\nd\n"), Ok(vec![("a", vec!["a"])]));
+    assert_eq!(other("a\n"), found("a\n"));
+    assert!(other("a\n").is_err());
     assert_eq!(found("# x\n\nd\na\n"), Ok(vec![("a", vec!["a"])]));
     assert_eq!(found("b, too\nc\n"), Ok(vec![("b, too", vec!["b"])]));
     let long = |name| format!("Embench {name}: too long for the simulator on one of the ISAs");
@@ -299,7 +318,7 @@ fn a_program_is_known_by_its_suite_and_name() {
 #[test]
 fn the_list_is_right() {
     let groups = read(LIST).unwrap();
-    let count = |suite| programs(suite).unwrap().len();
+    let count = |suite| programs(LIST, suite).unwrap().len();
     assert_eq!(SUITES.map(count), [19, 55, 10]);
     assert_eq!(groups.len(), 52);
 }
@@ -418,10 +437,10 @@ fn wrong_lists_are_errors() {
 }
 
 #[test]
-#[should_panic(expected = "tests/benchmark.txt has other programs of TACLeBench")]
+#[should_panic(expected = "the list of the benchmark has other programs of TACLeBench")]
 fn other_names_are_noticed() {
-    let mut present = programs("TACLeBench").unwrap();
+    let mut present = programs(LIST, "TACLeBench").unwrap();
     let mpeg2 = present.iter_mut().find(|name| **name == "mpeg2");
     *mpeg2.unwrap() = "mpeg3";
-    check_programs("TACLeBench", &present).unwrap();
+    check_programs(LIST, "TACLeBench", &present).unwrap();
 }
