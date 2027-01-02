@@ -123,8 +123,8 @@ pub struct Options {
     /// optimization that measures, and starts from the run itself, needs
     /// [`Optimization::try_start_rules`] before its agents. To continue, it is not needed.
     pub keeps_start_rules: bool,
-    /// Whether agents and the orchestrator see which share of the cycles each rule takes. If
-    /// not, nobody hears of it, and nothing is measured in the background. Only the answer to a
+    /// Whether agents and the orchestrator see which share of the cycles each rule takes, and
+    /// in how many places it is used. If not, nobody hears of it, and nothing is measured in the background. Only the answer to a
     /// slower submission still shows which shares changed. To continue, it is not needed,
     /// because the first line of the log says it, see [`Optimization::shows_shares`].
     pub shows_shares: bool,

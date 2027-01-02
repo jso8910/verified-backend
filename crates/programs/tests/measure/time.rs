@@ -240,7 +240,6 @@ fn wrong_marks_are_errors() {
     );
 }
 
-/// The last four bytes of `movi32` can look like another instruction.
 /// The functions of a file are linked together, and each has its own numbers. These count
 /// places, so it does not matter that the code at two of them never runs.
 #[test]
@@ -295,6 +294,7 @@ fn wrong_numbers_of_uses_are_errors() {
     assert_eq!(time_of(&file, recording()), Err(error.into()));
 }
 
+/// The last four bytes of `movi32` can look like another instruction.
 #[test]
 fn a_mark_inside_a_long_instruction_is_an_error() {
     let (toy, abi) = (Toy::new(toymixed::machine()), toymixed::abi());

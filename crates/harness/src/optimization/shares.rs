@@ -1,6 +1,7 @@
-//! Which share of the cycles belongs to each accepted rule, and how often it is used: measured in the background, while no
-//! submission waits, and shown by `time_shares` and `list_rules`. Nobody decides anything with
-//! it, and it says nothing about whether a rule is right.
+//! Which share of the cycles belongs to each accepted rule, and in how many places it is used:
+//! measured in the background, while no submission waits. `time_shares` shows the shares, and
+//! `list_rules` both. Nobody decides anything with them, and they say nothing about whether a
+//! rule is right.
 //!
 //! The names of programs and groups never leave [`Measurer::shares`], except for the log.
 use std::{
