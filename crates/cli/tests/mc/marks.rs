@@ -628,10 +628,10 @@ pub fn check_operations(isa: &str, model: &TargetModel, tools: &Tools) {
         (
             "swapped",
             &[
-                ("(and _ #_)", [1, 0]),
-                ("(and #_ _)", [1, 0]),
-                ("(or (and _ #_) _)", [2, 0]),
-                ("(or _ (and _ #_))", [2, 0]),
+                // The pattern of the rule, and the same as the program has it.
+                ("(branch (eq (xor (add _ #_) _) (xor _ #_)) _)", [3, 0]),
+                ("(branch (eq (xor _ #_) (xor _ (add _ #_))) _)", [3, 0]),
+                ("(branch (eq (xor _ (sub _ _)) _) _)", [0, 0]),
             ],
         ),
         (
@@ -808,17 +808,33 @@ pub fn check_operations(isa: &str, model: &TargetModel, tools: &Tools) {
                 &["branch_lts", "branch_lts"],
             )],
         ),
-        // The compiler also tries the operands the other way round.
+        // The comparison and both `xor` have their operands the other way round than the rule.
         (
             "swapped",
-            "define i32 @f(i32 %a, i32 %b) {
-               %x = and i32 %a, 12
-               %y = or i32 %b, %x
-               ret i32 %y
+            "define void @f(i32 %a, i32 %b, ptr %p) {
+               %sum = add i32 %a, 81
+               %left = xor i32 %b, %sum
+               %right = xor i32 %b, 5
+               %c = icmp eq i32 %right, %left
+               br i1 %c, label %two, label %one
+             one:
+               store volatile i32 %a, ptr %p
+               br label %two
+             two:
+               ret void
              }",
             &[
-                (&["(and $_ 12)"], &["constant_small", "and"]),
-                (&["(or $_ (and $_ 12))"], &["or"]),
+                (
+                    &[
+                        "(add $_ 81)",
+                        "(xor $_ (add $_ 81))",
+                        "(xor $_ 5)",
+                        "(eq (xor $_ 5) (xor $_ (add $_ 81)))",
+                        "(branch (eq (xor $_ 5) (xor $_ (add $_ 81))) @_)",
+                    ],
+                    &[test_rules::LIKE_A_PURPOSE; 3],
+                ),
+                (&["(store32 $_ $_)"], &["store32_offset"]),
             ],
         ),
         (
