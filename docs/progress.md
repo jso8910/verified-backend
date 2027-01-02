@@ -6,7 +6,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 
 ## 1. Current state
 
-*1 January 2027*
+*2 January 2027, 2:15*
 
 - **Phase:** B. Phase A is finished since 30 December 2026, 14:09 ([summary](#phase-a-steps-1-to-3)).
 - **At most four agents write code, and three review,** until 3 January, 18:00, and then only small finishing work follows until 7 January ([details](#the-end-of-phase-a-and-more-agents)). At most two [helpers for the coordinator](#helpers-for-the-coordinator) come on top.
@@ -44,6 +44,8 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
   - **Since 16:50 also merged:** the prover forgets flags that an instruction does not need, and the gaps for contradictions between a run and its optimizations are closed ([#178](https://github.com/jso8910/verified-backend/pull/178)). The runs of the comparison do not use this.
   - **Since 18:58 also merged:** LLVM calculates constants again ([#176](https://github.com/jso8910/verified-backend/pull/176)). The runs of the comparison do not use this either.
   - **Since 20:38 also merged:** the command that measures the hidden half and prints only means, contradicted rules and circles in later runs, and the share of the cycles of each rule, which is still switched off ([#182](https://github.com/jso8910/verified-backend/pull/182)). The hidden half is measured only after the designer's own message, once the sixth run has ended.
+  - **On 2 January also merged:** better rules of a new search for a finished run ([#179](https://github.com/jso8910/verified-backend/pull/179), 0:15), [the removal of bad rules of the start](harnesses.md#removing-rules-of-the-start) ([#185](https://github.com/jso8910/verified-backend/pull/185), 0:36; its first real pass is done), and an early end that is refused once, with the shares as an option of a run ([#186](https://github.com/jso8910/verified-backend/pull/186), 2:08).
+  - **Next: [the six runs with Haiku](#the-six-runs-with-and-without-where-the-time-goes).** They wait only for the last resorts that win by cost (Q337, Q651 to Q653), and for dry starts on the final version. That change is reviewed, and no program was wrong. But with the rules of the second Opus run, the compiler needs 16 times as long, because the same questions come again inside of circles. A correction is in work.
   - **Choosing by the cost of whole expressions [is merged](https://github.com/jso8910/verified-backend/pull/144)** (C1, 15:15): the compiler and the work list take the rules that need the fewest cycles together.
   - **The changes after the practice run are merged** ([#142](https://github.com/jso8910/verified-backend/pull/142), 14:35): fewer questions for the orchestrator, shorter answers, and the texts of Q415. Steps of a proof in the optimization harness [are merged](https://github.com/jso8910/verified-backend/pull/141) (13:06), and no prompt offers them yet.
   - **[The protected test](decisions.md#the-isa-that-nobody-used) of the unseen ISA** passes again, also on the server. There, an earlier version had failed at another line once. This was not repeated, and its reason is not known.
@@ -177,7 +179,7 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 
 No question is open. [The one measurement of the hidden half](harnesses.md#the-same-runs-on-the-hidden-half) is done.
 
-Q402 to Q532, Q534 to Q577 and Q579 to Q669 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q670.
+Q402 to Q532, Q534 to Q577 and Q579 to Q671 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q672.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
@@ -1485,6 +1487,7 @@ In the order in which the designer made them, since this work began:
 - 2 January 2027, 0:30, from the designer in the chat of the coordinator: Q666 a, no third run for Sonnet and Opus, and [the order to measure the hidden half once](#the-measurement-of-the-hidden-half).
 - 2 January 2027, 0:31, passed on by vb-advisor ("good on all qs"): Q665 1a and 2a, [the six runs of Q645](decisions.md#runs-of-the-optimization-harness) all have the table of Q646 and alternate. Q666 a again. Q667 a, [the budget counts a shortened conversation at once](decisions.md#the-runner). Q668 a, [the refusal of an early end](decisions.md#runs-of-the-optimization-harness) names the notes of each area and how to read them.
 - 2 January 2027, 0:41, passed on by vb-advisor: Q669 a ("yes sounds good"), [at most 1,000 branches for a `select` inside each other](decisions.md#choosing-by-the-cost-of-whole-expressions). And [Sonnet instead of Opus for planned runs](decisions.md#runs-of-the-optimization-harness) ("also let's replace opus runs with sonnet. / we may want to consider reevaluating later (eg seeing if opus can perhaps pull a tiny bit extra performance) but for now this is what we should do"). This changes the one run of Q648, and starts no run.
+- 2 January 2027, 2:17, passed on by vb-advisor: [how often each rule is used, and a tool for the cycles of a pattern](decisions.md#harnesses-for-the-llm), come soon, with a normal review ("let's do this soon"). Q670 a and Q671 a ("agree"): only with `--with-shares`, and the agent of the final report does not get the tool.
 
 ## 5. Merged pull requests
 
@@ -1629,6 +1632,7 @@ Committed directly to main:
   - **Tests:** the complete `cargo test`, and `mc` on OpenRISC, ARM and toyshort, all on `7c241d6`. Then the tests that the two later corrections affect, on all eight ISAs for the last one, and the protected test on `d493abf`. `mc` on the other five ISAs runs after the merge.
 - 2 January 2027, 0:15: [#179](https://github.com/jso8910/verified-backend/pull/179), `eed9f78`. `vb better-rules` takes better rules of a new search into a finished run. A rule is now compared in two ways before it replaces another one or is removed (Q649, Q650): with the rules that can replace it everywhere, and with all rules, like the real compiler. Two reviews, the second one strict. The tests of `harness`, `runner` and `cli` passed on the server, and the protected test and all tests of the runner here. The generated compiler is the same, so `mc` did not run again. **Not used on a real run yet:** a new rule that fits more constants can still beat a cheaper last resort, which the next change of the compiler corrects.
 - 2 January 2027, 0:36: [#185](https://github.com/jso8910/verified-backend/pull/185), `55d8194`, with #183. [The tool removes rules of bad optional operations](harnesses.md#removing-rules-of-the-start) before the agents start (Q644), and the shares of the rules are measured with a real compiler. Two reviews for the removal and one for the shares. All tests of `harness`, `runner` and `cli` passed, and the protected test. Removing rules with a real compiler is tried next, without an LLM.
+- 2 January 2027, 2:08: [#186](https://github.com/jso8910/verified-backend/pull/186), `d7c3898`, with [#184](https://github.com/jso8910/verified-backend/pull/184). The tool refuses the first `end_run` if much of the budget is left (Q647, Q668), a slower submission shows the rules whose share changed most (Q646), the shares are an option of a run (`--with-shares`, Q665), and a library function that fails because of the computer is tried once more (Q664). Four reviews. The tests of `harness`, `server`, `runner` and `cli` passed, the protected test too, and a practice with the real compiler on toymin, with and without the option. One proof ran out of time on the busy server and then passed alone.
 
 ## 6. Problems
 
