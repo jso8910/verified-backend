@@ -27,6 +27,7 @@ pub const AGENT: &[Tool] = &[
         "list_rules",
         text("list_rules")
     ),
+    TIME_SHARES,
     FIND_INSTRUCTIONS,
     CHECK,
     COMPILE,
@@ -68,6 +69,12 @@ const LIST_ALL_RULES: Tool = tool!(
     text("list_rules.orchestrator")
 );
 
+const TIME_SHARES: Tool = tool!(
+    TimeShares(TimeSharesArguments),
+    "time_shares",
+    text("time_shares")
+);
+
 const READ_ALL_NOTES: Tool = tool!(
     ReadAllNotes(ReadAllNotesArguments),
     "read_notes",
@@ -79,6 +86,7 @@ const READ_ALL_NOTES: Tool = tool!(
 pub const ORCHESTRATOR: &[Tool] = &[
     OVERVIEW,
     LIST_ALL_RULES,
+    TIME_SHARES,
     FIND_INSTRUCTIONS,
     READ_ALL_NOTES,
     tool!(
@@ -113,6 +121,21 @@ pub const REPORTER: &[Tool] = &[
         text("write_report")
     ),
 ];
+
+/// Those of these tools that an agent has. Without `shows_shares`, nobody hears of the tool for
+/// the shares of the rules, see [`crate::Options::shows_shares`].
+pub fn offered(tools: &[Tool], shows_shares: bool) -> Vec<Tool> {
+    let is_offered = |tool: &&Tool| shows_shares || tool.name != TIME_SHARES.name;
+    tools.iter().filter(is_offered).copied().collect()
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TimeSharesArguments {
+    #[serde(default)]
+    #[schemars(description = text("time_shares.after"))]
+    pub after: Option<String>,
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -655,9 +678,30 @@ pub struct ListedRule {
     pub rule: CurrentRule,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cost: Option<String>,
+    /// Of the cycles of the benchmark. Only if the optimization shows this, and if anything is
+    /// known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub share: Option<String>,
     /// Not for the orchestrator.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub is_in: Option<PatternIsIn>,
+}
+
+/// The shares of the accepted rules. It names no program and no group.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct TimeShares {
+    /// Which rules the numbers belong to, or why there are none.
+    pub measured: String,
+    /// A line for each rule, the largest share first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<String>,
+    /// How many come after these, and are not shown because the answer would be too long.
+    pub left_out: usize,
+    /// What belongs to none of these rules, and what overlaps with them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub others: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// The names of the notes of an agent.

@@ -227,7 +227,71 @@ The tool cannot yet show how often the benchmark uses a rule
 
 ### more rules
 
-These are not all rules that fit, and a complete list can be too long for your conversation. So first call this again with a `pattern`, or with a narrower one, such as `(add _ #_)`. Only if that is not enough, call this again with `{{name}}` as `after`, and leave the other arguments as they are: this shows the next rules. The tool cannot yet show how often the benchmark uses a rule
+These are not all rules that fit, and a complete list can be too long for your conversation. So first call this again with a `pattern`, or with a narrower one, such as `(add _ #_)`. Only if that is not enough, call this again with `{{name}}` as `after`, and leave the other arguments as they are: this shows the next rules
+
+### shares, unknown
+
+It is not known yet which share of the benchmark's cycles each rule takes. The tool measures this in the background, while no submission waits
+
+### shares, failed
+
+There are no shares now, because they could not be measured with the accepted rules. The tool tries again after the next accepted change
+
+### shares, current
+
+Measured with the rules that are accepted now
+
+### shares, one change newer
+
+Measured before the last accepted change
+
+### shares, changes newer
+
+Measured before the last {{count}} accepted changes
+
+### shares, in a list
+
+`time_shares` shows all rules, starting with the largest share
+
+### share
+
+{{share}} of the cycles, in {{groups}} of {{all}} groups
+
+### share, small
+
+less than 0.1%
+
+### share, none
+
+0% of the cycles, because none of its instructions ran in a group
+
+### share, new
+
+not known yet, because the rule is newer than the measurement
+
+### share, rewrite
+
+wrote no instruction itself. The tool cannot show yet how many cycles came from it
+
+### share, combine
+
+not known. It changes the program before instructions are chosen, and the tool cannot show yet how many cycles came from it
+
+### shares, old rules
+
+{{share}} of the cycles belonged to rules that were replaced or removed since then
+
+### shares, no rule
+
+{{share}} of the cycles belong to no rule: jumps, calls, returns, `nop`s and code that was written in assembly
+
+### shares, copies
+
+{{share}} of the cycles are for copies, spills, saved registers, the stack pointer and long jumps. They are already part of the shares of rules, so do not add them
+
+### more shares
+
+Call this again with `{{name}}` as `after` for the next rules
 
 ### no rule to go on
 

@@ -22,15 +22,19 @@ mod compare;
 mod list;
 mod mark;
 mod named;
+mod shares;
 mod stored;
 mod time;
 
 pub use compare::{
     Changed, Compared, Comparison, Group, GroupMeans, List, Measured, Ratios, Totals,
 };
-pub use list::{LEVELS, Library, Linked, OMIT_FRAME_POINTER, Outcome, Program, Rules, library};
+pub use list::{
+    LEVELS, Library, Linked, OMIT_FRAME_POINTER, Outcome, Program, Rules, library, library_until,
+};
 pub use mark::{Mark, Purpose};
 pub use named::{Named, named};
+pub use shares::{NoShares, Share, Shares};
 pub use time::{Time, Timed, loads_the_same, marks};
 
 /// What most of the time of a group of programs goes to.
@@ -167,7 +171,7 @@ impl<'a> Measure<'a> {
     ///
     /// **Never call this for the hidden half of the benchmark.** The file has the cycles of
     /// single programs, and these must not exist anywhere before the last run (Q284). **Not
-    /// calling it is not enough:**
+    /// calling it is not enough,** so `vb hidden-half` does more:
     /// - The folders of [`Rules::tools`] keep object files and linked files, and their names
     ///   have those of the programs. So does the folder that [`named`] gets, with the programs
     ///   that it runs on this machine. They must be deleted, also after an error or a panic.

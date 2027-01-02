@@ -44,6 +44,14 @@ Also show the accepted rules outside of your area. Comments are only shown in ru
 
 Shows the accepted rules, with their numbers and costs, such as `5 (8 bytes)`: 5 cycles, and the size. For a `combine` rule, these are the costs of its pattern and of its replacement with the rules that are accepted now. If they are `not calculated yet`, call this again later, and it goes on with them. The compiler uses all of them.
 
+### time_shares
+
+Shows which share of the benchmark's cycles at -O2 each accepted rule takes, the largest first, also for rules of other agents. Use it to find out where a better rule can save much. A rule has the cycles of the instructions that it wrote. The share is first calculated for each program, and then as the mean of each group of similar programs, and of all groups. So every group counts the same. All rules and the part without a rule are 100% together. If a rule occurs in only one or two groups, a better version may help only a few programs. The numbers are measured after accepted changes, when no submission waits, so they can be older than the rules. Then the answer says so.
+
+### time_shares.after
+
+Only the rules that come after the one with this name. If an answer does not show all rules, its note says which name shows the next ones.
+
 ### submit_change
 
 Submits a change of the accepted rules: rules to add, and rules that they replace or that are only removed. Name the note that explains the idea. All of it belongs together. This checks the rules, but not their proofs, and then returns with the number of the submission. The proofs are made while you go on. After them, all programs are compiled and run with the accepted rules and with the change, and `work_list` shows the numbers. A submission does not change the rules of the compiler: only `accept` does. If it is refused, the answer says why. There is no need to call `check` with the same rules before.

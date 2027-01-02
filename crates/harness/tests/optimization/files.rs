@@ -318,7 +318,13 @@ fn a_contradiction_is_in_the_files_of_every_optimization_with_the_rule() {
     let marked = |name: &str| marked(&test, name);
     let tell = || {
         let (model, rules) = (model("toymin"), finished(&test));
-        Optimization::tell_run(model, &test.folder, (RUN, "x"), &rules, false)
+        Optimization::tell_run(
+            model,
+            &test.folder,
+            (RUN, "x"),
+            &rules,
+            Beginning::Start { from: None },
+        )
     };
     assert_eq!(tell(), Ok(vec![]));
     assert_eq!((marked(NAME), marked(SECOND)), (0, 0));
@@ -470,7 +476,13 @@ fn nothing_is_written_if_another_optimization_has_a_contradiction() {
     // One that arrives right after the logs were read: the next one who reads them marks it.
     add_contradictions(&other, &[&double]);
     let (model, rules) = (model("toymin"), finished(&test));
-    let _ = Optimization::tell_run(model, &test.folder, (RUN, "x"), &rules, false);
+    let _ = Optimization::tell_run(
+        model,
+        &test.folder,
+        (RUN, "x"),
+        &rules,
+        Beginning::Start { from: None },
+    );
     assert_eq!(marked(&test, NAME), 1);
     let old = "are not written, and nobody may use the files that are there";
     let error = write().unwrap_err();

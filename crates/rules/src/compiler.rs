@@ -62,6 +62,11 @@ pub const MAX_REWRITES: usize = 20;
 /// warning, and our rules need at most 734 (31 December 2026).
 const MAX_STEPS_FOR_WARNING: usize = 2_000;
 
+/// So many steps are allowed to find out whether a rewrite leads back to itself (Q622). Our
+/// rules need at most 1,250. With more steps, three rewrites on Lanai needed hours, because
+/// each step can have a question to the solver.
+pub const MAX_STEPS_FOR_CYCLES: usize = 3_000;
+
 /// So many examples are tried before the question whether one other rule is better than a
 /// hidden one for all constants. This only saves time.
 const MAX_EXAMPLES_FOR_WARNING: usize = 10;
@@ -881,13 +886,14 @@ impl<'a> Compiler<'a> {
         selector.answer(&tree, outcome)
     }
 
-    /// Rewrites that lead back to each other, if a tree leads to some.
+    /// Rewrites that lead back to each other, if a tree leads to some. An error says why the
+    /// search gave up before it found any. Then nobody knows whether there are some.
     pub fn endless(
         &self,
         tree: Tree,
         constants: usize,
         result: Option<ArchitecturalRegister>,
-    ) -> Option<Endless> {
+    ) -> Result<Option<Endless>, String> {
         let free = Free::New {
             is_allocated: false,
         };
@@ -897,10 +903,14 @@ impl<'a> Compiler<'a> {
         // As soon as something has a way, the compiler does not need to go around. So these
         // rewrites are refused only if no other rule has one.
         selector.search.takes_any = true;
-        // An error is no answer to this question, and says nothing against what came
-        // before it.
+        selector.search.most_steps = MAX_STEPS_FOR_CYCLES;
+        // An error says nothing against what came before it. One that is no limit of the search
+        // is about the rules or the solver, and the caller hears of it elsewhere.
         let _ = selector.run(&tree, result, everything(constants));
-        selector.endless
+        match (selector.endless, selector.search.gave_up) {
+            (None, Some(why)) => Err(why),
+            (endless, _) => Ok(endless),
+        }
     }
 
     /// `shared` is as in [`Compiler::costs`]. The caller must keep the tree, see [`Program`].

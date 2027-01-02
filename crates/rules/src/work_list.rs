@@ -1317,28 +1317,45 @@ fn unique(names: &[String]) -> Vec<String> {
     names.cloned().collect()
 }
 
-/// Follows every rewrite, also those for operations that nothing covers yet. Rewrites
-/// that may end are not in the answer, however long they take: the list calls such an
-/// entry undecided. Neither are those after which another rule has a way, because the
-/// compiler takes that one.
-pub fn cycles(cases: &Arc<KnownCases>, rules: &RuleSet) -> Result<Vec<Cycle>, NoList> {
+/// What [`cycles`] has found.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Cycles {
+    pub found: Vec<Cycle>,
+    /// One for each rewrite whose search gave up, see
+    /// [`MAX_STEPS_FOR_CYCLES`](crate::compiler::MAX_STEPS_FOR_CYCLES).
+    pub undecided: Vec<Warning>,
+}
+
+/// Follows every rewrite, also those for operations that nothing covers yet. Rewrites that
+/// need more than [`MAX_REWRITES`](crate::compiler::MAX_REWRITES) inside each other are not in
+/// the answer: the list calls such an entry undecided. Neither are those after which another
+/// rule has a way, because the compiler takes that one.
+pub fn cycles(cases: &Arc<KnownCases>, rules: &RuleSet) -> Result<Cycles, NoList> {
     with_enough_stack(|| find_cycles(cases, rules))
 }
 
-fn find_cycles(cases: &Arc<KnownCases>, rules: &RuleSet) -> Result<Vec<Cycle>, NoList> {
+fn find_cycles(cases: &Arc<KnownCases>, rules: &RuleSet) -> Result<Cycles, NoList> {
     let compiler = Compiler::with_cases(cases, rules).map_err(NoList::Refused)?;
     let mut cycles: Vec<Cycle> = vec![];
+    let mut undecided: Vec<Warning> = vec![];
     for (index, rule) in compiler.rules().enumerate() {
         match rule.action {
             Action::Rewrite(_) => {}
             Action::Select(_) | Action::Combine(_) => continue,
         }
         for (tree, constants) in programs_of(&compiler, index).map_err(NoList::Refused)? {
-            let Some(Endless { cycle, example }) =
-                compiler.endless(tree, constants.len(), rule.into)
-            else {
-                continue;
-            };
+            let Endless { cycle, example } =
+                match compiler.endless(tree, constants.len(), rule.into) {
+                    Ok(Some(endless)) => endless,
+                    Ok(None) => continue,
+                    Err(_) => {
+                        let warning = Warning::may_be_endless(rule);
+                        if !undecided.contains(&warning) {
+                            undecided.push(warning);
+                        }
+                        continue;
+                    }
+                };
             let rules = unique(&cycle);
             let seen: BTreeSet<_> = rules.iter().cloned().collect();
             let is_known = |old: &Cycle| old.rules.iter().cloned().collect::<BTreeSet<_>>() == seen;
@@ -1353,7 +1370,10 @@ fn find_cycles(cases: &Arc<KnownCases>, rules: &RuleSet) -> Result<Vec<Cycle>, N
     }
     match compiler.failure() {
         Some(failure) => Err(failure.into()),
-        None => Ok(cycles),
+        None => Ok(Cycles {
+            found: cycles,
+            undecided,
+        }),
     }
 }
 
@@ -1672,7 +1692,24 @@ impl Warning {
             text: format!("it is never used: {why}"),
         }
     }
+
+    /// Without the limit that was reached, so that all such rules have the same text.
+    fn may_be_endless(rule: &Rule) -> Self {
+        Self {
+            rule: rule.name.clone(),
+            text: MAY_BE_ENDLESS.into(),
+        }
+    }
+
+    /// Whether it is one of [`Cycles::undecided`].
+    pub fn is_about_cycles(&self) -> bool {
+        self.text == MAY_BE_ENDLESS
+    }
 }
+
+const MAY_BE_ENDLESS: &str = "the tool gave up before it had followed everything that this \
+     rewrite leads to, so nobody knows whether it ends. If it leads in a circle, compiling can \
+     take longer or end with an error";
 
 impl fmt::Display for Warning {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {

@@ -19,6 +19,8 @@ use programs::{
 };
 use sim::Options;
 
+#[path = "measure/shares.rs"]
+mod shares;
 #[path = "measure/time.rs"]
 mod time;
 

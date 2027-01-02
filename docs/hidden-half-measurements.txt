@@ -1,0 +1,3 @@
+# Each measurement of the hidden half of the benchmark: the time in UTC, the commit of vb, the ISA,
+# and the SHA-256 of each rule file. `vb hidden-half` writes the line before it starts, and
+# somebody commits it. docs/testing.md explains it.

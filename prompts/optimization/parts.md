@@ -94,6 +94,18 @@ leave the idea and write down what you tried
 
 - `time shares`: a tool that shows which share of the cycles of the benchmark a rule or a pattern takes.
 
+### with time
+
+`time_shares` shows which share of the benchmark's cycles each accepted rule takes.
+
+### with time, missing
+
+- `time shares`: a tool that shows which share of the cycles of the benchmark a pattern takes. For accepted rules, `time_shares` shows it.
+
+### without time, orchestrator
+
+No tool shows yet how many cycles each rule takes in the programs.
+
 ### without switching off
 
 - `switch off`: you switch off one of LLVM's own rules for combining operations, if it undoes your rule or makes programs worse.

@@ -43,6 +43,38 @@ fn asked_proofs(folder: &Path) -> usize {
     asked.sum()
 }
 
+/// Q622: nobody knows whether these two end. Only a circle is a reason against a submission.
+#[test]
+fn rewrites_that_nobody_can_follow_get_a_warning() {
+    let test = Test::new("unfollowed");
+    let run = test.start();
+    let [one, two] = [("one", 1), ("two", 2)].map(|(name, number)| {
+        format!(
+            "rewrite {name}\n  (rotl (xor $a $b) $c)\n  \
+             (rotl (xor (xor $a {number}) (xor $b {number})) $c)"
+        )
+    });
+    let both = format!("{one}\n\n{two}");
+    let answer = submit(&run, "a", &both, json!([])).unwrap();
+    assert_ne!(answer["state"], "refused", "{answer}");
+    let warnings = |answer: &Value| -> Vec<_> {
+        let all = answer["warnings"].as_array().unwrap().iter();
+        let is_it = |warning: &&Value| {
+            let text = warning["text"].as_str().unwrap();
+            text.starts_with("the tool gave up")
+        };
+        let rules = all.filter(is_it).map(|warning| warning["rule"].clone());
+        rules.collect()
+    };
+    assert_eq!(warnings(&answer), ["one", "two"], "{answer}");
+    assert_eq!(warnings(&show(&run, "a", 1)), ["one", "two"]);
+
+    let same = "rewrite same\n  (rotr $a #c)\n  (rotr $a #c)";
+    let answer = submit(&run, "a", &format!("{both}\n\n{same}"), json!([])).unwrap();
+    assert_eq!(answer["state"], "refused", "{answer}");
+    assert_eq!(answer.get("warnings"), None, "{answer}");
+}
+
 /// LLVM replaces `rotl` if no rule covers it for any registers (Q592). This refuses nothing.
 #[test]
 fn a_rule_that_the_compiler_can_never_use_gets_a_warning() {
