@@ -632,7 +632,8 @@ pub fn check_operations(isa: &str, model: &TargetModel, tools: &Tools) {
                 &["store32_sp_offset"],
             )],
         ),
-        // LLVM inverts the first of the two before the selection.
+        // LLVM inverts the first of the two before the selection. The rule with an offset also
+        // fits an address without one, and costs the same as that without.
         (
             near,
             &near_ir,
@@ -641,8 +642,8 @@ pub fn check_operations(isa: &str, model: &TargetModel, tools: &Tools) {
                     &["(ges $_ $_)", "(branch (ges $_ $_) @_)"],
                     &["branch_ges", "branch_ges"],
                 ),
-                (&["(store32 $_ $_)"], &["store32"]),
-                (&["(store32 $_ $_)"], &["store32"]),
+                (&["(store32 $_ $_)"], &["store32_offset"]),
+                (&["(store32 $_ $_)"], &["store32_offset"]),
             ],
         ),
         (
@@ -653,11 +654,34 @@ pub fn check_operations(isa: &str, model: &TargetModel, tools: &Tools) {
                     &["(lts $_ $_)", "(branch (lts $_ $_) @_)"],
                     &["branch_lts", "branch_lts"],
                 ),
-                (&["(store32 $_ $_)"], &["store32"]),
-                (&["(store32 $_ $_)"], &["store32"]),
+                (&["(store32 $_ $_)"], &["store32_offset"]),
+                (&["(store32 $_ $_)"], &["store32_offset"]),
             ],
         ),
-        // The selector adds a branch, which LLVM turns around after the selection.
+        // LLVM puts the usual block first, and so turns the branch around after the selection.
+        (
+            "turned-later",
+            "define void @f(i32 %a, i32 %b, ptr %p) {
+               %c = icmp slt i32 %a, %b
+               br i1 %c, label %rare, label %usual, !prof !0
+             rare:
+               store volatile i32 %a, ptr %p
+               ret void
+             usual:
+               store volatile i32 %b, ptr %p
+               ret void
+             }
+             !0 = !{!\"branch_weights\", i32 1, i32 1000}",
+            &[
+                (
+                    &["(ges $_ $_)", "(branch (ges $_ $_) @_)"],
+                    &["branch_lts", "branch_lts"],
+                ),
+                (&["(store32 $_ $_)"], &["store32_offset"]),
+                (&["(store32 $_ $_)"], &["store32_offset"]),
+            ],
+        ),
+        // The selector adds a branch and both results.
         (
             "comparison",
             "define i32 @f(i32 %a, i32 %b) {
@@ -668,9 +692,9 @@ pub fn check_operations(isa: &str, model: &TargetModel, tools: &Tools) {
             &[(
                 &["(lts $_ $_)"],
                 &[
-                    "branch_ges",
-                    "branch_ges",
                     "constant_small",
+                    "branch_lts",
+                    "branch_lts",
                     "constant_small",
                 ],
             )],
