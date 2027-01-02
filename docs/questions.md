@@ -6,7 +6,7 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-The next question is Q675.
+The next question is Q676.
 
 ## Q673: does the message "your work ends soon" count the estimate of a summary?
 
@@ -36,6 +36,17 @@ With Sonnet this is unlikely: its two runs used 5.7 and 7.8 of 12 million tokens
 **What waits:** the Sonnet run of Q648, if you choose a.
 
 **Only for a later run with Opus:** its two reports needed 1.35 and 1.38 million tokens, but the reserve for the report is 1 million. They were only finished because the summaries were counted late. So such a run needs a larger reserve, and I ask when one is planned.
+
+## Q675: does the tool for patterns count places where the added constant would be 0?
+
+It is for the new tool that shows the cycles of a pattern. In our compiler, a rule for `a + constant` also fits a plain value, with the constant 0. This is [decided for addresses](decisions.md#applying-rules-), and the compiler does it at every operand (read in `Rules.cpp` and `compiler.rs`, not measured). So a rule for `(xor (add _ #_) _)` could be used for every `xor`, but adding 0 saves nothing there.
+
+- **a)** The tool counts such places only for the address of a load or a store. `(xor (add _ #_) _)` then finds only places with a real addition.
+- **b)** It counts them everywhere, exactly as the compiler does. Then the same pattern shows the cycles of nearly every `xor`.
+
+**Recommendation: a.** An agent wants to know what its idea could save, and b would show far too much.
+
+**What waits:** nothing. The tool is built with a, and changing it later is one small place in the code.
 
 ## Q672: should our compilers use LLVM's scheduler before register allocation?
 
