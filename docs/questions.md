@@ -6,7 +6,36 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-The next question is Q673.
+The next question is Q675.
+
+## Q673: does the message "your work ends soon" count the estimate of a summary?
+
+An agent gets this message once, at 80% of its limit. It says: "Your work in this area ends soon, perhaps after only a few more calls. Start no new idea." Since Q667, the runner estimates the tokens of a summary at once, at the full price for reading, and corrects the number when the agent ends. In the finished runs with Sonnet and Opus, all estimates together were 4.3 and 3.1 times as high as the exact numbers.
+
+The reviewer calculated the new count for the 83 agents of the four finished runs with Sonnet and Opus. 26 of them would get the message only because of the estimate, at about 60% of their limit, and would leave about 40% unused. This is a calculation from the logs, not a run.
+
+- **a)** The message ignores the estimates. All limits still count them at once.
+- **b)** The message counts them too. These agents stop earlier.
+- **c)** A lower estimate, for example with the price for stored text. It changes Q667, and the count can then be too low again.
+
+**Recommendation: a.** It is one small change, and no limit gets weaker.
+
+**What waits:** the Sonnet run of Q648. The six runs with Haiku don't: the two earlier ones had no summaries.
+
+## Q674: may an estimate alone end the final report?
+
+If the count reaches the whole budget, the run stops, and only a larger budget lets it go on (Q201). With Q667, an estimate alone can cause this. Then the final report is missing for good, although budget is left. The reviewer showed this with the fake client. Rules and results are not lost.
+
+With Sonnet this is unlikely: its two runs used 5.7 and 7.8 of 12 million tokens.
+
+- **a)** If only an estimate reached the whole budget, the runner stops the agent and waits for the exact number. If that is below the budget, the report goes on. If not, the run ends as now.
+- **b)** As now: the run ends without a report, and you can allow a larger budget.
+
+**Recommendation: a.** The budget stays the same, and the exact number decides.
+
+**What waits:** the Sonnet run of Q648, if you choose a.
+
+**Only for a later run with Opus:** its two reports needed 1.35 and 1.38 million tokens, but the reserve for the report is 1 million. They were only finished because the summaries were counted late. So such a run needs a larger reserve, and I ask when one is planned.
 
 ## Q672: should our compilers use LLVM's scheduler before register allocation?
 
