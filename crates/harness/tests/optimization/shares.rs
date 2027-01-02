@@ -677,8 +677,9 @@ fn a_long_list_has_several_parts() {
     assert!(error.contains("nobody"), "{error}");
 }
 
+/// The stand-in has compiled a program for the shares. `sharing` is only there while it is held.
 fn has_measured(test: &Test) -> bool {
-    test.stand_in.place.join("sharing").exists()
+    test.stand_in.place.join("shared").exists()
 }
 
 /// Nobody can switch it on or off later, and another optimization of the run chooses for itself.
@@ -692,7 +693,7 @@ fn the_start_decides_for_the_whole_optimization() {
     assert!(run.shows_shares());
     work_until_nothing_is_left(&run);
     assert!(are_known(&run) && has_measured(&test));
-    fs::remove_file(test.stand_in.place.join("sharing")).unwrap();
+    test.stand_in.remove("shared");
 
     // While the first one is open, and from its rules after it has stopped.
     let names = (RUN, "other");
