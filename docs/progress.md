@@ -175,7 +175,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-No question is open. [The one measurement of the hidden half](#the-measurement-of-the-hidden-half) is ordered.
+No question is open. [The one measurement of the hidden half](harnesses.md#the-same-runs-on-the-hidden-half) is done.
 
 Q402 to Q532, Q534 to Q577 and Q579 to Q668 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q669.
 
@@ -1627,6 +1627,7 @@ Committed directly to main:
   - **A test rule and a rule of LLVM undid each other** in `random_mixes` on toyshort, up to the limit of steps. No program was wrong. Main can do the same with a small program. Only the test rule `distribute` changed, and its form with two registers is no longer tested.
   - **Tests:** the complete `cargo test`, and `mc` on OpenRISC, ARM and toyshort, all on `7c241d6`. Then the tests that the two later corrections affect, on all eight ISAs for the last one, and the protected test on `d493abf`. `mc` on the other five ISAs runs after the merge.
 - 2 January 2027, 0:15: [#179](https://github.com/jso8910/verified-backend/pull/179), `eed9f78`. `vb better-rules` takes better rules of a new search into a finished run. A rule is now compared in two ways before it replaces another one or is removed (Q649, Q650): with the rules that can replace it everywhere, and with all rules, like the real compiler. Two reviews, the second one strict. The tests of `harness`, `runner` and `cli` passed on the server, and the protected test and all tests of the runner here. The generated compiler is the same, so `mc` did not run again. **Not used on a real run yet:** a new rule that fits more constants can still beat a cheaper last resort, which the next change of the compiler corrects.
+- 2 January 2027, 0:36: [#185](https://github.com/jso8910/verified-backend/pull/185), `55d8194`, with #183. [The tool removes rules of bad optional operations](harnesses.md#removing-rules-of-the-start) before the agents start (Q644), and the shares of the rules are measured with a real compiler. Two reviews for the removal and one for the shares. All tests of `harness`, `runner` and `cli` passed, and the protected test. Removing rules with a real compiler is tried next, without an LLM.
 
 ## 6. Problems
 

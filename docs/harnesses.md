@@ -1796,7 +1796,7 @@ So this one choice is worth about 4% of the cycles, and the whole run brought 0.
 
 ### Three models compared on RV32IM
 
-Since 1 January 2027, 15:04, as [the designer ordered](progress.md#the-nine-runs-that-compare-three-models): two runs each with Haiku 5.5, Sonnet 5.6 and Opus 5.6, one after the other, each once. All start from the 650 rules of [stage 4](#three-real-isas), with the same version of the tool (`6b259f6`) and the same settings. All six have ended. Whether Sonnet and Opus get a third run is [open](questions.md).
+Since 1 January 2027, 15:04, as [the designer ordered](progress.md#the-nine-runs-that-compare-three-models): two runs each with Haiku 5.5, Sonnet 5.6 and Opus 5.6, one after the other, each once. All start from the 650 rules of [stage 4](#three-real-isas), with the same version of the tool (`6b259f6`) and the same settings. All six have ended, and [there is no third run](decisions.md#runs-of-the-optimization-harness) (Q666).
 
 Changes against the start, as means over the groups of the visible half:
 
@@ -1815,8 +1815,37 @@ Changes against the start, as means over the groups of the visible half:
 - **Opus 1:** removing the same three `select` rules brought 3.8% fewer cycles at `-O2` here too, and came first. The largest gains from new rules were high products of signed numbers (0.8%), rotations by a constant (0.7%) and products with a mask of the sign (0.5%). All three rounds ran, and 97% of the budget was used. Removing seven rules of the start gives 58% of the gain in cycles, and the new rules alone bring 3.0% fewer cycles, about twice as much as in Sonnet 1. 33 of the 50 accepted submissions bring less than 0.02%. `accept` wrongly refused one cheaper rule, `bitreverse_rv`, because of [the mistake that Q637 corrects](decisions.md#runs-of-the-optimization-harness). This changes no result of a group.
 - **Haiku 2:** most of the gain came from two submissions: shorter rules for a `select` with a zero (0.9%) and rotations by a constant (0.7%). It kept the three `select` rules that Sonnet 1 and Opus 1 removed, like Haiku 1. The two runs of Haiku differ by 0.4 percentage points in cycles at `-O2`.
 - **Sonnet 2:** as many cycles saved as in Sonnet 1, and a little more size. It also removed `eq_select`, `ltu_select` and `lts_select`, and the same two rules for the signed minimum and maximum. All three rounds ran, but the first one brought nearly everything: 5.4% fewer cycles at `-O2`, and the other two together about 0.4%. 35% of the budget was left.
-- **Opus 2:** about half of the gain of Opus 1, although more submissions were accepted. **It kept the three `select` rules that Opus 1 and both runs of Sonnet removed.** It has the most rules at the end, and 187 of them are `rewrite` rules (7 in Opus 1). Of the accepted submissions, the 19 of the third round together bring only 0.02% fewer cycles at `-O2`. Two rules also cost gain: a product with a mask of the sign (0.5%) was proved and measured, but its agent's tokens ended before it was accepted, and a rule for high products has only one order of the operands (0.8% in Opus 1). The third round cost $13.18. The run ended because its budget was used up, at 101.7%, so it cost $48.81 instead of at most $48: Claude Code reports the tokens for shortening a conversation only when an agent ends, and the runner counted about 675,000 weighted tokens of the last agent at once ([Q667](questions.md)). The log has no normal end for this reason, but all rules were proved again and the files are complete.
+- **Opus 2:** about half of the gain of Opus 1, although more submissions were accepted. **It kept the three `select` rules that Opus 1 and both runs of Sonnet removed.** It has the most rules at the end, and 187 of them are `rewrite` rules (7 in Opus 1). Of the accepted submissions, the 19 of the third round together bring only 0.02% fewer cycles at `-O2`. Two rules also cost gain: a product with a mask of the sign (0.5%) was proved and measured, but its agent's tokens ended before it was accepted, and a rule for high products has only one order of the operands (0.8% in Opus 1). The third round cost $13.18. The run ended because its budget was used up, at 101.7%, so it cost $48.81 instead of at most $48: Claude Code reports the tokens for shortening a conversation only when an agent ends, and the runner counted about 675,000 weighted tokens of the last agent at once ([Q667](decisions.md#the-runner)). The log has no normal end for this reason, but all rules were proved again and the files are complete.
 - **The means of two runs,** in cycles at `-O2` and bytes at `-Os`: Haiku -1.89% and -1.70%, Sonnet -5.78% and -4.71%, Opus -5.41% and -5.32%. Two runs are few: those of Opus differ by 3.5 percentage points, and the largest cause is probably one decision, whether to remove three rules. The effects of rules depend on each other, so nobody can add them up exactly.
+
+#### The same runs on the hidden half
+
+Measured once, on 2 January 2027, 0:32 to 0:36, as [the designer ordered](progress.md#the-measurement-of-the-hidden-half), with the compiler version of the runs and no LLM. Every program of the hidden half compiled and gave the right result with all seven sets of rules. The command shows only means with three digits ([why](decisions.md#test-programs)), and [its log](hidden-half-measurements.txt) has the hash of each set.
+
+| Run | Cycles `-O2` | Bytes `-Os` | Cycles `-Os` | Bytes `-O2` |
+|---|---|---|---|---|
+| Haiku 1 | -0.7% | -0.6% | -0.8% | -0.5% |
+| Sonnet 1 | -3.3% | -4.5% | -3.2% | -4.2% |
+| Opus 1 | -3.6% | -5.5% | -3.5% | -5.1% |
+| Haiku 2 | -1.0% | -1.4% | -1.2% | -1.2% |
+| Sonnet 2 | -3.2% | -4.6% | -3.0% | -4.3% |
+| Opus 2 | -2.4% | -3.5% | -2.4% | -3.3% |
+
+These are means over all hidden groups. For cycles at `-O2` and bytes at `-Os`, integer and floating-point groups alone:
+
+| Run | Integer, cycles | Integer, bytes | Floating point, cycles | Floating point, bytes |
+|---|---|---|---|---|
+| Haiku 1 | -0.6% | -0.4% | -0.7% | -1.2% |
+| Sonnet 1 | -3.3% | -3.7% | -3.5% | -7.6% |
+| Opus 1 | -3.6% | -4.5% | -3.9% | -9.5% |
+| Haiku 2 | -0.9% | -1.1% | -1.0% | -2.6% |
+| Sonnet 2 | -3.0% | -3.6% | -3.8% | -8.7% |
+| Opus 2 | -2.2% | -2.5% | -3.2% | -7.6% |
+
+- **Programs that the agents never saw get better too, but less.** In cycles at `-O2`, a bit more than half of the gain is left for Sonnet and Opus, and less than half for Haiku. In bytes at `-Os`, nearly all of it is left for Sonnet, and about 85% for Opus.
+- **Why it is less is not known.** The agents worked on the visible half, so their rules can fit it better. But the two halves also have different programs, which can differ in how much there is to gain. This measurement cannot tell these apart.
+- **The means of two runs,** in cycles at `-O2` and bytes at `-Os`: Haiku about -0.9% and -1.0%, Sonnet -3.3% and -4.6%, Opus -3.0% and -4.5%. So Sonnet and Opus are equally good here too, and both are clearly better than Haiku. The order is the same as on the visible half in cycles.
+- **What the numbers may be used for:** only to choose the model (Q627). Nobody changes the tool or a prompt because of them. **The price:** the choice of the model now depends a little on the hidden half, so for this choice it is no longer unseen. These are not final results.
 
 ## Experiment: areas or a message board
 
