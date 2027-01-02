@@ -226,7 +226,7 @@ Decided on 29 December 2026. This is only a measurement, and nothing gets built.
 
 ### Measured: what such steps are worth in LLVM's own backend
 
-[Peephole steps bring little there, and a few combine rules bring much](llvm-combine-rules.md). This suggests that peephole rules are worth little for us too, but it does not answer the question above.
+[Peephole steps bring little there, and a few combine rules bring much](llvm-combine-rules.md). This suggests that peephole rules are worth little for us too. [In our own code for RV32IM](slowest-places.md), none of the 25 places that lose the most cycles against Clang needs one. That was compared with Clang, so it does not show what both compilers miss. The other ISAs were not examined.
 
 ## After version 1
 
