@@ -1128,6 +1128,7 @@ Every exception goes here: who saw what, when, and whether the tool changed afte
 | 31 December 2026, reported at about 23:45 | The agent that reviews the unknown values (`unknown-value`) | One `grep` had a file pattern that could include `crates/cli/tests/unseen.rs`. Nothing of that file was shown. One `git diff` over all folders of isa-spec was refused before it ran, and printed nothing. | No |
 | 1 January 2027, 9:10 | The agent that teaches the check which operators read a flag (Q559 c) | A `find` for rule files did not leave out the protected folders, and printed three file names from the folder with the tests of the protection. It opened none of them, and saw no contents. It told the coordinator at once. | No |
 | 1 January 2027, reported at 19:37 | The reviewer of how two rules are compared (#179) | One `git diff` named all of `docs` and did not leave out the protected folder. It counted the files with and without the protected ones afterwards. Both numbers were 9, so the output had nothing from there. A second command like it was refused before it ran. | No |
+| 1 January 2027, reported at about 22:15 | The agent that measures "where the time goes" with a real compiler | Not about the unseen ISA, but about the hidden half of the benchmark: an `ls -d` with a pattern in the folder above printed the path of the hidden half's folder, which [AGENTS.md](../AGENTS.md) names anyway. It listed and opened nothing inside. | No |
 
 ## Stand-in rules †
 
