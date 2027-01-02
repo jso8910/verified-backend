@@ -1052,3 +1052,33 @@ fn says_if_the_compiler_has_other_registers() {
     assert_eq!(test.stand_in.builds().len(), 2);
     assert_eq!(has_note(SMALLER, 3), [true; 2]);
 }
+
+/// Both sides miss a function, for different reasons, and each only once.
+#[test]
+fn both_sides_get_a_second_try_for_a_library_function() {
+    let test = Test::new("library-both-sides");
+    test.stand_in.write("library-once", NO_MEMORY);
+    test.stand_in
+        .write("killed-library-without-shl_constant", "");
+    let run = test.start();
+    submit_without_shl(&run);
+    let shown = finish(&run, "a", 1);
+    assert_eq!(shown["state"], "measured", "{shown} {:#?}", test.failures());
+}
+
+/// Then there is no comparison, and the function must be made again all the same.
+#[test]
+fn a_program_that_needs_a_stopped_library_function_gets_a_second_try() {
+    let test = Test::new("library-needed");
+    let run = test.start();
+    test.stand_in.write("library-once", NO_MEMORY);
+    test.stand_in.write("library-first", "none");
+    test.stand_in.write("needs-first", "");
+    submit_without_shl(&run);
+    wait_for("the function", || {
+        run.work().unwrap();
+        !test.failures().is_empty()
+    });
+    let shown = finish(&run, "a", 1);
+    assert_eq!(shown["state"], "measured", "{shown} {:#?}", test.failures());
+}

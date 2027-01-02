@@ -560,8 +560,17 @@ impl<'m> Trials<'m> {
         if old.build != new.build {
             return Err(Failed::Tool("the two sides have different builds".into()));
         }
-        let old = self.side(&mut work, old)?;
-        Ok(Some([old, self.side(&mut work, new)?]))
+        let mut side = |made: &Arc<Made>| self.side(&mut work, made.clone());
+        let sides = side(&old).and_then(|old| Ok([old, side(&new)?]));
+        if sides.is_err() {
+            // Nobody gets these sides, so nobody else can see that one misses a function.
+            let stopped = |made: &&Arc<Made>| stopped_function(&made.failed).is_some();
+            [&old, &new]
+                .into_iter()
+                .filter(stopped)
+                .for_each(|made| made.forget());
+        }
+        sides.map(Some)
     }
 
     /// An error if real time stopped a library function. The next call makes it again.

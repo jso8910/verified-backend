@@ -152,6 +152,10 @@ clang)
             ;;
         esac
         if [ -e "$place/killed-library" ]; then kill -KILL $$; fi
+        # Only once.
+        for name in $(without killed-library-without-); do
+            if mv "$place/killed-library-without-$name" "$to.killed" 2>/dev/null; then kill -KILL $$; fi
+        done
         for name in $names; do
             if [ -e "$place/killed-library-$name" ]; then kill -KILL $$; fi
         done

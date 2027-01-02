@@ -598,3 +598,15 @@ fn a_library_function_that_fails_twice_is_an_error() {
     try_all(&test.resume(), ONE);
     assert_eq!(said(&test.folder).len(), 9);
 }
+
+/// The accepted rules and those without `eq` miss a function, for different reasons.
+#[test]
+fn both_sides_of_a_removal_get_a_second_try() {
+    let test = test("library-both-sides", &TWO_BAD);
+    test.stand_in
+        .write("library-once", "LLVM ERROR: out of memory");
+    test.stand_in.write("killed-library-without-eq", "");
+    let run = test.try_start().unwrap();
+    let ended = run.try_start_rules(ONE, || false);
+    assert_eq!(ended, Ok(true), "{:#?}", test.failures());
+}
