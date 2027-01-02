@@ -705,14 +705,16 @@ The client, its version and the usage of the account are checked first. Once age
 
 **A wrong result is no reason to stop.** The rules stay, and the log, the report and `vb breakdown` name the program.
 
-**If the tool itself fails,** this says nothing about the rules: a program was killed or reached a limit of time or memory outside of the simulator, or the solver had no answer in time. It tries once more, and then the command stops with an error that names the operation. `--continue` goes on there.
+**If the tool itself fails,** this says nothing about the rules: a program was killed or reached a limit of time or memory outside of the simulator, or the solver had no answer in time, also about the stack pointer. Or a library function did not compile for another reason than the rules, such as too little memory, without these rules or with the accepted ones. If only the accepted ones failed, nobody would notice that the function is lost. The tool makes the compiler and the library again for both sides and tries once more, and then the command stops with an error that names the operation. `--continue` goes on there.
+
+**A known risk:** if Clang always crashes or never ends without the rules of one operation, the optimization can only start with `--keep-start-rules`, and only a real compiler will show whether this happens.
 
 **Options:**
 
 - `--keep-start-rules` leaves all this out. The first line of the log says so, and with `--continue`, the option must fit the start or be missing. With `--from`, the tool never does it, with or without the option.
 - `--removals-at-once` is how many measurements run at the same time, 1 or 2, and usually 2. The result is the same. **The tool does not look at the memory,** so whoever starts the command chooses 1 if there is not enough. `--continue` may have another number.
 
-**After Ctrl-C,** the measurements that run then still end. `--continue` measures nothing again that is in the log. A log from before this was built never starts it.
+**After Ctrl-C,** the measurements that run then still end, but none is tried a second time. `--continue` measures nothing again that is in the log. A log from before this was built never starts it.
 
 **What agents hear of it.** If the tool removed something, `overview` and `list_rules` have the field `removed_before_the_agents`: each operation with the names of its rules, both means at the moment of the removal, and that a rule like these, or the same one, can be submitted. It is missing if nothing was removed. It never says what the tool tried and kept, or the name of a program: the reasons are only in the log and [the report](#the-report-of-an-optimization). A removed rule stays there also after an agent submitted it again.
 
@@ -720,7 +722,7 @@ The client, its version and the usage of the account are checked first. Once age
 - `list_rules` shows those that fit what was asked for: the area, with `others` also the rest, and with a `pattern` every removed rule that fits it, in any area. With `after`, they are left out, because an earlier answer had them.
 - They count for the limit of characters, and `left_out` says how many operations did not fit.
 
-**How to test.** `cargo test -p harness --test optimization start_rules`, `cargo test -p runner report::optimization` for the report, and the practice of `vb run optimization` below.
+**How to test.** `cargo test -p harness --test optimization start_rules`, `cargo test -p runner report::optimization` for the report, and the practice of `vb run optimization` above. `cargo test -p harness --lib start_rules` asks the solver again about the stack pointer.
 
 ##### The final rules of an optimization
 

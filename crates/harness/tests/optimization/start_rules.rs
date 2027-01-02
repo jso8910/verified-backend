@@ -112,6 +112,8 @@ fn the_largest_gain_goes_first_and_then_all_others_are_tried_again() {
     let all = tried(&test.folder);
     assert_eq!(all[2].entries, ["`lts`"]);
     assert_eq!(all[2].uncovered, ["`les`", "`gts`", "`ges`"]);
+    // What is open without `lts` is no news any more.
+    assert_eq!(all[4].uncovered, all[1].uncovered);
     let versions: Vec<_> = all.iter().map(|tried| tried.version).collect();
     assert_eq!(versions, [0, 0, 0, 1, 1, 2]);
     // There is nothing left to do, also after a restart.
@@ -281,6 +283,34 @@ fn rules_stay_if_something_fails_or_only_one_mean_gets_better() {
     }
 }
 
+/// A second measurement could hide the wrong result of another program.
+#[test]
+fn a_wrong_result_is_not_measured_again_if_the_tool_fails_too() {
+    let test = test("wrong-and-killed", &[("lts", 5, 0)]);
+    test.stand_in.write("program", program(1, 0, 3));
+    let run = test.try_start().unwrap();
+    fs::create_dir(test.stand_in.place.join("killed-without")).unwrap();
+    test.stand_in.write("killed-without/lts-1-O2", "1");
+    try_all(&run, ONE);
+    let all = tried(&test.folder);
+    assert_eq!(all.len(), 3);
+    let lts = all.iter().find(|tried| tried.rules == ["lts"]).unwrap();
+    assert!(
+        matches!(
+            &lts.result,
+            WithoutRules::Measured(Measurement::ToolFailed { .. })
+        ),
+        "{:?}",
+        lts.result
+    );
+    let wrong = lts.wrong_results();
+    assert_eq!(wrong[0], "first at -O2 without the rules of `lts`");
+    let failures = test.failures();
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    run.begin("a", Some("all")).unwrap();
+    assert!(names(&run, "a").contains("lts"));
+}
+
 /// A required entry is covered by a `rewrite` that needs the operation.
 #[test]
 fn rules_that_a_required_entry_needs_are_not_measured() {
@@ -376,6 +406,22 @@ fn stops_between_two_measurements() {
     assert_eq!(run.try_start_rules(ONE, is_stopped), Ok(false));
     assert_eq!(said(&test.folder).len(), 2);
     assert!(run.begin("a", Some("all")).is_err());
+    drop(run);
+    try_all(&test.resume(), ONE);
+    assert_eq!(said(&test.folder).len(), 9);
+}
+
+/// The second try would take as long as the first one.
+#[test]
+fn stops_before_a_second_try() {
+    let test = test("stopped-after-a-failure", &TWO_BAD);
+    let run = test.try_start().unwrap();
+    fs::create_dir(test.stand_in.place.join("killed-without")).unwrap();
+    test.stand_in.write("killed-without/lts-0-O2", "1");
+    let is_stopped = || !test.failures().is_empty();
+    assert_eq!(run.try_start_rules(ONE, is_stopped), Ok(false));
+    assert_eq!(test.failures().len(), 1);
+    assert_eq!(said(&test.folder).len(), 2);
     drop(run);
     try_all(&test.resume(), ONE);
     assert_eq!(said(&test.folder).len(), 9);
@@ -499,4 +545,56 @@ fn a_library_function_without_memory_is_no_failure_of_the_rules() {
         _ => false,
     }));
     assert_eq!(said(&test.folder)[3], "without lts");
+}
+
+/// The same with all rules. Without `lts`, this function really does not compile, and nobody
+/// would notice that it gets lost.
+#[test]
+fn a_library_function_without_memory_hides_no_lost_function() {
+    let test = test("library-accepted", &[("lts", 2, 0)]);
+    let text = "LLVM ERROR: out of memory";
+    test.stand_in.write("library-once", text);
+    test.stand_in.write("library-lost-without-lts", "");
+    let run = test.try_start().unwrap();
+    try_all(&run, ONE);
+    assert!(test.stand_in.place.join("library-first").exists());
+    let failures = test.failures();
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    for part in ["with the accepted rules", text] {
+        assert!(failures[0].contains(part), "{failures:?}");
+    }
+    let said = said(&test.folder);
+    assert!(!said.contains(&"without lts".into()), "{said:?}");
+    let all = tried(&test.folder);
+    let lost = all.iter().map(|tried| match &tried.result {
+        WithoutRules::Measured(Measurement::Compared(compared)) => compared.broken_functions.len(),
+        other => panic!("{other:?}"),
+    });
+    assert_eq!(lost.collect::<Vec<_>>(), [0, 0, 1]);
+}
+
+/// This says nothing about the rules, also if it happens without them too.
+#[test]
+fn a_library_function_that_fails_twice_is_an_error() {
+    let test = test("library-twice", &TWO_BAD);
+    let text = "LLVM ERROR: out of memory";
+    test.stand_in.write("internal-error-library", text);
+    let run = test.try_start().unwrap();
+    let error = run.try_start_rules(ONE, || false).unwrap_err();
+    let parts = [
+        "with the accepted rules, the library function",
+        text,
+        "--continue",
+        "--keep-start-rules",
+    ];
+    for part in parts {
+        assert!(error.contains(part), "{error}");
+    }
+    assert_eq!(test.failures().len(), 2);
+    assert_eq!(said(&test.folder), [""; 0]);
+    assert!(run.begin("a", Some("all")).is_err());
+    drop(run);
+    test.stand_in.remove("internal-error-library");
+    try_all(&test.resume(), ONE);
+    assert_eq!(said(&test.folder).len(), 9);
 }

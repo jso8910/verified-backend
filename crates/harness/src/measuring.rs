@@ -3,7 +3,7 @@
 //! comes out goes into the log, and [`shown`] makes the answer for the author of it.
 use std::{
     collections::BTreeMap,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Mutex, PoisonError},
     thread,
     time::Duration,
@@ -19,7 +19,7 @@ use rules::RuleSet;
 use crate::{
     accepting::{bytes, cycles},
     compiler::{
-        Compiler, Failed, SharesOf, Side, Trials, Which, limit_of_library, not_linked, step_limit,
+        Compiler, Failed, SharesOf, Side, Trials, limit_of_library, not_linked, step_limit,
         unsupported,
     },
     log::{
@@ -113,9 +113,9 @@ pub enum SharesFailed {
 pub struct Measurer<'m> {
     measure: Measure<'m>,
     list: List,
-    /// The last result of accepted rules, and what it belongs to. The machine, the programs
+    /// The last result of accepted rules, and [`Side::folder`]. The machine, the programs
     /// and the settings are always those of this value.
-    accepted: Mutex<Option<((Which, u64), Measured)>>,
+    accepted: Mutex<Option<(PathBuf, Measured)>>,
     /// Why the stored results of an earlier program could not be used.
     problem: Option<String>,
 }
@@ -191,14 +191,14 @@ impl<'m> Measurer<'m> {
         // it is still complete.
         let accepted = self.accepted.lock();
         let mut accepted = accepted.unwrap_or_else(PoisonError::into_inner);
-        if let Some((key, measured)) = &*accepted
-            && *key == side.key()
+        if let Some((folder, measured)) = &*accepted
+            && folder == side.folder()
         {
             return Ok((measured.clone().stored(), Duration::ZERO));
         }
         *accepted = None;
         let measured = self.measure(side, false)?;
-        *accepted = Some((side.key(), measured.clone()));
+        *accepted = Some((side.folder().into(), measured.clone()));
         let time = measured.time;
         Ok((measured, time))
     }
@@ -328,7 +328,7 @@ fn is_limited(side: &Side) -> bool {
 }
 
 /// A function that does not compile. A program that needs it cannot be linked.
-fn missing_function((name, error): &(String, String)) -> String {
+pub fn missing_function((name, error): &(String, String)) -> String {
     format!("the library function {name} does not compile: {error}")
 }
 

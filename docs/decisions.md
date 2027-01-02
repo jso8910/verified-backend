@@ -1833,10 +1833,10 @@ Decided on 30 December 2026, passed on by vb-advisor (Q286, Q289 to Q293). Not b
   - **Two measurements run at the same time** (Q654, option c, 1 January 2027, passed on by vb-advisor), with the same result as one after the other. If the memory is not enough, it is one.
   - **Every new run does this, and an option leaves it out** (Q655, option a, 1 January 2027, passed on by vb-advisor). A run that starts from the rules of another optimization (`--from`) does not do it.
   - **An operation that others need keeps its rules,** and the log says why (Q656, option 1a, 1 January 2027, passed on by vb-advisor). If a program gives a wrong result without some rules, these rules stay, the log and the report name it, and the other operations are tried (option 2a).
-  - Small details (chosen by Claude, 1 January 2027, and still to be confirmed by the reviewer):
+  - Small details (chosen by Claude, 1 January 2027; the reviewer agreed):
     - `--removals-at-once` is 1 or 2, and usually 2. The tool prints it, and never looks at the memory or changes the number itself. It may be another one with `--continue`.
     - The option that leaves it out is `--keep-start-rules`. The first line of the log says whether the optimization does it. With `--continue`, the option may be missing or must fit the start. With `--from`, it changes nothing.
-    - If the tool fails or the solver has no answer in time, it tries once more, and then stops with an error that names the operation and both ways out: `--continue`, or a new optimization with `--keep-start-rules`. A program that was killed, or stopped by its memory limit or the real time, never counts as one that fails without the rules.
+    - If the tool fails or the solver has no answer in time, it tries once more, and then stops with an error that names the operation and both ways out: `--continue`, or a new optimization with `--keep-start-rules`. A program that was killed, or stopped by its memory limit or the real time, never counts as one that fails without the rules. A library function that does not compile with the accepted rules, although they are not the reason, is a failure of the tool too.
     - The report shows what the tool removed, what the agents changed, and both together.
     - `list_rules` shows only the removed rules that fit what was asked for, and not again with `after`. With a `pattern`, it shows those that fit in all areas, so that nobody thinks that a rule never existed.
     - `overview` shows all removed rules, but not in the answer about one agent.

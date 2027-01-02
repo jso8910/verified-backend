@@ -27,6 +27,8 @@
 # internal-error-INDEX-LEVEL  the same, only for this program of a list
 # internal-error-library  the same for the functions that programs can call
 # library-once-without-NAME  the same without the rule NAME, and only for the first function
+# library-once  the same with any rules. The file library-first then has the name of the function.
+# library-lost-without-NAME  the function in library-first does not compile without the rule NAME
 # limit-is-error, limit-is-no-error  exist if the compiler was called with and without the option
 #           with which the limit of combining steps is an error
 # program   what the linker makes
@@ -152,6 +154,16 @@ clang)
             if [ -e "$place/killed-library-$name" ]; then kill -KILL $$; fi
         done
         internal_error internal-error-library
+        if mv "$place/library-once" "$to.once" 2>/dev/null; then
+            basename "$to" >"$place/library-first"
+            cat "$to.once" >&2
+            exit 70
+        fi
+        if [ "$(cat "$place/library-first" 2>/dev/null)" = "$(basename "$to")" ] &&
+            [ -n "$(without library-lost-without-)" ]; then
+            echo "x.c:1:1: error: this is not supported" >&2
+            exit 1
+        fi
         for name in $(without library-once-without-); do
             # Only one of several compilers can take it away.
             if mv "$place/library-once-without-$name" "$to.once" 2>/dev/null; then

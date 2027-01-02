@@ -3959,7 +3959,7 @@ impl<'m> Optimization<'m> {
         match self.measure_change((&rules, version), (&after, which), Some(call))? {
             Tried::Later => self.measure_later(),
             Tried::Failed(failed, failures) => self.not_measured(call, failed, failures),
-            Tried::Compared(compared) => self.measured(call, Measurement::Compared(compared)),
+            Tried::Compared(compared, _) => self.measured(call, Measurement::Compared(compared)),
         }
     }
 
@@ -3994,9 +3994,10 @@ impl<'m> Optimization<'m> {
             Ok(compared) => compared,
             Err(none) => return Ok(Tried::Failed(Failed::Tool(none.why), none.failures)),
         };
+        let failed = sides[0].failed().to_vec();
         drop(sides);
         self.reach(Step::Measured);
-        Ok(Tried::Compared(Box::new(compared)))
+        Ok(Tried::Compared(Box::new(compared), failed))
     }
 
     /// LLVM is being built.
@@ -4052,7 +4053,8 @@ enum Tried {
     Later,
     /// With all programs that failed, whatever the reason.
     Failed(Failed, Vec<ProgramFailure>),
-    Compared(Box<ComparedRules>),
+    /// With the library functions that do not compile with the accepted rules, and the errors.
+    Compared(Box<ComparedRules>, Vec<(String, String)>),
 }
 
 /// What `accept` does next with the submission of this call.
