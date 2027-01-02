@@ -175,9 +175,9 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-[Q659 to Q661](questions.md) are open: whether LLVM may change the order of instructions before it chooses registers, and a trial of more patterns for a branch. Nothing waits for them. [The one measurement of these runs on the hidden half](decisions.md#test-programs) waits for the designer's own message after the sixth run.
+No numbered question is open. [The one measurement of these runs on the hidden half](decisions.md#test-programs) waits for the designer's own message after the sixth run.
 
-Q402 to Q532, Q534 to Q577 and Q579 to Q658 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q662.
+Q402 to Q532, Q534 to Q577 and Q579 to Q661 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it. Q578 was withdrawn too, because the run it was about ended by itself ([section 4](#4-decisions)). The next question is Q664.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
@@ -1453,6 +1453,13 @@ In the order in which the designer made them, since this work began:
   - Q654 c, Q655 a, Q656 1a and 2a: [removing bad rules before a run](decisions.md#runs-of-the-optimization-harness).
   - Q657 b, Q658 1a and 2a: ["where the time goes"](decisions.md#harnesses-for-the-llm).
   - The plan for more patterns of a branch is the designer's own idea. Only the plan is approved.
+- 1 January 2027, 22:11, passed on by vb-advisor ("sure sounds good." to "Should I tell vb-build to go with a for Q659, Q660 and Q661?"):
+  - Q659 a: [first measure LLVM's scheduler before register allocation](decisions.md#runs-of-the-optimization-harness) on all four real ISAs. Then the designer decides.
+  - Q660 a, Q661 a: [a trial of cheaper branches](decisions.md#runs-of-the-optimization-harness), never merged, after the runs of Q645 and Q648.
+- 1 January 2027, 22:20, passed on by vb-advisor ("yes I agree. with Q and adding ideas to future work."):
+  - Q662 b: ["where the time goes"](decisions.md#harnesses-for-the-llm) is measured again from the start after every new build of LLVM.
+  - Three ideas go on the list of [future work](next-steps.md#future-experiments): runs on ARM, an experiment with signal processing, and compilers for restricted ISAs. Nothing of it is built or started.
+- 1 January 2027, 22:52, passed on by vb-advisor ("ok sounds good."): Q663 a, with [another wording](decisions.md#details-of-the-optimization-harness) of the sentence about comparisons in both prompts.
 
 ## 5. Merged pull requests
 
