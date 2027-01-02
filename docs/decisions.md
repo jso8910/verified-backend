@@ -1439,6 +1439,8 @@ Decided on 29 December 2026, with approval of [the design of both harnesses](har
     - **The cycles of a pattern** get a tool of their own, not an argument of `time_shares`. The details below stay.
     - **The review is a normal one,** although both change the generated compiler: they only observe, and no proof or acceptance depends on them.
     - **The six runs of Q645 do not wait for them,** and do not have them.
+    - **Only optimizations that start with `--with-shares` have both** (Q670, option a, 2 January 2027, passed on by vb-advisor). After the six runs of Q645, the designer decides whether later runs have all three.
+    - **The agent that writes the final report does not get the tool for patterns** (Q671, option a, 2 January 2027, passed on by vb-advisor), as in Q617. It sees the shares and the number of uses in `list_rules`.
   - **The details** (Q428 to Q432, 31 December 2026, passed on by vb-advisor):
     - **The time of a pattern** is the cycles that are spent now at places where the pattern fits: those of the instructions that calculate its operations (Q428, 31 December 2026). This is the most that a new rule could save. If a part is also needed elsewhere, the answer names that part separately.
     - **A rule that occurs in only one or two groups** is shown with its share and the number of groups, like the others (Q429, 31 December 2026). The small number is a warning that it may fit only one program.
