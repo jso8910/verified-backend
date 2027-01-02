@@ -1,4 +1,4 @@
-// Takes the place of Rules.inc in Rules.cpp: the same names, but the arrays come
+// Takes the place of Rules.inc in Rules.cpp: the same names, but everything comes
 // from a library.
 
 cl::opt<std::string>
@@ -39,21 +39,31 @@ const RuleTable &loadRules() {
   return *static_cast<const RuleTable *>(Table);
 }
 
-/// One array of the library, which is loaded when something first needs it.
+/// The library is loaded when something first needs it.
+const RuleTable &loadedRules() {
+  static const RuleTable &Table = loadRules();
+  return Table;
+}
+
+/// One array of the library.
 template <auto Member> struct LoadedArray {
-  static auto array() {
-    static const RuleTable &Table = loadRules();
-    return Table.*Member;
-  }
+  static auto array() { return loadedRules().*Member; }
   auto begin() const { return array().begin(); }
   auto end() const { return array().end(); }
   size_t size() const { return array().size(); }
   decltype(auto) operator[](size_t Index) const { return array()[Index]; }
 };
 
+/// One answer about all rules of the library.
+template <bool RuleTable::*Member> struct LoadedAnswer {
+  operator bool() const { return loadedRules().*Member; }
+};
+
 constexpr LoadedArray<&RuleTable::OperationInfo> OperationInfo{};
 constexpr LoadedArray<&RuleTable::Opcodes> Opcodes{};
 constexpr LoadedArray<&RuleTable::Rules> Rules{};
 constexpr LoadedArray<&RuleTable::RulesByOperation> RulesByOperation{};
+constexpr LoadedAnswer<&RuleTable::AdditionsChangeNothingElse>
+    AdditionsChangeNothingElse{};
 constexpr LoadedArray<&RuleTable::Combines> Combines{};
 constexpr LoadedArray<&RuleTable::CombinesByOperation> CombinesByOperation{};

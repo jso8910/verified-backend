@@ -18,4 +18,5 @@ source-hash.workspace = true
 isa-arm.workspace = true
 isa-lanai.workspace = true
 isa-or1k.workspace = true
+isa-riscv.workspace = true
 toy-isas.workspace = true

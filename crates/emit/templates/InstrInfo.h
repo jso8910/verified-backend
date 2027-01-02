@@ -42,6 +42,7 @@ public:
 
   unsigned getInstSizeInBytes(const MachineInstr &MI) const override;
   MCInst getNop() const override;
+  bool isAsCheapAsAMove(const MachineInstr &MI) const override;
   bool expandPostRAPseudo(MachineInstr &MI) const override;
 
   std::pair<unsigned, unsigned>
@@ -91,6 +92,9 @@ public:
                             MachineBasicBlock &RestoreBB, const DebugLoc &DL,
                             int64_t BrOffset = 0,
                             RegScavenger *RS = nullptr) const override;
+
+protected:
+  bool isReMaterializableImpl(const MachineInstr &MI) const override;
 };
 
 } // namespace llvm

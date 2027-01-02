@@ -239,6 +239,7 @@ dependencies = [
  "isa-arm",
  "isa-lanai",
  "isa-or1k",
+ "isa-riscv",
  "isa-spec",
  "model",
  "programs",
