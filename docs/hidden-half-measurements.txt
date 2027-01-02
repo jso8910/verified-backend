@@ -1,3 +1,4 @@
 # Each measurement of the hidden half of the benchmark: the time in UTC, the commit of vb, the ISA,
 # and the SHA-256 of each rule file. `vb hidden-half` writes the line before it starts, and
 # somebody commits it. docs/testing.md explains it.
+2027-01-02T06:35:27Z commit=f972dda4a35b7aa9fd2c49216516479b4d04d0ef isa=rv32im start=262a4f6f3a4e25d6c683bd23a00a04ce1903844e0834ba25e790e59e6d57e06d haiku-1=48b6c49f923c8bef31e774a2c52daa5812aa04737b2198c5480ec51064ad0fd3 sonnet-1=afe636a8f4b94446a4dd27b249d8e3a1aec2c50168f40a28af7e568fdf636c99 opus-1=9575a3ac9bdb355e328a3bee6e26be85c0fda794d2c15a2655ba37dd05666d8d haiku-2=665eaba777fa6c9926910c792ed6b8d197b9ced411c012265b5ca5b247ed2221 sonnet-2=d6232bb2917b5387fe1e560c7451405c065712b170bd352452a4ddd67538553c opus-2=d996e9694a7f1b35c7e98c12822662239bd605b42447668aafda51855924ecef
