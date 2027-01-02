@@ -61,7 +61,7 @@ It would be far too slow to calculate everything again each time:
 
 **What a `combine` rule saves.** `Compiler::compare_sides` in `crates/rules/src/compiler/worthwhile.rs` gives the costs of both sides of a `combine` rule, by cases of its constants. The cases have exactly the constants that meet its condition, each one once. Only selection rules are used to write the sides, never another `combine` rule. `Cost::is_cheaper_step` compares two costs [as decided for these rules](decisions.md#costs-before-the-proof): first the cycles, then the bytes, and nothing else. A side without a cost is neither cheaper nor more expensive.
 
-**Whether a rule is ever used** has a limit of its own, 2,000 steps for each rule (`MAX_STEPS_FOR_WARNING`). After that, there is no warning about the rule. The hand-written rules need at most 734 (31 December 2026).
+**Whether a rule is ever used** has a limit of its own, 2,000 steps for each rule (`MAX_STEPS_FOR_WARNING`). After that, there is no warning about the rule. The hand-written rules need at most 1,001 (1 January 2027).
 
 Rewrites that make an operation larger in several ways reach the limit of steps. The patterns of the hand-written rules do not, and a test checks this for those without symbols, labels and certain registers. With pairs of such rewrites for one subtraction, this took at most 10 s, and at most 0.9 GB for all pairs together (31 December 2026, in a test on a laptop).
 

@@ -59,7 +59,7 @@ const ADD: Operation = Operation::Binary(Binary::Add);
 pub const MAX_REWRITES: usize = 20;
 
 /// So many steps are allowed to find out whether one rule is ever used. This is only a
-/// warning, and our rules need at most 734 (31 December 2026).
+/// warning, and our rules need at most 1,001 (1 January 2027).
 const MAX_STEPS_FOR_WARNING: usize = 2_000;
 
 /// So many steps are allowed to find out whether a rewrite leads back to itself (Q622). Our
