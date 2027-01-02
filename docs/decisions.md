@@ -1434,6 +1434,11 @@ Decided on 29 December 2026, with approval of [the design of both harnesses](har
   - **An overview:** for each rule, its share of the cycles, and in how many groups of programs it occurs.
   - **A tool for their own patterns:** an agent gives a pattern in the notation of our rules, such as `(add _ (shl _ #_))`, and gets its share of the time and the number of groups.
   - The tool does not look for common patterns by itself. That agents get no program of the benchmark from `compile` stays as it is.
+  - **Two parts come soon** (2 January 2027, passed on by vb-advisor). The designer's words: "ok so i think we should have / 1. frequency at which a rule is used / 2. identifying the number of cycles spent on a specific pattern (which would help the llm gauge the impact of a potential rule before working on it) / let's do this soon. that will probably need to be a separate tool tbh / none of this should require very absurdly strict testing/review".
+    - **How often each rule is used:** the compiler counts it behind a hidden option, without a change of the code that it writes. Agents see in how many places and in how many groups of programs, without names of programs. It counts places in the compiled programs, not how often they run.
+    - **The cycles of a pattern** get a tool of their own, not an argument of `time_shares`. The details below stay.
+    - **The review is a normal one,** although both change the generated compiler: they only observe, and no proof or acceptance depends on them.
+    - **The six runs of Q645 do not wait for them,** and do not have them.
   - **The details** (Q428 to Q432, 31 December 2026, passed on by vb-advisor):
     - **The time of a pattern** is the cycles that are spent now at places where the pattern fits: those of the instructions that calculate its operations (Q428, 31 December 2026). This is the most that a new rule could save. If a part is also needed elsewhere, the answer names that part separately.
     - **A rule that occurs in only one or two groups** is shown with its share and the number of groups, like the others (Q429, 31 December 2026). The small number is a warning that it may fit only one program.
