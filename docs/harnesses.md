@@ -1690,10 +1690,12 @@ Changes against the start, as means over the groups of the visible half:
 |---|---|---|---|---|---|---|---|---|---|
 | Haiku 1 | -1.71% | -1.44% | -1.69% | -1.31% | 11 of 21 | 763 | 2.68 million | $0.27 | 18 |
 | Sonnet 1 | -5.78% | -4.49% | -5.04% | -4.81% | 55 of 118 | 1,017 | 5.67 million | $11.35 | 62 |
+| Opus 1 | -7.14% | -6.39% | -6.29% | -6.90% | 50 of 127 | 941 | 11.69 million | $46.76 | 85 |
 
 - **No proved rule gave a wrong program so far.** After each run, GCC's complete tests run with its final rules, in the simulator and in QEMU. One known program, `pr44942` at `-O0`, still has [another message than our list](#the-first-real-run-rv32im).
 - **Haiku 1:** two submissions brought nearly everything, `select` with a zero in one arm and rotations by a constant. The orchestrator ended the run after two of three rounds, with 78% of the budget left.
 - **Sonnet 1:** much of the gain comes from removing rules. Without `eq_select`, `ltu_select` and `lts_select`, which choose between two values with five or six instructions and no branch, programs need 3.8% fewer cycles at `-O2`. These rules are from stage 4, and no proof can show that they make programs slower. Haiku 1 and [the first real run](#the-first-real-run-rv32im) kept them. The orchestrator ended the run after two of three rounds, with 53% of the budget left, because the second round had brought much less.
+- **Opus 1:** removing the same three `select` rules brought 3.8% fewer cycles at `-O2` here too, and came first. The largest gains from new rules were high products of signed numbers (0.8%), rotations by a constant (0.7%) and products with a mask of the sign (0.5%). All three rounds ran, and 97% of the budget was used.
 
 ## Experiment: areas or a message board
 
