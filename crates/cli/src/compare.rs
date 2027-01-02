@@ -103,9 +103,7 @@ impl Options {
         let too_long = not_measured(LIST, &fs::read_to_string(VISIBLE)?).map_err(Error::msg)?;
         let host = files.join("host");
         // Only for spots/: also our own programs, which are in no mean.
-        let own = fs::read_dir(programs::PROGRAMS)?.map(|file| file.unwrap().path());
-        let mut own: Vec<_> = own.filter(|f| f.extension().is_some_and(|e| e == "c")).collect();
-        own.sort();
+        let own = programs::programs().map_err(Error::msg)?;
         let (list, mut left_out) = programs_of(model, &visible, &own, &host).map_err(Error::msg)?;
         left_out.extend(too_long);
 
