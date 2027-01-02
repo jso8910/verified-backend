@@ -109,7 +109,7 @@ MachineBasicBlock *expandSelect(MachineInstr &MI,
       .addReg(MI.getOperand(3).getReg())
       .addMBB(Else);
   for (MachineInstr &Inserted :
-       make_range(std::next(MI.getIterator()), MBB->end()))
+       make_range(std::next(MachineBasicBlock::iterator(MI)), MBB->end()))
     if (Inserted.getOpcode() == P_SELECT)
       New.push_back(&Inserted);
   MI.eraseFromParent();
