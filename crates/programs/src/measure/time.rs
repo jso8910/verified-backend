@@ -3,7 +3,10 @@
 //! A mark is a local symbol `$rule:NAME` at an instruction. The whole instruction belongs to
 //! it, and nothing behind the instruction does. `NAME` is a [`Mark`]. The generated compiler
 //! writes them with its option `-TRIPLE-test-rule-marks`.
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    sync::{Mutex, PoisonError},
+};
 
 use object::{
     Object, ObjectSection, ObjectSegment, ObjectSymbol, SectionKind, SegmentFlags,
@@ -40,6 +43,18 @@ pub struct Timed {
     pub group: Option<usize>,
     /// The error names the program and the level.
     pub time: Result<Time, Failure>,
+}
+
+/// The programs that [`Measure::times`] has finished, so that it can go on after a stop. Only
+/// for one list and one set of rules: whoever has others needs a new value.
+#[derive(Debug, Default)]
+pub struct Finished(Mutex<BTreeMap<usize, Time>>);
+
+impl Finished {
+    fn with<T>(&self, action: impl FnOnce(&mut BTreeMap<usize, Time>) -> T) -> T {
+        // Each change adds one complete program, so nothing is half done after a crash.
+        action(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
 }
 
 impl Time {
@@ -130,8 +145,11 @@ impl Measure<'_> {
     /// result has the order of the list: the programs of the groups, and then the others.
     ///
     /// `marked` makes the same programs as `rules`, also the library functions, but with
-    /// marks. They need two folders, as always. Only the marked files run. Nothing is stored,
-    /// also not in the file of [`Self::with_file`].
+    /// marks. They need two folders, as always. Only the marked files run. Nothing is stored in
+    /// the file of [`Self::with_file`].
+    ///
+    /// The programs in `finished` are not compiled again. Each one that works is added, also if
+    /// the others are stopped later. One that fails is not: real time could be the reason.
     ///
     /// None if `is_stopped` said so before the end. It is asked again and again, by several
     /// threads. What runs then still ends: one file of Clang or one program for each thread.
@@ -143,11 +161,19 @@ impl Measure<'_> {
         list: &List,
         rules: &Rules,
         marked: &Rules,
+        finished: &Finished,
         is_stopped: impl Fn() -> bool + Sync,
     ) -> Result<Option<Vec<Timed>>, String> {
         let programs: Vec<_> = list.programs()?.into_iter().enumerate().collect();
         let timed = in_parallel(&programs, |&(index, (group, program))| {
+            if let Some(time) = finished.with(|all| all.get(&index).cloned()) {
+                let time = Ok(time);
+                return Ok(Some(Timed { group, time }));
+            }
             let time = self.time(program, index, [rules, marked], &is_stopped)?;
+            if let Some(Ok(time)) = &time {
+                finished.with(|all| all.insert(index, time.clone()));
+            }
             Ok(time.map(|time| Timed { group, time }))
         });
         timed.into_iter().collect()

@@ -63,7 +63,7 @@ pub use groups::{Group, groups, is_general_access, is_in_frame};
 pub use measuring::{Measuring, built_with};
 pub use optimization::{
     Beginning, Idea, Job, Leading, News, OldRuleChange, OpenQuestion, Optimization, Options,
-    Subject, Wanted, Worker, folder_in, lines_in,
+    Subject, Wanted, Worker, folder_in, lines_in, why_rules_stay,
 };
 pub use origins::{ReadLog, full_name, origin_mismatches};
 pub use proved::{Change, Logged, NotProved, rules_after};

@@ -225,6 +225,10 @@ The tool does not compare the costs of `rewrite` rules yet
 
 The tool cannot yet show how often the benchmark uses a rule
 
+### removed before the agents
+
+Before the agents began, the tool measured the programs without the rules for one operation at a time. LLVM can replace these operations by others. Without these rules, both means got better, so the tool removed them. A mean is the new number divided by the old one at that moment, so below 1 is better. This does not say that every rule for such an operation is bad. A better rule, or the same one again, can be submitted like any other new rule, and is then measured with the rules that are accepted now
+
 ### more rules
 
 These are not all rules that fit, and a complete list can be too long for your conversation. So first call this again with a `pattern`, or with a narrower one, such as `(add _ #_)`. Only if that is not enough, call this again with `{{name}}` as `after`, and leave the other arguments as they are: this shows the next rules

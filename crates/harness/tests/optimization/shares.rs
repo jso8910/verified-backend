@@ -24,7 +24,7 @@ fn test(name: &str) -> Test {
 }
 
 /// Also checks that no answer and no error names a program or a group.
-fn ask(run: &Optimization, agent: &str, tool: &str, arguments: Value) -> Result<Value, String> {
+pub fn ask(run: &Optimization, agent: &str, tool: &str, arguments: Value) -> Result<Value, String> {
     let answer = call(run, agent, tool, arguments);
     let text = json!(answer).to_string();
     for name in NAMES {
@@ -292,6 +292,93 @@ fn a_failure_leaves_no_numbers() {
     test.stand_in.remove("killed-shares-1-O2");
     work_until_nothing_is_left(&run);
     assert!(!lines_of(&shares(&run)).is_empty());
+}
+
+/// How often each program was compiled for the shares, without and with marks.
+fn compiled(test: &Test) -> [usize; 3] {
+    let files = fs::read_to_string(test.stand_in.place.join("shared")).unwrap();
+    let count = |index| {
+        let name = format!("/{index}-O2");
+        files.lines().filter(|file| file.contains(&name)).count()
+    };
+    [0, 1, 2].map(count)
+}
+
+/// What has finished is kept as long as the accepted rules and the build of LLVM are the same.
+#[test]
+fn only_missing_programs_run_again() {
+    let test = test("again");
+    let run = start(&test);
+    test.stand_in.write("killed-shares-1-O2", "");
+    assert!(run.work().unwrap());
+    assert_eq!(compiled(&test), [2, 1, 2]);
+    has_no_numbers(&run, UNKNOWN);
+    test.stand_in.remove("killed-shares-1-O2");
+    work_until_nothing_is_left(&run);
+    assert_eq!(compiled(&test), [2, 3, 2]);
+    assert!(!lines_of(&shares(&run)).is_empty());
+
+    submit(&run, "a", ADD_SUB, json!([])).unwrap();
+    assert_eq!(finish(&run, "a", 1)["state"], "measured");
+    assert_eq!(accept(&run, "a", 1).unwrap()["is_accepted"], true);
+    work_until_nothing_is_left(&run);
+    assert_eq!(compiled(&test), [4, 5, 4]);
+}
+
+/// The accepted rules stay the same, but another build could compile a program differently.
+#[test]
+fn all_programs_run_again_after_a_new_build() {
+    let test = test("new-build");
+    let run = start(&test);
+    test.stand_in.write("killed-shares-1-O2", "");
+    assert!(run.work().unwrap());
+    assert_eq!(compiled(&test), [2, 1, 2]);
+    let builds = test.stand_in.builds().len();
+    // Its measurement comes before the next try of the shares.
+    submit(&run, "a", BRANCH, json!([])).unwrap();
+    wait_for("the result", || {
+        run.work().unwrap();
+        show(&run, "a", 1)["state"] == "measured"
+    });
+    assert_eq!(test.stand_in.builds().len(), builds + 1);
+    assert_eq!(compiled(&test), [2, 1, 2]);
+    test.stand_in.remove("killed-shares-1-O2");
+    work_until_nothing_is_left(&run);
+    assert_eq!(compiled(&test), [4, 3, 4]);
+    assert!(!lines_of(&shares(&run)).is_empty());
+    assert_eq!(test.failures().len(), 1);
+}
+
+/// They would be those of older rules, and measured again at once.
+#[test]
+fn other_accepted_rules_end_the_measurement() {
+    let test = test("changed");
+    let run = start(&test);
+    submit(&run, "a", ADD_SUB, json!([])).unwrap();
+    wait_for("the result", || {
+        // Ends before the shares begin.
+        run.work().unwrap();
+        show(&run, "a", 1)["state"] == "measured"
+    });
+    assert!(!are_known(&run));
+    test.stand_in.write("hold-shares", "");
+    thread::scope(|scope| {
+        scope.spawn(|| run.work().unwrap());
+        wait_for("the shares", || {
+            test.stand_in.place.join("sharing").exists()
+        });
+        let accepted = during_a_measurement(&test, || accept(&run, "a", 1).unwrap());
+        assert_eq!(accepted["is_accepted"], true);
+        test.stand_in.remove("hold-shares");
+    });
+    has_no_numbers(&run, UNKNOWN);
+    work_until_nothing_is_left(&run);
+    let answer = shares(&run);
+    assert_eq!(
+        answer["measured"],
+        "Measured with the rules that are accepted now"
+    );
+    assert_eq!(test.failures(), [""; 0]);
 }
 
 /// Shares are known, and then the accepted rules themselves make the measurement fail.

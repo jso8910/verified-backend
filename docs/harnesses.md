@@ -632,9 +632,10 @@ Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-o
 2. It reads the visible half of the benchmark, `tests/visible-half.txt`. Each line is the name of a group, as in `tests/benchmark.txt`, and `#` starts a comment. **Without this file, the command stops.** It checks that exactly one group of each pair is there. If not, the error says only how many pairs are wrong, because the missing names are the hidden ones. For a wrong line, it has only the number of the line. **It cannot see that the file has the hidden half instead of the visible one,** because that also has one group of each pair. Only the command that writes the file can exclude this (Q402).
 3. It takes the programs in these groups that are neither too short nor too long, and all of `tests/c`. It leaves out those that cannot work on this ISA, prints why, and writes it into the first line of the log.
 4. It proves all rules of `RUN` again, and builds a compiler with them. It refuses to start if a required entry is open, or if a program fails at `-O2` or `-Os`. The error names all of them.
-5. It starts [the orchestrator](#leading-an-optimization), which starts agents, and at the end an agent that writes the final report. The agents hear that rules come from the search if the log of `RUN` has one.
-6. It prints [the report](#the-report-of-an-optimization), also if the budget is used up. After Ctrl-C or an error, it prints only the reason, and `--continue` goes on. With the same options, `--continue` prints the report of an optimization that has ended again, and starts nobody.
-7. Before the report, it writes [the final rules](#the-final-rules-of-an-optimization).
+5. It [tries the rules without those of one operation at a time](#removing-rules-of-the-start), and removes those without which the programs get better.
+6. It starts [the orchestrator](#leading-an-optimization), which starts agents, and at the end an agent that writes the final report. The agents hear that rules come from the search if the log of `RUN` has one.
+7. It prints [the report](#the-report-of-an-optimization), also if the budget is used up. After Ctrl-C or an error, it prints only the reason, and `--continue` goes on. With the same options, `--continue` prints the report of an optimization that has ended again, and starts nobody.
+8. Before the report, it writes [the final rules](#the-final-rules-of-an-optimization).
 
 The log and all other files are in the folder `NAME`, inside the folder of `RUN`. Another optimization of `RUN` starts with the rules of `RUN` again, and sees nothing of the first one.
 
@@ -689,7 +690,39 @@ The hash of LLVM is from when `vb` was built, but LLVM is built from what is in 
 
 The client, its version and the usage of the account are checked first. Once agents have worked, `--continue` also refuses another version, model, effort level or cache time.
 
-**How to test.** `cargo test -p cli --bin vb optimization`, without LLVM. It has a complete practice with `claude.sh` and a stand-in for LLVM: one round with two agents, Ctrl-C after a change was accepted, `--continue`, the final report, and `--continue` once more. Then it gives the files to `vb generate` and `vb breakdown`, deletes them, and writes them again with `vb final-rules` from a log without the end. `cargo test -p cli --bin vb -- --ignored a_real_practice --nocapture` does the same on the server, with the real compiler and the visible half of the benchmark, and prints the report.
+**How to test.** `cargo test -p cli --bin vb optimization`, without LLVM. It has a complete practice with `claude.sh` and a stand-in for LLVM: Ctrl-C while the tool tries the rules of the start, `--continue`, one round with two agents, Ctrl-C after a change was accepted, `--continue`, the final report, and `--continue` once more. Then it gives the files to `vb generate` and `vb breakdown`, deletes them, and writes them again with `vb final-rules` from a log without the end. `cargo test -p cli --bin vb -- --ignored a_real_practice --nocapture` does the same on the server, with the real compiler and the visible half of the benchmark, and prints the report.
+
+##### Removing rules of the start
+
+**State: built, and tested only with a stand-in for the compiler.** Nobody knows how long it takes with a real compiler.
+
+**What it does.** LLVM can replace some operations by others, and then the programs are sometimes better without our rules for them. So before the first agent begins, the tool measures the rules without those of one such operation at a time ([decided](decisions.md#runs-of-the-optimization-harness), Q644 and Q654 to Q656). It knows no names of rules or operations. `crates/harness/src/optimization/start_rules.rs` does this:
+
+1. It takes each operation of [the work list](work-list.md) that has rules and no required entry. `combine` rules belong to no operation.
+2. If a required entry would be open without these rules, it does not measure them, and the log names the entry. Another optional entry may get open, and the log names it too.
+3. It measures the visible half without them. They can go only if the mean of the cycles at `-O2` and that of the bytes at `-Os` both get better, and every program still works.
+4. It removes the operation with the largest gain: more cycles saved, then more bytes saved, then the order of the work list. Then it tries all others again, until nothing gets better.
+
+**A wrong result is no reason to stop.** The rules stay, and the log, the report and `vb breakdown` name the program.
+
+**If the tool itself fails,** this says nothing about the rules: a program was killed or reached a limit of time or memory outside of the simulator, or the solver had no answer in time, also about the stack pointer. Or a library function did not compile for another reason than the rules, such as too little memory, without these rules or with the accepted ones. If only the accepted ones failed, nobody would notice that the function is lost. The tool makes the compiler and the library again for both sides and tries once more, and then the command stops with an error that names the operation. `--continue` goes on there.
+
+**A known risk:** if Clang always crashes or never ends without the rules of one operation, the optimization can only start with `--keep-start-rules`, and only a real compiler will show whether this happens.
+
+**Options:**
+
+- `--keep-start-rules` leaves all this out. The first line of the log says so, and with `--continue`, the option must fit the start or be missing. With `--from`, the tool never does it, with or without the option.
+- `--removals-at-once` is how many measurements run at the same time, 1 or 2, and usually 2. The result is the same. **The tool does not look at the memory,** so whoever starts the command chooses 1 if there is not enough. `--continue` may have another number.
+
+**After Ctrl-C,** the measurements that run then still end, but none is tried a second time. `--continue` measures nothing again that is in the log. A log from before this was built never starts it.
+
+**What agents hear of it.** If the tool removed something, `overview` and `list_rules` have the field `removed_before_the_agents`: each operation with the names of its rules, both means at the moment of the removal, and that a rule like these, or the same one, can be submitted. It is missing if nothing was removed. It never says what the tool tried and kept, or the name of a program: the reasons are only in the log and [the report](#the-report-of-an-optimization). A removed rule stays there also after an agent submitted it again.
+
+- `overview` shows all of them, but not in the answer about one agent.
+- `list_rules` shows those that fit what was asked for: the area, with `others` also the rest, and with a `pattern` every removed rule that fits it, in any area. With `after`, they are left out, because an earlier answer had them.
+- They count for the limit of characters, and `left_out` says how many operations did not fit.
+
+**How to test.** `cargo test -p harness --test optimization start_rules`, `cargo test -p runner report::optimization` for the report, and the practice of `vb run optimization` above. `cargo test -p harness --lib start_rules` asks the solver again about the stack pointer.
 
 ##### The final rules of an optimization
 
@@ -815,7 +848,7 @@ The comparison uses the answers about the stack pointer: if the result of the ol
 
 **One at a time.** The decision, the last check of the version, the areas and the rules belong to one step while the state is locked. The areas are tried first, on a copy. Then one line in the log, `changed`, changes both. After a crash they follow from the same line, so they cannot differ. If another agent was faster, everything above starts again.
 
-**The number of an accepted rule** says how many changes were accepted before and with it, and is 0 for the rules of the start. So it shows nothing about the calls of others.
+**The number of an accepted rule** says how many changes were accepted before and with it, and is 0 for the rules of the start. Each [removal by the tool](#removing-rules-of-the-start) before the agents began counts too. So it shows nothing about the calls of others.
 
 **The answer** says if no program notices the change, and names the new rules with their numbers, and every program with more cycles at `-O2`, without a limit.
 
@@ -830,6 +863,8 @@ The comparison uses the answers about the stack pointer: if the result of the ol
 | Event | When |
 |---|---|
 | `optimizes` | The first line. The run, its rules with their proofs, the versions, what every program needs with these rules, and what was not checked. After `--from`, also the stopped optimization, and which rules are from it. After `--search-again`, also the old and the new rule, the reason, and both versions of the prover. |
+| `tried_without` | The tool has tried the rules of the start [without those of one operation](#removing-rules-of-the-start): its entries and rules, which other entries get open, and the numbers, or why it did not measure. If it removes them, `changed` names this line. |
+| `start_rules_tried` | Nothing gets better any more without the rules of an operation, so agents can begin. |
 | `areas_set`, `began`, `took_over`, `round_ended` | The caller or the orchestrator does this. `round_ended` says which of the two. |
 | `process_stopped` | The process of an agent has stopped. The answers to its calls before this line count as not arrived. |
 | `note_written` | An agent wrote a note. The line of the call has the text. |
@@ -846,7 +881,7 @@ The comparison uses the answers about the stack pointer: if the result of the ol
 | `report_began`, `report_written` | An agent begins to write the final report, or has handed it in. |
 | `heard` | An agent has got its news up to this line, or up to this question of the line. |
 
-All but the first are inside of `optimization`. An accepted submission has the line `changed` of the selection harness.
+All but the first are inside of `optimization`. An accepted submission has the line `changed` of the selection harness, and so does a removal by the tool.
 
 **After a restart,** everything follows from the log, except proofs. A submission that was being checked or proved is checked again, and one that was proved is proved again. Until then, the agent sees that it is being proved, and the news that it is proved waits, together with all later news. If this version of the tool cannot read the rules or areas in the log, the optimization does not continue, says which line it is, and changes nothing. The old order stays. The orchestrator gets all open questions again, and an agent gets the news that it may not have seen.
 
@@ -861,7 +896,8 @@ All but the first are inside of `optimization`. An accepted submission has the l
 **What it has,** in this order:
 
 - What makes the result worthless: wrong results of programs, contradictions, and a start with `--from`, because such a result does not count in comparisons
-- Each program with cycles and bytes at both levels, at the start and at the end, and the geometric means of the change
+- Each program with cycles and bytes at both levels, at the start and at the end, and the geometric means of the change. If the tool [tried the rules of the start](#removing-rules-of-the-start), there are three: both together, only the removals by the tool, and only the changes by agents.
+- The rules of the start: what the tool removed, in this order, with both means, and what it tried and kept, with the reason. For each operation, only its last try counts. The report also says if the tool did not try any, or not all.
 - Each submission: accepted, refused, not accepted before its round ended, or waiting, with the reason and the line that has its rules
 - What is left
 - [What the areas cost](decisions.md#areas-of-the-optimization-harness)
@@ -871,7 +907,7 @@ All but the first are inside of `optimization`. An accepted submission has the l
 **How it works:**
 
 - The numbers of the start come from the first comparison before the rules changed. Without one, they come from the first line of the log.
-- Each accepted submission was compared with the rules right before it. So the means are multiplied. If the numbers of two accepted submissions do not fit together, the report says so and gives no result.
+- Each accepted submission, and each removal by the tool, was compared with the rules right before it. So the means are multiplied. If the numbers of two of them do not fit together, the report says so and gives no result.
 - Waiting times leave out the time while the program was stopped (Q481): from the last line before a start to the line `continued`. A program that is killed writes no line, so what it did after its last one is left out too.
 - The reason why a place ended belongs to its last agent. For each place, the report also has the number of agents that crashed or were stuck, lost their session, had too long a conversation or were replaced. An agent can count in several of these numbers. The reasons are only in the log.
 - It leaves out calls that nobody can read or that are over a limit of the run, and messages of the compiler. They are only in the log.
@@ -891,13 +927,13 @@ All but the first are inside of `optimization`. An accepted submission has the l
 - `accept` [applies one submission](#accepting-a-submission) to the rules by its number. It also takes a reason for the log, if a single program gets clearly slower (Q405). The tool does not check whether one is needed.
 - `work_list` shows the agent's own submissions with their results, and can wait up to two minutes for one.
 - `list_areas` shows the entries of the agent and of all areas, without names and descriptions.
-- `list_rules` shows the rules in the agent's area with their costs. For a `combine` rule, these are the costs of both sides with the accepted rules, for at most four kinds of constants for which it is not cheaper, and then for at most four others. They are calculated once after each accepted change. One answer calculates for at most 10 seconds (`COSTS_IN_A_LIST`), and can take longer by the length of the last comparison, because that is not stopped. The next call goes on with the rest. Nobody else waits meanwhile. `not calculated yet` means that a later call has the costs, and `unknown` that the search or the solver had no answer. It can also show the accepted rules of others with their cost, and [nothing else about them](decisions.md#areas-of-the-optimization-harness). Comments are only shown to the author of an accepted rule, and to an agent that has taken over from it (Q433). Everybody else gets the rule as the tool writes it, also in other answers. The file with the rules keeps the comments. [Which share of the cycles a rule takes](#the-shares-of-the-rules) is switched off, and the answer says that it is not known.
+- `list_rules` shows the rules in the agent's area with their costs. For a `combine` rule, these are the costs of both sides with the accepted rules, for at most four kinds of constants for which it is not cheaper, and then for at most four others. They are calculated once after each accepted change. One answer calculates for at most 10 seconds (`COSTS_IN_A_LIST`), and can take longer by the length of the last comparison, because that is not stopped. The next call goes on with the rest. Nobody else waits meanwhile. `not calculated yet` means that a later call has the costs, and `unknown` that the search or the solver had no answer. It can also show the accepted rules of others with their cost, and [nothing else about them](decisions.md#areas-of-the-optimization-harness). It also shows [the rules that the tool removed](#removing-rules-of-the-start). Comments are only shown to the author of an accepted rule, and to an agent that has taken over from it (Q433). Everybody else gets the rule as the tool writes it, also in other answers. The file with the rules keeps the comments. [Which share of the cycles a rule takes](#the-shares-of-the-rules) is switched off, and the answer says that it is not known.
 - `write_notes` and `read_notes` keep [notes](#notes) about experiments and ideas.
 - `ask_orchestrator` asks for a smaller area, or whether [an idea is in scope](decisions.md#areas-of-the-optimization-harness) that the server refused. If the orchestrator itself refused a rule, there is no second question about it, and none about a submission with this rule (Q449): the agent submits the others alone, and can ask about them. Its text has a limit, 10,000 characters in a real run ([decided](decisions.md#more-details-of-the-optimization-harness), Q421).
 
 The orchestrator has:
 
-- `overview` shows all areas, open questions, submissions with their results, reports of agents, and the used share of the budget without the reserve. Each submission has the names of its new rules. With an agent and a number, it shows everything about one submission.
+- `overview` shows all areas, open questions, submissions with their results, reports of agents, [the rules that the tool removed](#removing-rules-of-the-start) before the agents began, and the used share of the budget without the reserve. Each submission has the names of its new rules. With an agent and a number, it shows everything about one submission.
 - `list_rules` and `read_notes` show the rules and notes of everybody. One answer of `list_rules` has at most 10,000 characters (`listed_characters`), here and for the agents of areas. If that is not enough, the answer says how many rules follow. It recommends a narrower `pattern` first, because a complete list can fill a conversation, and then names the rule that shows the next ones as `after` ([Q561](decisions.md#more-details-of-the-optimization-harness)). A single rule that is longer comes alone.
 - `start_agent` makes an area and wants an agent for it. Every area gets the normal limit of tokens, and a call with another one is refused ([Q566](decisions.md#more-details-of-the-optimization-harness)). It also refuses more agents in a round than the settings allow, and lists that do not fit together.
 - `wait_for_news` waits for a question, the end of an agent, an accepted change or a report of an agent. It returns at once if no agent works.
@@ -1029,13 +1065,19 @@ With a generated compiler, `scripts/e2e.sh ISA mc` has three tests:
 **When it is measured, and who sees it,** is [decided](decisions.md#harnesses-for-the-llm) (Q615 to Q618):
 
 - It starts only if no submission waits for a thread and none is being measured. As soon as one does, it stops, also while it compiles the library functions. Only what is being compiled or run at that moment still ends, and a program can run until its own time limit. Until then, no build of LLVM starts.
+- **After a stop, it goes on with the programs that are missing** (Q657), as long as the accepted rules and the build of LLVM are the same. The times of the others are kept in memory, also after a failure of the tool. The library functions are compiled again. If other rules are accepted, the measurement stops and starts again from the beginning. It also starts again after every new build of LLVM, for example for a submission (Q662). Such a build [can have more register classes](trust.md#rules-of-a-trial), which could change a program, so the shares would come from two compilers.
 - After a failure, there are no numbers at all, also no old ones, and the answer says so until a later measurement works. If the tool fails, it is tried once more, and otherwise only after the next accepted change.
 - The agent of the final report does not have `time_shares`, only the field in `list_rules`.
 - The shares are only in memory, and are measured again when an optimization continues.
 
 **What is trusted.** Nothing is decided with these numbers, and no proof depends on them. What is said [above](#where-the-time-goes) about wrong marks holds here too.
 
-**How to test.** `cargo test -p programs --test measure shares::` compares the calculation with numbers calculated by hand. `cargo test -p harness --test optimization shares::` uses a stand-in for LLVM, whose programs have invented marks. It checks the texts, old and failed measurements, a submission that comes during a measurement, and looks for the names of programs and groups in each answer and error. The whole way has not run with a real compiler yet, so nobody knows how long a measurement takes.
+**How to test.** `cargo test -p programs --test measure shares::` compares the calculation with numbers calculated by hand. `cargo test -p harness --test optimization shares::` uses a stand-in for LLVM, whose programs have invented marks. It checks the texts, old and failed measurements, a submission that comes during a measurement, and looks for the names of programs and groups in each answer and error. It also checks that only missing programs run again, that all run again after a new build of LLVM, and that other accepted rules end a measurement.
+
+**With a real compiler,** the ignored test `times_of_the_shares` in `crates/cli/src/share_times.rs` measures the accepted rules on RV32IM over the visible half and `tests/c`. It builds LLVM, and runs on the computer whose times count. It calls the parts of a measurement itself, so it does not test the harness around them. It checks that the cycles of the rules and those without a rule are all cycles, and that each name is an accepted rule. On 1 January 2027, with the 650 rules in `rules/rv32im/stage4-rv32im` and other work on the same computer:
+
+- A measurement took 22 and 27 seconds, of which the library functions with marks took 1. Compiling and linking explain about half of the time, and running the programs less than a tenth. Nobody looked for the rest.
+- The 20 slowest proofs took 50 and 57 seconds together without a measurement beside them, and 56 and 64 with one, three proofs at once. Each had an answer within its 60 seconds. So a measurement keeps its 4 threads (Q657). The longest proof took 22 seconds, so this says nothing about proofs that need nearly the whole limit.
 
 #### What needs care
 

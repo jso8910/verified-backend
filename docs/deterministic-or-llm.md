@@ -53,6 +53,7 @@ Until the parts below exist, tests use [hand-written rules](../tests/unproved-ru
 | [The breakdown of a run](harnesses.md#the-breakdown-of-a-run) | Deterministic, from the log | Yes, for the selection harness | 4 |
 | Larger patterns that the search does not find | **LLM** | No | 6 |
 | `combine` rules for one ISA | **LLM** | Built and tested, used by `vb run optimization`. The harness [compares their costs](harnesses.md#waiting-because-of-costs), and [the compiler applies them](instruction-selection.md#combine-rules). No LLM has written one yet. | 6 |
+| [Which rules of the start are removed](harnesses.md#removing-rules-of-the-start) before the agents of an optimization begin | Deterministic, from measurements. Agents hear which ones, and decide whether to submit one again. | Built and tested with a stand-in for LLVM, used by `vb run optimization` | 6 |
 | Areas for the agents, and when to stop early | **LLM**, the orchestrator, within fixed limits | [Built and tested](harnesses.md#leading-an-optimization), used by `vb run optimization` | 6 |
 | Whether a rule is in its agent's [area](decisions.md#areas-of-the-optimization-harness) | Deterministic if it fits a list, otherwise **LLM**, the orchestrator | [Both parts](harnesses.md#areas), used by `vb run optimization` | 6 |
 | Reports of problems and complaints, and their summary | **LLM**. A report changes nothing by itself. | The tool that takes them, for the selection harness. Not the summary. | 4, 6 |
